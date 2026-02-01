@@ -62,20 +62,23 @@ function StatusIndicator({ label, connected, status }: StatusIndicatorProps) {
 }
 
 /**
- * SystemStatus - Shows connection status for E*Trade, Claude, WS, WhatsApp
+ * SystemStatus - Shows connection status for E*Trade, Claude, WS, Messaging
  */
 export function SystemStatus() {
-  const status = useSystemStore((state) => state.status);
+  const brokerConnected = useSystemStore((state) => state.brokerConnected);
+  const claudeConnected = useSystemStore((state) => state.claudeConnected);
+  const wsConnected = useSystemStore((state) => state.wsConnected);
+  const messagingConnected = useSystemStore((state) => state.messagingConnected);
 
   const getStatusText = (connected: boolean, type: string) => {
     switch (type) {
-      case 'etrade':
+      case 'broker':
         return connected ? 'CONN' : 'DISC';
       case 'claude':
         return connected ? 'READY' : 'OFFLINE';
       case 'ws':
         return connected ? 'STREAM' : 'DISC';
-      case 'whatsapp':
+      case 'messaging':
         return connected ? 'ACTIVE' : 'DISC';
       default:
         return connected ? 'OK' : 'ERR';
@@ -87,23 +90,23 @@ export function SystemStatus() {
       <div className="status-container">
         <StatusIndicator
           label="E*Trade"
-          connected={status.etrade}
-          status={getStatusText(status.etrade, 'etrade')}
+          connected={brokerConnected}
+          status={getStatusText(brokerConnected, 'broker')}
         />
         <StatusIndicator
           label="Claude"
-          connected={status.claude}
-          status={getStatusText(status.claude, 'claude')}
+          connected={claudeConnected}
+          status={getStatusText(claudeConnected, 'claude')}
         />
         <StatusIndicator
           label="WebSocket"
-          connected={status.ws}
-          status={getStatusText(status.ws, 'ws')}
+          connected={wsConnected}
+          status={getStatusText(wsConnected, 'ws')}
         />
         <StatusIndicator
-          label="WhatsApp"
-          connected={status.whatsapp}
-          status={getStatusText(status.whatsapp, 'whatsapp')}
+          label="Messaging"
+          connected={messagingConnected}
+          status={getStatusText(messagingConnected, 'messaging')}
         />
       </div>
       <style jsx>{`

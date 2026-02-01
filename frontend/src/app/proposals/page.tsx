@@ -21,7 +21,7 @@ import type { WSMessage } from '@/types/websocket';
  * Keyboard: j/k to navigate, y to confirm, n to reject, Enter for details
  */
 export default function ProposalsPage() {
-  const { proposals, selectedProposalId, selectProposal, updateProposal } = useProposalStore();
+  const { proposals, selectedProposalId, selectProposal, updateProposal, getProposalsArray } = useProposalStore();
   const [showDetail, setShowDetail] = useState(false);
   const [filter, setFilter] = useState<'all' | 'active' | 'expired'>('active');
 
@@ -31,8 +31,11 @@ export default function ProposalsPage() {
 
   const { state, setMaxIndex, registerHandlers, unregisterHandlers } = useKeyboardNavContext();
 
+  // Get proposals array from Map
+  const proposalsArray = getProposalsArray();
+
   // Filter proposals based on selected filter
-  const filteredProposals = proposals.filter((p) => {
+  const filteredProposals = proposalsArray.filter((p) => {
     switch (filter) {
       case 'active':
         return p.status === 'PROPOSED' || p.status === 'PENDING_CONFIRMATION';
@@ -44,8 +47,8 @@ export default function ProposalsPage() {
     }
   });
 
-  const selectedProposal = proposals.find((p) => p.id === selectedProposalId);
-  const activeProposals = proposals.filter(
+  const selectedProposal = proposals.get(selectedProposalId || '');
+  const activeProposals = proposalsArray.filter(
     (p) => p.status === 'PROPOSED' || p.status === 'PENDING_CONFIRMATION'
   );
 
@@ -193,7 +196,7 @@ export default function ProposalsPage() {
                       key={proposal.id}
                       proposal={proposal}
                       isSelected={selectedProposalId === proposal.id}
-                      onSelect={selectProposal}
+                      onSelect={(p) => selectProposal(p.id)}
                       onConfirm={() => handleConfirm(proposal)}
                       onReject={() => handleReject(proposal)}
                     />

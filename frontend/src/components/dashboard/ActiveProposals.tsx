@@ -91,7 +91,8 @@ function ProposalCard({ proposal }: { proposal: Proposal }) {
  * ActiveProposals - Widget showing pending trade proposals
  */
 export function ActiveProposals() {
-  const proposals = useProposalStore((state) => state.proposals);
+  const getProposalsArray = useProposalStore((state) => state.getProposalsArray);
+  const proposals = getProposalsArray();
   const activeProposals = proposals.filter(
     (p) => p.status === 'PROPOSED' || p.status === 'PENDING_CONFIRMATION'
   );

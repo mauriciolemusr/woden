@@ -157,7 +157,7 @@ export function TradeHistoryTable({ trades, onFilterChange, filter = {} }: Trade
 
   // Get unique strategies for filter dropdown
   const strategies = useMemo(() => {
-    return [...new Set(trades.map((t) => t.strategy))].sort();
+    return Array.from(new Set(trades.map((t) => t.strategy))).sort();
   }, [trades]);
 
   // Apply filters

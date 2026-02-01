@@ -96,10 +96,10 @@ export default function DashboardPage() {
         break;
       case 'system.status':
         updateStatus({
-          etrade: message.data.brokerConnected,
-          claude: message.data.claudeConnected,
-          ws: message.data.wsConnected,
-          whatsapp: message.data.whatsappConnected,
+          brokerConnected: message.data.brokerConnected,
+          claudeConnected: message.data.claudeConnected,
+          wsConnected: message.data.wsConnected,
+          messagingConnected: message.data.whatsappConnected,
           tradingMode: message.data.tradingMode,
         });
         break;
@@ -109,10 +109,10 @@ export default function DashboardPage() {
   const { isConnected, subscribe } = useWebSocket({
     onMessage: handleMessage,
     onConnect: () => {
-      updateStatus({ ws: true });
+      updateStatus({ wsConnected: true });
     },
     onDisconnect: () => {
-      updateStatus({ ws: false });
+      updateStatus({ wsConnected: false });
     },
   });
 

@@ -1486,7 +1486,7 @@ dev = [
 | 11.5 Implement shared terminal components (TerminalText, Terminal... | [x] | [x] |
 | 11.6 Implement WebSocket client hook in `frontend/src/hooks/useWe... | [x] | [x] |
 | 11.7 Define WebSocket message types in `frontend/src/types/websoc... | [x] | [x] |
-| 11.8 Implement Zustand stores (portfolio, proposals, UI) | [ ] | [ ] |
+| 11.8 Implement Zustand stores (portfolio, proposals, UI) | [x] | [x] |
 
 ---
 

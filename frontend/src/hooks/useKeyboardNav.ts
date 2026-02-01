@@ -212,7 +212,7 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
 
     // Find matching command
     for (const [key, cmdDef] of Object.entries(COMMANDS)) {
-      if (cmdDef.aliases.includes(cmd)) {
+      if ((cmdDef.aliases as readonly string[]).includes(cmd)) {
         switch (key) {
           case 'quit':
             handlers.onEscape?.();

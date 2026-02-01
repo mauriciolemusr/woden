@@ -19,8 +19,8 @@ interface SparklineProps {
  * ASCII-style sparkline chart
  */
 function Sparkline({ data, width = 40, showValues = true }: SparklineProps) {
-  const sparkline = useMemo(() => {
-    if (data.length === 0) return '';
+  const sparkline = useMemo((): { char: string; isUp: boolean; value: number }[] => {
+    if (data.length === 0) return [];
 
     // Normalize data to fit within the available characters
     const min = Math.min(...data);
@@ -29,7 +29,7 @@ function Sparkline({ data, width = 40, showValues = true }: SparklineProps) {
 
     // Sample data to fit width
     const step = Math.max(1, Math.floor(data.length / width));
-    const sampledData = [];
+    const sampledData: number[] = [];
     for (let i = 0; i < data.length; i += step) {
       sampledData.push(data[i]);
     }
@@ -48,7 +48,7 @@ function Sparkline({ data, width = 40, showValues = true }: SparklineProps) {
     });
   }, [data, width]);
 
-  if (data.length === 0) {
+  if (data.length === 0 || sparkline.length === 0) {
     return <TerminalText dim>No data available</TerminalText>;
   }
 
