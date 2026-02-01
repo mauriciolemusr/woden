@@ -2735,3 +2735,389 @@ No hardcoded mock data visible, pages respond to WebSocket events
 ```
 
 ---
+
+## Deliverable 28: Settings Configuration UI
+
+
+### Progress Tracker - Deliverable 28
+| Task | Status | Verified |
+|------|--------|----------|
+| 28.1 Define settings schema in ConfigStore | [ ] | [ ] |
+| 28.2 Create Trading Settings section | [ ] | [ ] |
+| 28.3 Create API Keys section | [ ] | [ ] |
+| 28.4 Create Database section | [ ] | [ ] |
+| 28.5 Create Messaging section | [ ] | [ ] |
+| 28.6 Create Server section | [ ] | [ ] |
+| 28.7 Wire save functionality to backend | [ ] | [ ] |
+| 28.8 Add config validation and dirty state | [ ] | [ ] |
+
+---
+
+### Task 28.1: Define settings schema in ConfigStore - Add typed settings arrays for each section (trading, api, database, messaging, server) with proper TypeScript interfaces
+**Files:** `frontend/src/stores/configStore.ts`
+
+**Description:**
+Define settings schema in ConfigStore - Add typed settings arrays for each section (trading, api, database, messaging, server) with proper TypeScript interfaces
+
+**Test Case:**
+```
+ConfigStore exports typed sections/settings arrays
+```
+
+---
+
+### Task 28.2: Create Trading Settings section - Add trading mode selector (supervised/paper/live), max position size input, max daily loss limit
+**Files:** `frontend/src/app/config/page.tsx`, `frontend/src/stores/configStore.ts`
+
+**Description:**
+Create Trading Settings section - Add trading mode selector (supervised/paper/live), max position size input, max daily loss limit
+
+**Test Case:**
+```
+Trading section renders with dropdown and numeric inputs
+```
+
+---
+
+### Task 28.3: Create API Keys section - Add Anthropic API key input (masked), Claude model selector
+**Files:** `frontend/src/app/config/page.tsx`, `frontend/src/stores/configStore.ts`
+
+**Description:**
+Create API Keys section - Add Anthropic API key input (masked), Claude model selector
+
+**Test Case:**
+```
+API section shows masked key input and model dropdown
+```
+
+---
+
+### Task 28.4: Create Database section - Add read-only connection URL display (masked), pool settings
+**Files:** `frontend/src/app/config/page.tsx`, `frontend/src/stores/configStore.ts`
+
+**Description:**
+Create Database section - Add read-only connection URL display (masked), pool settings
+
+**Test Case:**
+```
+Database section shows masked URL
+```
+
+---
+
+### Task 28.5: Create Messaging section - Add enable toggles for Discord/Telegram/WhatsApp
+**Files:** `frontend/src/app/config/page.tsx`, `frontend/src/stores/configStore.ts`
+
+**Description:**
+Create Messaging section - Add enable toggles for Discord/Telegram/WhatsApp
+
+**Test Case:**
+```
+Each platform has toggle switch
+```
+
+---
+
+### Task 28.6: Create Server section - Add read-only port displays
+**Files:** `frontend/src/app/config/page.tsx`, `frontend/src/stores/configStore.ts`
+
+**Description:**
+Create Server section - Add read-only port displays
+
+**Test Case:**
+```
+Server section shows ports
+```
+
+---
+
+### Task 28.7: Wire save functionality to backend /api/config endpoints
+**Files:** `frontend/src/stores/configStore.ts`
+
+**Description:**
+Wire save functionality to backend /api/config endpoints
+
+**Test Case:**
+```
+Save button calls API
+```
+
+---
+
+### Task 28.8: Add config validation and dirty state tracking
+**Files:** `frontend/src/stores/configStore.ts`
+
+**Description:**
+Add config validation and dirty state tracking
+
+**Test Case:**
+```
+Invalid inputs show errors, unsaved indicator works
+```
+
+---
+
+## Deliverable 29: ETrade OAuth Authentication UI
+
+
+### Progress Tracker - Deliverable 29
+| Task | Status | Verified |
+|------|--------|----------|
+| 29.1 Add OAuth connection status component | [ ] | [ ] |
+| 29.2 Implement Connect ETrade button | [ ] | [ ] |
+| 29.3 Display authorize URL and verifier input | [ ] | [ ] |
+| 29.4 Implement Complete Authentication | [ ] | [ ] |
+| 29.5 Add token refresh with expiry display | [ ] | [ ] |
+| 29.6 Implement Disconnect functionality | [ ] | [ ] |
+
+---
+
+### Task 29.1: Add OAuth connection status component showing current auth state
+**Files:** `frontend/src/components/config/ETradeAuthSection.tsx`
+
+**Description:**
+Add OAuth connection status component showing current auth state
+
+**Test Case:**
+```
+Shows connected/disconnected status
+```
+
+---
+
+### Task 29.2: Implement Connect ETrade button calling /api/auth/start
+**Files:** `frontend/src/components/config/ETradeAuthSection.tsx`
+
+**Description:**
+Implement Connect ETrade button calling /api/auth/start
+
+**Test Case:**
+```
+Button starts OAuth flow
+```
+
+---
+
+### Task 29.3: Display authorize URL and verifier code input after OAuth start
+**Files:** `frontend/src/components/config/ETradeAuthSection.tsx`
+
+**Description:**
+Display authorize URL and verifier code input after OAuth start
+
+**Test Case:**
+```
+URL displayed, input accepts verifier
+```
+
+---
+
+### Task 29.4: Implement Complete Authentication calling /api/auth/complete
+**Files:** `frontend/src/components/config/ETradeAuthSection.tsx`
+
+**Description:**
+Implement Complete Authentication calling /api/auth/complete
+
+**Test Case:**
+```
+Verifier submitted, tokens received
+```
+
+---
+
+### Task 29.5: Add token refresh with expiry display
+**Files:** `frontend/src/components/config/ETradeAuthSection.tsx`
+
+**Description:**
+Add token refresh with expiry display
+
+**Test Case:**
+```
+Shows expiry time, refresh button works
+```
+
+---
+
+### Task 29.6: Implement Disconnect calling /api/auth/revoke
+**Files:** `frontend/src/components/config/ETradeAuthSection.tsx`
+
+**Description:**
+Implement Disconnect calling /api/auth/revoke
+
+**Test Case:**
+```
+Disconnect clears tokens
+```
+
+---
+
+## Deliverable 30: WhatsApp QR Connection UI
+
+
+### Progress Tracker - Deliverable 30
+| Task | Status | Verified |
+|------|--------|----------|
+| 30.1 Investigate WhatsApp gateway QR implementation | [ ] | [ ] |
+| 30.2 Create WhatsApp API proxy endpoints | [ ] | [ ] |
+| 30.3 Add WhatsApp Connection section component | [ ] | [ ] |
+| 30.4 Implement QR code display with auto-refresh | [ ] | [ ] |
+| 30.5 Show connection status via WebSocket | [ ] | [ ] |
+| 30.6 Disconnect/reconnect functionality | [ ] | [ ] |
+
+---
+
+### Task 30.1: Investigate WhatsApp gateway QR implementation - find endpoints
+**Files:** `gateway/*`, `backend/messaging/*`
+
+**Description:**
+Investigate WhatsApp gateway QR implementation - find endpoints
+
+**Test Case:**
+```
+Document findings in code comments
+```
+
+---
+
+### Task 30.2: Create WhatsApp API proxy endpoints in backend
+**Files:** `backend/api/whatsapp_router.py`
+
+**Description:**
+Create WhatsApp API proxy endpoints in backend
+
+**Test Case:**
+```
+Endpoints proxy to gateway
+```
+
+---
+
+### Task 30.3: Add WhatsApp Connection section component
+**Files:** `frontend/src/components/config/WhatsAppSection.tsx`
+
+**Description:**
+Add WhatsApp Connection section component
+
+**Test Case:**
+```
+Section renders in config
+```
+
+---
+
+### Task 30.4: Implement QR code display with auto-refresh
+**Files:** `frontend/src/components/config/WhatsAppSection.tsx`
+
+**Description:**
+Implement QR code display with auto-refresh
+
+**Test Case:**
+```
+QR renders, refreshes on expiry
+```
+
+---
+
+### Task 30.5: Show connection status and linked phone via WebSocket
+**Files:** `frontend/src/components/config/WhatsAppSection.tsx`
+
+**Description:**
+Show connection status and linked phone via WebSocket
+
+**Test Case:**
+```
+Status updates in real-time
+```
+
+---
+
+### Task 30.6: Disconnect/reconnect functionality
+**Files:** `frontend/src/components/config/WhatsAppSection.tsx`
+
+**Description:**
+Disconnect/reconnect functionality
+
+**Test Case:**
+```
+Can disconnect and re-authenticate
+```
+
+---
+
+## Deliverable 31: End-to-End Trade Flow Test UI
+
+
+### Progress Tracker - Deliverable 31
+| Task | Status | Verified |
+|------|--------|----------|
+| 31.1 Add System Test section/tab to config page | [ ] | [ ] |
+| 31.2 Create ConnectionTestPanel for health checks | [ ] | [ ] |
+| 31.3 Create TradeFlowTestPanel for full trade cycle | [ ] | [ ] |
+| 31.4 Add TestResultsDisplay with pass/fail badges | [ ] | [ ] |
+| 31.5 Add TestLogViewer for scrollable logs | [ ] | [ ] |
+
+---
+
+### Task 31.1: Add System Test section/tab to config page
+**Files:** `frontend/src/app/config/page.tsx`
+
+**Description:**
+Add System Test section/tab to config page
+
+**Test Case:**
+```
+Test section visible in config
+```
+
+---
+
+### Task 31.2: Create ConnectionTestPanel for health checks
+**Files:** `frontend/src/components/config/ConnectionTestPanel.tsx`
+
+**Description:**
+Create ConnectionTestPanel for health checks
+
+**Test Case:**
+```
+Tests database, broker, WebSocket
+```
+
+---
+
+### Task 31.3: Create TradeFlowTestPanel for full trade cycle
+**Files:** `frontend/src/components/config/TradeFlowTestPanel.tsx`
+
+**Description:**
+Create TradeFlowTestPanel for full trade cycle
+
+**Test Case:**
+```
+Creates proposal, confirms, executes
+```
+
+---
+
+### Task 31.4: Add TestResultsDisplay with pass/fail badges
+**Files:** `frontend/src/components/config/TestResultsDisplay.tsx`
+
+**Description:**
+Add TestResultsDisplay with pass/fail badges
+
+**Test Case:**
+```
+Shows results with timing
+```
+
+---
+
+### Task 31.5: Add TestLogViewer for scrollable logs
+**Files:** `frontend/src/components/config/TestLogViewer.tsx`
+
+**Description:**
+Add TestLogViewer for scrollable logs
+
+**Test Case:**
+```
+Logs display with auto-scroll
+```
+
+---
