@@ -13,97 +13,12 @@ import { useSystemStore } from '@/stores/systemStore';
 import type { Trade, HistoryFilter } from '@/types/trading';
 import type { WSMessage } from '@/types/websocket';
 
-// Mock data for development - will be replaced with WebSocket data
-const MOCK_TRADES: Trade[] = [
-  {
-    id: '1',
-    symbol: 'MSFT',
-    side: 'SELL',
-    quantity: 25,
-    price: 412.30,
-    pnl: 312.50,
-    pnlPercent: 1.2,
-    strategy: 'momentum_breakout',
-    executedAt: new Date(Date.now() - 3600000).toISOString(),
-  },
-  {
-    id: '2',
-    symbol: 'GOOGL',
-    side: 'BUY',
-    quantity: 10,
-    price: 151.20,
-    pnl: 0,
-    pnlPercent: 0,
-    strategy: 'mean_reversion',
-    executedAt: new Date(Date.now() - 7200000).toISOString(),
-  },
-  {
-    id: '3',
-    symbol: 'NVDA',
-    side: 'SELL',
-    quantity: 15,
-    price: 892.40,
-    pnl: 847.25,
-    pnlPercent: 2.8,
-    strategy: 'momentum_breakout',
-    executedAt: new Date(Date.now() - 86400000).toISOString(),
-  },
-  {
-    id: '4',
-    symbol: 'AAPL',
-    side: 'SELL',
-    quantity: 30,
-    price: 178.50,
-    pnl: -125.40,
-    pnlPercent: -0.8,
-    strategy: 'support_bounce',
-    executedAt: new Date(Date.now() - 172800000).toISOString(),
-  },
-  {
-    id: '5',
-    symbol: 'TSLA',
-    side: 'SELL',
-    quantity: 20,
-    price: 245.80,
-    pnl: 523.60,
-    pnlPercent: 3.2,
-    strategy: 'mean_reversion',
-    executedAt: new Date(Date.now() - 259200000).toISOString(),
-  },
-  {
-    id: '6',
-    symbol: 'AMD',
-    side: 'SELL',
-    quantity: 50,
-    price: 142.30,
-    pnl: -210.50,
-    pnlPercent: -1.5,
-    strategy: 'momentum_breakout',
-    executedAt: new Date(Date.now() - 345600000).toISOString(),
-  },
-  {
-    id: '7',
-    symbol: 'META',
-    side: 'SELL',
-    quantity: 12,
-    price: 502.40,
-    pnl: 445.20,
-    pnlPercent: 2.1,
-    strategy: 'support_bounce',
-    executedAt: new Date(Date.now() - 432000000).toISOString(),
-  },
-];
-
 export default function HistoryPage() {
   const [filter, setFilter] = useState<HistoryFilter>({});
-  const [trades, setTrades] = useState<Trade[]>(MOCK_TRADES);
 
   const recentTrades = usePortfolioStore((state) => state.recentTrades);
   const addTrade = usePortfolioStore((state) => state.addTrade);
   const updateStatus = useSystemStore((state) => state.updateStatus);
-
-  // Combine mock data with store trades for demo
-  const allTrades = [...trades, ...recentTrades];
 
   const handleMessage = (message: WSMessage) => {
     switch (message.type) {
@@ -152,15 +67,15 @@ export default function HistoryPage() {
     <div className="history-content">
       <div className="history-main">
         <TradeHistoryTable
-          trades={allTrades}
+          trades={recentTrades}
           filter={filter}
           onFilterChange={setFilter}
         />
       </div>
       <div className="history-sidebar">
-        <HistoryStatsPanel trades={allTrades} />
+        <HistoryStatsPanel trades={recentTrades} />
         <div className="chart-section">
-          <CumulativePnLChart trades={allTrades} />
+          <CumulativePnLChart trades={recentTrades} />
         </div>
       </div>
 

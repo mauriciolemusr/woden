@@ -3,7 +3,7 @@
 // Force dynamic rendering to prevent SSG issues with client-side stores
 export const dynamic = 'force-dynamic';
 
-import React, { useEffect, useCallback } from 'react';
+import React, { useCallback } from 'react';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { ConfidenceBar } from '@/components/shared/ConfidenceBar';
@@ -13,114 +13,6 @@ import { EvolutionTimeline } from '@/components/strategy/EvolutionTimeline';
 import { useStrategyStore, Rule } from '@/stores/strategyStore';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import type { WSMessage } from '@/types/websocket';
-
-// Mock data for demonstration
-const MOCK_RULES: Rule[] = [
-  {
-    id: 'rule_001',
-    text: 'Never risk more than 2% of portfolio on a single trade',
-    type: 'risk',
-    active: true,
-    createdAt: '2024-01-01T00:00:00Z',
-  },
-  {
-    id: 'rule_002',
-    text: 'Always use stop losses - no exceptions',
-    type: 'risk',
-    active: true,
-    createdAt: '2024-01-01T00:00:00Z',
-  },
-  {
-    id: 'rule_003',
-    text: 'No trading in first 15 minutes after market open',
-    type: 'timing',
-    active: true,
-    createdAt: '2024-01-01T00:00:00Z',
-  },
-  {
-    id: 'rule_004',
-    text: 'Cut losses quickly, let winners run',
-    type: 'execution',
-    active: true,
-    createdAt: '2024-01-01T00:00:00Z',
-  },
-];
-
-const MOCK_STRATEGIES = [
-  {
-    name: 'momentum_breakout',
-    confidence: 0.71,
-    totalTrades: 18,
-    wins: 12,
-    losses: 6,
-    avgWin: 287.50,
-    avgLoss: -142.30,
-    profitFactor: 2.01,
-    lastUpdated: '2024-01-15T09:42:00Z',
-  },
-  {
-    name: 'mean_reversion',
-    confidence: 0.78,
-    totalTrades: 18,
-    wins: 14,
-    losses: 4,
-    avgWin: 195.20,
-    avgLoss: -98.40,
-    profitFactor: 2.47,
-    lastUpdated: '2024-01-15T09:42:00Z',
-  },
-  {
-    name: 'support_bounce',
-    confidence: 0.65,
-    totalTrades: 14,
-    wins: 10,
-    losses: 4,
-    avgWin: 234.60,
-    avgLoss: -156.80,
-    profitFactor: 1.87,
-    lastUpdated: '2024-01-14T15:58:00Z',
-  },
-];
-
-const MOCK_EVOLUTION_EVENTS = [
-  {
-    id: 'evt_001',
-    type: 'CONFIDENCE_UPDATED' as const,
-    description: 'Mean reversion strategy confidence increased from 72% to 78% based on recent performance',
-    timestamp: new Date(Date.now() - 3600000).toISOString(),
-    details: { oldValue: 0.72, newValue: 0.78, reason: 'Win streak' },
-  },
-  {
-    id: 'evt_002',
-    type: 'TRAIT_ADJUSTED' as const,
-    description: 'Patience trait increased slightly after successful longer hold periods',
-    timestamp: new Date(Date.now() - 86400000).toISOString(),
-    details: { trait: 'patience', change: '+0.05' },
-  },
-  {
-    id: 'evt_003',
-    type: 'RULE_ADDED' as const,
-    description: 'Added new rule: Reduce position size during earnings week',
-    timestamp: new Date(Date.now() - 172800000).toISOString(),
-  },
-];
-
-const MOCK_PERSONA = {
-  name: 'Woden',
-  version: 3,
-  traits: {
-    riskTolerance: 0.5,
-    patience: 0.7,
-    adaptability: 0.6,
-    confidenceThreshold: 0.7,
-  },
-  tradingStyle: {
-    preferredTimeframe: 'swing',
-    maxPositions: 5,
-    positionSizePct: 0.05,
-    preferredSectors: ['tech', 'healthcare'],
-  },
-};
 
 /**
  * StrategyPage - Strategy management and persona evolution view
@@ -133,15 +25,11 @@ export default function StrategyPage() {
     strategies,
     evolutionHistory,
     persona,
-    setRules,
     addRule,
     updateRule,
     removeRule,
     selectRule,
     toggleRuleActive,
-    setStrategies,
-    setEvolutionHistory,
-    setPersona,
   } = useStrategyStore();
 
   const { isConnected } = useWebSocket({
@@ -159,23 +47,6 @@ export default function StrategyPage() {
         break;
     }
   }
-
-  // Load initial data
-  useEffect(() => {
-    // In real implementation, this would come from WebSocket or API
-    if (rules.length === 0) {
-      setRules(MOCK_RULES);
-    }
-    if (strategies.length === 0) {
-      setStrategies(MOCK_STRATEGIES);
-    }
-    if (evolutionHistory.length === 0) {
-      setEvolutionHistory(MOCK_EVOLUTION_EVENTS);
-    }
-    if (!persona) {
-      setPersona(MOCK_PERSONA);
-    }
-  }, [rules.length, strategies.length, evolutionHistory.length, persona, setRules, setStrategies, setEvolutionHistory, setPersona]);
 
   // Add rule handler
   const handleAddRule = useCallback((rule: Omit<Rule, 'id' | 'createdAt'>) => {

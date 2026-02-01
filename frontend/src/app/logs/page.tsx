@@ -12,49 +12,6 @@ import { useLogStore, LogEntry, LogLevel, LogCategory } from '@/stores/logStore'
 import { useWebSocket } from '@/hooks/useWebSocket';
 import type { WSMessage } from '@/types/websocket';
 
-// Generate mock logs for demonstration
-function generateMockLogs(count: number): LogEntry[] {
-  const levels: LogLevel[] = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
-  const categories: LogCategory[] = ['SYSTEM', 'TRADING', 'AI', 'BROKER', 'MESSAGING', 'EVOLUTION'];
-
-  const messages = [
-    { level: 'INFO', category: 'SYSTEM', message: 'WebSocket connection established' },
-    { level: 'DEBUG', category: 'AI', message: 'Sending market analysis request for AAPL' },
-    { level: 'INFO', category: 'AI', message: 'Received analysis response in 1.2s' },
-    { level: 'INFO', category: 'TRADING', message: 'New proposal generated: BUY NVDA 50 @ $892.40' },
-    { level: 'WARN', category: 'BROKER', message: 'Rate limit approaching (45/50 requests)' },
-    { level: 'INFO', category: 'MESSAGING', message: 'Proposal notification sent via WhatsApp' },
-    { level: 'DEBUG', category: 'TRADING', message: 'Calculating position size for NVDA' },
-    { level: 'INFO', category: 'TRADING', message: 'User confirmed proposal via WhatsApp' },
-    { level: 'INFO', category: 'BROKER', message: 'Order submitted: Buy 50 NVDA @ Market' },
-    { level: 'INFO', category: 'BROKER', message: 'Order filled: 50 NVDA @ $892.35' },
-    { level: 'INFO', category: 'TRADING', message: 'Stop loss set at $870.00 (-2.5%)' },
-    { level: 'DEBUG', category: 'EVOLUTION', message: 'Recording trade for pattern analysis' },
-    { level: 'INFO', category: 'EVOLUTION', message: 'Updated momentum_breakout confidence: 71%' },
-    { level: 'WARN', category: 'TRADING', message: 'Daily loss at 60% of limit ($1,500/$2,500)' },
-    { level: 'ERROR', category: 'BROKER', message: 'Connection timeout - retrying in 3s' },
-    { level: 'INFO', category: 'SYSTEM', message: 'Broker connection restored' },
-    { level: 'DEBUG', category: 'AI', message: 'Caching market data for GOOGL' },
-    { level: 'INFO', category: 'TRADING', message: 'Position closed: MSFT +$312.50 (+1.2%)' },
-  ];
-
-  const logs: LogEntry[] = [];
-  const now = Date.now();
-
-  for (let i = 0; i < count; i++) {
-    const msgData = messages[Math.floor(Math.random() * messages.length)];
-    logs.push({
-      id: `log_${now - i * 1000}_${Math.random().toString(36).substr(2, 6)}`,
-      level: msgData.level as LogLevel,
-      category: msgData.category as LogCategory,
-      message: msgData.message,
-      timestamp: new Date(now - i * (1000 + Math.random() * 5000)).toISOString(),
-    });
-  }
-
-  return logs.reverse(); // Oldest first
-}
-
 /**
  * LogsPage - Real-time log viewer
  * Displays streaming logs with filtering and export capabilities
@@ -65,7 +22,6 @@ export default function LogsPage() {
     filter,
     isPaused,
     addLog,
-    setLogs,
     clearLogs,
     toggleLevel,
     toggleCategory,
@@ -105,33 +61,6 @@ export default function LogsPage() {
       }
     };
   }, [isConnected, subscribe, unsubscribe]);
-
-  // Load mock logs on mount for demonstration
-  useEffect(() => {
-    if (logs.length === 0) {
-      const mockLogs = generateMockLogs(50);
-      setLogs(mockLogs);
-
-      // Simulate live log streaming
-      const interval = setInterval(() => {
-        const messages = [
-          { level: 'DEBUG' as LogLevel, category: 'SYSTEM' as LogCategory, message: 'Health check passed' },
-          { level: 'INFO' as LogLevel, category: 'AI' as LogCategory, message: 'Market analysis cycle completed' },
-          { level: 'DEBUG' as LogLevel, category: 'BROKER' as LogCategory, message: 'Quote update received' },
-        ];
-        const msg = messages[Math.floor(Math.random() * messages.length)];
-        addLog({
-          id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-          level: msg.level,
-          category: msg.category,
-          message: msg.message,
-          timestamp: new Date().toISOString(),
-        });
-      }, 3000);
-
-      return () => clearInterval(interval);
-    }
-  }, [logs.length, setLogs, addLog]);
 
   // Handle export
   const handleExport = useCallback(() => {

@@ -2512,10 +2512,10 @@ GET /api/positions returns positions from database
 ### Progress Tracker - Deliverable 25
 | Task | Status | Verified |
 |------|--------|----------|
-| 25.1 Remove MOCK_TRADES constant and mock use | [ ] | [ ] |
-| 25.2 Remove MOCK_SECTIONS and MOCK_SETTINGS c | [ ] | [ ] |
-| 25.3 Remove MOCK_RULES, MOCK_STRATEGIES, MOCK | [ ] | [ ] |
-| 25.4 Remove generateMockLogs() function and m | [ ] | [ ] |
+| 25.1 Remove MOCK_TRADES constant and mock use | [x] | [x] |
+| 25.2 Remove MOCK_SECTIONS and MOCK_SETTINGS c | [x] | [x] |
+| 25.3 Remove MOCK_RULES, MOCK_STRATEGIES, MOCK | [x] | [x] |
+| 25.4 Remove generateMockLogs() function and m | [x] | [x] |
 
 ---
 
