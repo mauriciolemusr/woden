@@ -1838,9 +1838,9 @@ ConfigManager.database returns DatabaseConfig with pool settings
 ### Progress Tracker - Deliverable 17
 | Task | Status | Verified |
 |------|--------|----------|
-| 17.1 Create backend/db/__init__.py with expor | [x] | [ ] |
-| 17.2 Create backend/db/base.py with SQLAlchem | [x] | [ ] |
-| 17.3 Create backend/db/connection.py with asy | [x] | [ ] |
+| 17.1 Create backend/db/__init__.py with expor | [x] | [x] |
+| 17.2 Create backend/db/base.py with SQLAlchem | [x] | [x] |
+| 17.3 Create backend/db/connection.py with asy | [x] | [x] |
 
 ---
 
@@ -1889,14 +1889,14 @@ async with get_db() as session works, pool_size matches config
 ### Progress Tracker - Deliverable 18
 | Task | Status | Verified |
 |------|--------|----------|
-| 18.1 Create backend/db/models/__init__.py exp | [x] | [ ] |
-| 18.2 Create backend/db/models/trade.py with T | [x] | [ ] |
-| 18.3 Create backend/db/models/order.py with O | [x] | [ ] |
-| 18.4 Create backend/db/models/position.py wit | [x] | [ ] |
-| 18.5 Create backend/db/models/market.py with  | [x] | [ ] |
-| 18.6 Create backend/db/models/pattern.py with | [x] | [ ] |
-| 18.7 Create backend/db/models/persona.py with | [x] | [ ] |
-| 18.8 Create backend/db/models/log.py with Log | [x] | [ ] |
+| 18.1 Create backend/db/models/__init__.py exp | [x] | [x] |
+| 18.2 Create backend/db/models/trade.py with T | [x] | [x] |
+| 18.3 Create backend/db/models/order.py with O | [x] | [x] |
+| 18.4 Create backend/db/models/position.py wit | [x] | [x] |
+| 18.5 Create backend/db/models/market.py with  | [x] | [x] |
+| 18.6 Create backend/db/models/pattern.py with | [x] | [x] |
+| 18.7 Create backend/db/models/persona.py with | [x] | [x] |
+| 18.8 Create backend/db/models/log.py with Log | [x] | [x] |
 
 ---
 
@@ -2103,9 +2103,9 @@ get_recent(limit=100) returns logs ordered by timestamp desc
 ### Progress Tracker - Deliverable 20
 | Task | Status | Verified |
 |------|--------|----------|
-| 20.1 Create backend/migrations/alembic.ini wi | [x] | [ ] |
-| 20.2 Create backend/migrations/env.py with as | [x] | [ ] |
-| 20.3 Create backend/migrations/versions/001_i | [x] | [ ] |
+| 20.1 Create backend/migrations/alembic.ini wi | [x] | [x] |
+| 20.2 Create backend/migrations/env.py with as | [x] | [x] |
+| 20.3 Create backend/migrations/versions/001_i | [x] | [x] |
 
 ---
 
@@ -2219,12 +2219,12 @@ Depends(get_trade_repo) returns TradeRepository with active session
 ### Progress Tracker - Deliverable 22
 | Task | Status | Verified |
 |------|--------|----------|
-| 22.1 Update WebSocket handler to query databa | [x] | [ ] |
-| 22.2 Add initial state handler for 'positions | [x] | [ ] |
-| 22.3 Add initial state handler for 'trades' s | [x] | [ ] |
-| 22.4 Add initial state handler for 'proposals | [x] | [ ] |
-| 22.5 Add initial state handler for 'logs' sub | [x] | [ ] |
-| 22.6 Add initial state handler for 'strategy' | [x] | [ ] |
+| 22.1 Update WebSocket handler to query databa | [x] | [x] |
+| 22.2 Add initial state handler for 'positions | [x] | [x] |
+| 22.3 Add initial state handler for 'trades' s | [x] | [x] |
+| 22.4 Add initial state handler for 'proposals | [x] | [x] |
+| 22.5 Add initial state handler for 'logs' sub | [x] | [x] |
+| 22.6 Add initial state handler for 'strategy' | [x] | [x] |
 
 ---
 
@@ -2312,11 +2312,11 @@ Subscribe to strategy -> receive strategy.update and persona.evolution from DB
 ### Progress Tracker - Deliverable 23
 | Task | Status | Verified |
 |------|--------|----------|
-| 23.1 Create backend/data_sync/__init__.py and | [x] | [ ] |
-| 23.2 Create backend/data_sync/syncers/quotes. | [x] | [ ] |
-| 23.3 Create backend/data_sync/syncers/account | [x] | [ ] |
-| 23.4 Create backend/data_sync/syncers/positio | [x] | [ ] |
-| 23.5 Create backend/data_sync/syncers/orders. | [x] | [ ] |
+| 23.1 Create backend/data_sync/__init__.py and | [x] | [x] |
+| 23.2 Create backend/data_sync/syncers/quotes. | [x] | [x] |
+| 23.3 Create backend/data_sync/syncers/account | [x] | [x] |
+| 23.4 Create backend/data_sync/syncers/positio | [x] | [x] |
+| 23.5 Create backend/data_sync/syncers/orders. | [x] | [x] |
 
 ---
 
@@ -2391,14 +2391,14 @@ OrderSyncer detects filled order, updates DB, broadcasts via WebSocket
 ### Progress Tracker - Deliverable 24
 | Task | Status | Verified |
 |------|--------|----------|
-| 24.1 Create backend/api/config_router.py with | [x] | [ ] |
-| 24.2 Create backend/api/persona_router.py wit | [x] | [ ] |
-| 24.3 Add CRUD endpoints to persona_router: GE | [x] | [ ] |
-| 24.4 Create backend/api/log_router.py with GE | [x] | [ ] |
-| 24.5 Add POST /api/sync/trigger endpoint to c | [x] | [ ] |
-| 24.6 Update health_router to add database con | [x] | [ ] |
-| 24.7 Update existing /api/trades/proposals en | [x] | [ ] |
-| 24.8 Update existing /api/positions endpoint  | [x] | [ ] |
+| 24.1 Create backend/api/config_router.py with | [x] | [x] |
+| 24.2 Create backend/api/persona_router.py wit | [x] | [x] |
+| 24.3 Add CRUD endpoints to persona_router: GE | [x] | [x] |
+| 24.4 Create backend/api/log_router.py with GE | [x] | [x] |
+| 24.5 Add POST /api/sync/trigger endpoint to c | [x] | [x] |
+| 24.6 Update health_router to add database con | [x] | [x] |
+| 24.7 Update existing /api/trades/proposals en | [x] | [x] |
+| 24.8 Update existing /api/positions endpoint  | [x] | [x] |
 
 ---
 
