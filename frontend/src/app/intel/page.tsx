@@ -11,9 +11,10 @@ import { HistoryStatsPanel } from '@/components/history/HistoryStats';
 import { CumulativePnLChart } from '@/components/history/CumulativePnLChart';
 import { StrategyConfidence } from '@/components/strategy/StrategyConfidence';
 import { EvolutionTimeline } from '@/components/strategy/EvolutionTimeline';
+import { RuleEditor } from '@/components/strategy/RuleEditor';
 import { SourcesPanel } from '@/components/sources/SourcesPanel';
 import { usePortfolioStore } from '@/stores/portfolioStore';
-import { useStrategyStore } from '@/stores/strategyStore';
+import { useStrategyStore, Rule } from '@/stores/strategyStore';
 import { useSystemStore } from '@/stores/systemStore';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import type { HistoryFilter } from '@/types/trading';
@@ -34,7 +35,24 @@ export default function IntelPage() {
   const addTrade = usePortfolioStore((state) => state.addTrade);
   const strategies = useStrategyStore((state) => state.strategies);
   const evolutionHistory = useStrategyStore((state) => state.evolutionHistory);
+  const rules = useStrategyStore((state) => state.rules);
+  const selectedRuleId = useStrategyStore((state) => state.selectedRuleId);
+  const selectRule = useStrategyStore((state) => state.selectRule);
+  const addRule = useStrategyStore((state) => state.addRule);
+  const updateRule = useStrategyStore((state) => state.updateRule);
+  const removeRule = useStrategyStore((state) => state.removeRule);
+  const toggleRuleActive = useStrategyStore((state) => state.toggleRuleActive);
   const updateStatus = useSystemStore((state) => state.updateStatus);
+
+  // Add rule handler
+  const handleAddRule = useCallback((rule: Omit<Rule, 'id' | 'createdAt'>) => {
+    const newRule: Rule = {
+      ...rule,
+      id: `rule_${Date.now()}`,
+      createdAt: new Date().toISOString(),
+    };
+    addRule(newRule);
+  }, [addRule]);
 
   // WebSocket message handler
   const handleMessage = (message: WSMessage) => {
@@ -136,6 +154,15 @@ export default function IntelPage() {
           <div className="strategy-view">
             <div className="strategy-main">
               <StrategyConfidence strategies={strategies} />
+              <RuleEditor
+                rules={rules}
+                selectedRuleId={selectedRuleId}
+                onSelectRule={selectRule}
+                onAddRule={handleAddRule}
+                onUpdateRule={updateRule}
+                onDeleteRule={removeRule}
+                onToggleRule={toggleRuleActive}
+              />
             </div>
             <div className="strategy-sidebar">
               <EvolutionTimeline events={evolutionHistory} maxEvents={10} />
