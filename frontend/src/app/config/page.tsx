@@ -3,7 +3,7 @@
 // Force dynamic rendering to prevent SSG issues with client-side stores
 export const dynamic = 'force-dynamic';
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { TerminalButton } from '@/components/shared/TerminalButton';
@@ -12,18 +12,23 @@ import { ConnectionTestPanel } from '@/components/config/ConnectionTestPanel';
 import { TradeFlowTestPanel } from '@/components/config/TradeFlowTestPanel';
 import { TestLogViewer, LogEntry } from '@/components/config/TestLogViewer';
 import { WhatsAppSection } from '@/components/config/WhatsAppSection';
+import { SystemCoreVisualization, SatelliteData, SystemStatus } from '@/components/config/SystemCoreVisualization';
+import { ConfigSectionCard, SectionStatus } from '@/components/config/ConfigSectionCard';
+import { SettingsGroup } from '@/components/config/SettingsGroup';
+import { DiagnosticsPanel, DiagnosticLog } from '@/components/config/DiagnosticsPanel';
 import { useConfigStore, defaultSections, defaultSettings } from '@/stores/configStore';
 
 /**
  * SystemTestSection - Container for system test panels
  * Shows connection tests, trade flow tests, and combined logs
  */
-function SystemTestSection() {
+function SystemTestSection({ onLog }: { onLog: (entry: LogEntry) => void }) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
   const handleLog = useCallback((entry: LogEntry) => {
     setLogs((prev) => [...prev, entry]);
-  }, []);
+    onLog(entry);
+  }, [onLog]);
 
   const clearLogs = useCallback(() => {
     setLogs([]);
@@ -87,7 +92,7 @@ function SystemTestSection() {
 
 /**
  * ConfigPage - System configuration view
- * Allows viewing and editing system settings organized by category
+ * Industrial command center dashboard design
  */
 export default function ConfigPage() {
   const {
@@ -96,23 +101,78 @@ export default function ConfigPage() {
     selectedSection,
     hasUnsavedChanges,
     pendingChanges,
+    validationErrors,
+    systemHealth,
+    sectionHealth,
     setSelectedSection,
     setSections,
     setSettings,
     updateSetting,
     saveChanges,
     discardChanges,
+    updateConnectionStatus,
+    updateSectionHealth,
   } = useConfigStore();
 
-  // Initialize store with defaults on mount
-  React.useEffect(() => {
+  // Diagnostic logs state
+  const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLog[]>([]);
+  const [isTestRunning, setIsTestRunning] = useState(false);
+
+  // Load config from backend and initialize defaults
+  const { loadConfig, isLoading, loadError } = useConfigStore();
+
+  useEffect(() => {
+    // Initialize sections with defaults
     if (sections.length === 0) {
       setSections(defaultSections);
     }
     if (settings.length === 0) {
       setSettings(defaultSettings);
     }
-  }, [sections.length, settings.length, setSections, setSettings]);
+    // Load config from backend on mount
+    loadConfig();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Initialize section health and system health on mount
+  useEffect(() => {
+    // Compute section health based on settings
+    sections.forEach((section) => {
+      const sectionSettings = settings.filter((s) => s.category === section.id);
+      if (sectionSettings.length === 0 && section.id !== 'system-test') {
+        updateSectionHealth(section.id, { status: 'pending', completionPercentage: 0 });
+        return;
+      }
+
+      // Check if all settings have values
+      const configuredCount = sectionSettings.filter((s) => {
+        if (s.type === 'boolean') return true; // Booleans are always "configured"
+        if (s.type === 'status') return true; // Status fields are read-only
+        return s.value !== '' && s.value !== null && s.value !== undefined;
+      }).length;
+
+      const percentage = sectionSettings.length > 0
+        ? Math.round((configuredCount / sectionSettings.length) * 100)
+        : 100;
+
+      // Determine status
+      let status: SectionStatus = 'pending';
+      if (section.id === 'system-test') {
+        status = 'configured';
+      } else if (percentage === 100) {
+        status = 'configured';
+      } else if (percentage > 0) {
+        status = 'needs-attention';
+      }
+
+      updateSectionHealth(section.id, { status, completionPercentage: percentage });
+    });
+
+    // Simulate initial connection status (in real app, this would come from health checks)
+    updateConnectionStatus('gateway', 'online', 45);
+    updateConnectionStatus('database', 'online', 12);
+    updateConnectionStatus('websocket', 'online', 8);
+    updateConnectionStatus('broker', 'online', 120);
+  }, [sections, settings, updateSectionHealth, updateConnectionStatus]);
 
   // Get settings for selected section
   const sectionSettings = settings.filter((s) => s.category === selectedSection);
@@ -122,161 +182,228 @@ export default function ConfigPage() {
   const isSystemTestSection = selectedSection === 'system-test';
   const isMessagingSection = selectedSection === 'messaging';
 
+  // Map system health to satellites
+  const satellites: SatelliteData[] = useMemo(() => [
+    { id: 'database', name: 'DB', status: systemHealth.connections.database, latency: systemHealth.latencies.database },
+    { id: 'broker', name: 'BROKER', status: systemHealth.connections.broker, latency: systemHealth.latencies.broker },
+    { id: 'websocket', name: 'WS', status: systemHealth.connections.websocket, latency: systemHealth.latencies.websocket },
+    { id: 'gateway', name: 'API', status: systemHealth.connections.gateway, latency: systemHealth.latencies.gateway },
+  ], [systemHealth]);
+
+  // Map section health to cards
+  const getSectionStatus = (sectionId: string): SectionStatus => {
+    const health = sectionHealth.find((s) => s.id === sectionId);
+    return health?.status || 'pending';
+  };
+
+  const getSectionCompletion = (sectionId: string): number => {
+    const health = sectionHealth.find((s) => s.id === sectionId);
+    return health?.completionPercentage || 0;
+  };
+
+  // Handle satellite click
+  const handleSatelliteClick = useCallback((id: string) => {
+    // Map satellite IDs to sections
+    const sectionMap: Record<string, string> = {
+      database: 'database',
+      broker: 'trading',
+      websocket: 'server',
+      gateway: 'server',
+    };
+    const targetSection = sectionMap[id];
+    if (targetSection) {
+      setSelectedSection(targetSection);
+    }
+  }, [setSelectedSection]);
+
+  // Handle log from test sections
+  const handleLog = useCallback((entry: LogEntry) => {
+    setDiagnosticLogs((prev) => [...prev, {
+      timestamp: entry.timestamp,
+      level: entry.level,
+      message: entry.message,
+    }]);
+  }, []);
+
+  // Handle run tests from diagnostics panel
+  const handleRunTests = useCallback(() => {
+    setSelectedSection('system-test');
+    setIsTestRunning(true);
+    // Auto-reset after a delay (actual tests will control this)
+    setTimeout(() => setIsTestRunning(false), 5000);
+  }, [setSelectedSection]);
+
+  // Handle export config
+  const handleExportConfig = useCallback(() => {
+    const configData = {
+      settings: settings.filter((s) => !s.readonly && !s.masked),
+      exportedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(configData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `woden-config-${new Date().toISOString().split('T')[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    setDiagnosticLogs((prev) => [...prev, {
+      timestamp: new Date(),
+      level: 'success',
+      message: 'Configuration exported successfully',
+    }]);
+  }, [settings]);
+
+  // Handle reset defaults
+  const handleResetDefaults = useCallback(() => {
+    discardChanges();
+    setDiagnosticLogs((prev) => [...prev, {
+      timestamp: new Date(),
+      level: 'info',
+      message: 'Configuration reset to defaults',
+    }]);
+  }, [discardChanges]);
+
   return (
     <div className="config-page">
-        <div className="config-content">
-          {/* Section Navigation */}
-          <div className="section-nav">
-            <TerminalPanel title="SECTIONS">
-              <div className="section-list">
-                {sections.map((section) => (
-                  <button
-                    key={section.id}
-                    className={`section-item ${selectedSection === section.id ? 'active' : ''}`}
-                    onClick={() => setSelectedSection(section.id)}
-                  >
-                    <span className="section-icon">{section.icon}</span>
-                    <div className="section-info">
-                      <span className="section-name">{section.name}</span>
-                      <span className="section-desc">{section.description}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </TerminalPanel>
-          </div>
+      {/* Top Row: System Core + Diagnostics */}
+      <div className="top-row">
+        <div className="core-section">
+          <TerminalPanel title="SYSTEM CORE">
+            <SystemCoreVisualization
+              systemStatus={systemHealth.overall as SystemStatus}
+              satellites={satellites}
+              onSatelliteClick={handleSatelliteClick}
+              healthPercentage={systemHealth.percentage}
+            />
+          </TerminalPanel>
+        </div>
+        <div className="diagnostics-section">
+          <DiagnosticsPanel
+            logs={diagnosticLogs}
+            onRunTests={handleRunTests}
+            onExportConfig={handleExportConfig}
+            onResetDefaults={handleResetDefaults}
+            isTestRunning={isTestRunning}
+          />
+        </div>
+      </div>
 
-          {/* Settings Panel or Special Sections */}
-          <div className="settings-panel">
-            {isSystemTestSection ? (
-              <SystemTestSection />
-            ) : isMessagingSection ? (
-              <div className="messaging-section">
-                <WhatsAppSection />
-                {/* Standard messaging settings below WhatsApp */}
-                {selectedSectionData && sectionSettings.length > 0 && (
-                  <ConfigPanel
-                    title="MESSAGING SETTINGS"
-                    settings={sectionSettings}
-                    pendingChanges={pendingChanges}
-                    onUpdateSetting={updateSetting}
-                  />
-                )}
-              </div>
-            ) : (
-              selectedSectionData && (
-                <ConfigPanel
-                  title={`${selectedSectionData.name.toUpperCase()} SETTINGS`}
-                  settings={sectionSettings}
-                  pendingChanges={pendingChanges}
-                  onUpdateSetting={updateSetting}
-                />
-              )
+      {/* Middle Row: Section Cards Grid */}
+      <div className="sections-grid">
+        {sections.map((section) => (
+          <ConfigSectionCard
+            key={section.id}
+            id={section.id}
+            name={section.name}
+            description={section.description}
+            icon={section.icon}
+            status={getSectionStatus(section.id)}
+            completionPercentage={getSectionCompletion(section.id)}
+            isSelected={selectedSection === section.id}
+            onClick={() => setSelectedSection(section.id)}
+          />
+        ))}
+      </div>
+
+      {/* Bottom Row: Selected Section Settings */}
+      <div className="settings-section">
+        {isSystemTestSection ? (
+          <SystemTestSection onLog={handleLog} />
+        ) : isMessagingSection ? (
+          <div className="messaging-section">
+            <WhatsAppSection />
+            {selectedSectionData && sectionSettings.length > 0 && (
+              <SettingsGroup
+                title="MESSAGING SETTINGS"
+                settings={sectionSettings}
+                pendingChanges={pendingChanges}
+                validationErrors={validationErrors}
+                onUpdateSetting={updateSetting}
+              />
             )}
           </div>
-        </div>
-
-        {/* Actions Bar */}
-        {hasUnsavedChanges && !isSystemTestSection && !isMessagingSection && (
-          <div className="actions-bar">
-            <TerminalText variant="warning">
-              You have unsaved changes
-            </TerminalText>
-            <div className="action-buttons">
-              <TerminalButton variant="ghost" onClick={discardChanges}>
-                Discard
-              </TerminalButton>
-              <TerminalButton variant="primary" onClick={saveChanges}>
-                Save Changes
-              </TerminalButton>
-            </div>
-          </div>
+        ) : (
+          selectedSectionData && (
+            <SettingsGroup
+              title={`${selectedSectionData.name.toUpperCase()} SETTINGS`}
+              settings={sectionSettings}
+              pendingChanges={pendingChanges}
+              validationErrors={validationErrors}
+              onUpdateSetting={updateSetting}
+            />
+          )
         )}
+      </div>
 
-        <style jsx>{`
+      {/* Actions Bar */}
+      {hasUnsavedChanges && !isSystemTestSection && (
+        <div className="actions-bar">
+          <TerminalText variant="warning">
+            You have unsaved changes
+          </TerminalText>
+          <div className="action-buttons">
+            <TerminalButton variant="ghost" onClick={discardChanges}>
+              Discard
+            </TerminalButton>
+            <TerminalButton variant="primary" onClick={saveChanges}>
+              Save Changes
+            </TerminalButton>
+          </div>
+        </div>
+      )}
+
+      <style jsx>{`
         .config-page {
           flex: 1;
           display: flex;
           flex-direction: column;
-          overflow: hidden;
-        }
-
-        .config-content {
-          flex: 1;
-          display: grid;
-          grid-template-columns: 280px 1fr;
           gap: 1rem;
           padding: 1rem;
-          overflow: hidden;
-        }
-
-        .section-nav {
           overflow: auto;
+
+          /* Custom CSS variables for config dashboard */
+          --core-glow-healthy: rgba(0, 255, 65, 0.4);
+          --core-glow-warning: rgba(255, 176, 0, 0.4);
+          --core-glow-critical: rgba(255, 51, 51, 0.4);
+          --satellite-orbit-duration: 20s;
+          --card-lift-distance: -4px;
         }
 
-        .section-list {
-          display: flex;
-          flex-direction: column;
-          gap: 0.25rem;
+        .top-row {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 1rem;
+          min-height: 280px;
         }
 
-        .section-item {
+        .core-section {
           display: flex;
-          align-items: center;
+        }
+
+        .core-section :global(.terminal-panel) {
+          flex: 1;
+        }
+
+        .diagnostics-section {
+          display: flex;
+        }
+
+        .sections-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
           gap: 0.75rem;
-          padding: 0.75rem;
-          background: transparent;
-          border: 1px solid transparent;
-          cursor: pointer;
-          text-align: left;
-          transition: all 0.15s ease;
         }
 
-        .section-item:hover {
-          background-color: var(--bg-primary, #0a0a0a);
-          border-color: var(--border-color, #333333);
+        .settings-section {
+          flex: 1;
+          min-height: 200px;
         }
 
-        .section-item.active {
-          background-color: rgba(0, 255, 65, 0.05);
-          border-color: var(--terminal-green, #00ff41);
-        }
-
-        .section-icon {
-          font-size: 1.25rem;
-          width: 2rem;
-          text-align: center;
-        }
-
-        .section-info {
+        .messaging-section {
           display: flex;
           flex-direction: column;
-          gap: 0.125rem;
-          min-width: 0;
-        }
-
-        .section-name {
-          font-family: var(--font-mono, 'Fira Code', monospace);
-          font-size: 0.875rem;
-          font-weight: 600;
-          color: var(--text-primary, #e0e0e0);
-        }
-
-        .section-item.active .section-name {
-          color: var(--terminal-green, #00ff41);
-        }
-
-        .section-desc {
-          font-family: var(--font-mono, 'Fira Code', monospace);
-          font-size: 0.6875rem;
-          color: var(--text-dim, #666666);
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-
-        .settings-panel {
-          overflow: auto;
+          gap: 1rem;
         }
 
         .actions-bar {
@@ -286,6 +413,9 @@ export default function ConfigPage() {
           padding: 0.75rem 1rem;
           background-color: var(--bg-secondary, #111111);
           border-top: 1px solid var(--terminal-amber, #ffb000);
+          position: sticky;
+          bottom: 0;
+          margin: 0 -1rem -1rem;
         }
 
         .action-buttons {
@@ -293,12 +423,23 @@ export default function ConfigPage() {
           gap: 0.75rem;
         }
 
-        .messaging-section {
-          display: flex;
-          flex-direction: column;
-          gap: 1rem;
+        /* Responsive adjustments */
+        @media (max-width: 900px) {
+          .top-row {
+            grid-template-columns: 1fr;
+          }
+
+          .sections-grid {
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+          }
         }
-        `}</style>
+
+        @media (max-width: 600px) {
+          .sections-grid {
+            grid-template-columns: repeat(2, 1fr);
+          }
+        }
+      `}</style>
     </div>
   );
 }
