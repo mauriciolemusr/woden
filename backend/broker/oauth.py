@@ -14,7 +14,7 @@ from typing import Optional
 from urllib.parse import urlencode, parse_qs
 
 import httpx
-from authlib.oauth1 import OAuth1Client
+from authlib.oauth1.rfc5849 import ClientAuth
 
 from backend.config import config
 
@@ -113,9 +113,9 @@ class ETradeOAuthManager:
         self,
         token: Optional[str] = None,
         token_secret: Optional[str] = None,
-    ) -> OAuth1Client:
-        """Create an OAuth1Client for making signed requests."""
-        return OAuth1Client(
+    ) -> ClientAuth:
+        """Create a ClientAuth for signing requests."""
+        return ClientAuth(
             client_id=self.consumer_key,
             client_secret=self.consumer_secret,
             token=token,
@@ -143,20 +143,17 @@ class ETradeOAuthManager:
                 "format": "json",
             }
 
-            # Generate authorization header
-            auth_header = client.sign(
-                method="GET",
-                url=url,
-                data=params,
-            )
+            # Build URL with params for signing
+            full_url = f"{url}?{urlencode(params)}"
 
-            headers = {"Authorization": auth_header["Authorization"]}
+            # Generate authorization header - sign returns (uri, headers, body)
+            _, signed_headers, _ = client.sign("GET", full_url, {}, None)
 
             try:
                 response = await http_client.get(
                     url,
                     params=params,
-                    headers=headers,
+                    headers=signed_headers,
                     timeout=30.0,
                 )
                 response.raise_for_status()
@@ -207,23 +204,23 @@ class ETradeOAuthManager:
             token=self._request_token.oauth_token,
             token_secret=self._request_token.oauth_token_secret,
         )
+        # Set verifier for access token exchange
+        client.verifier = verifier
 
         async with httpx.AsyncClient() as http_client:
             params = {"oauth_verifier": verifier}
 
-            auth_header = client.sign(
-                method="GET",
-                url=self.access_token_url,
-                data=params,
-            )
+            # Build URL with params for signing
+            full_url = f"{self.access_token_url}?{urlencode(params)}"
 
-            headers = {"Authorization": auth_header["Authorization"]}
+            # Generate authorization header - sign returns (uri, headers, body)
+            _, signed_headers, _ = client.sign("GET", full_url, {}, None)
 
             try:
                 response = await http_client.get(
                     self.access_token_url,
                     params=params,
-                    headers=headers,
+                    headers=signed_headers,
                     timeout=30.0,
                 )
                 response.raise_for_status()
@@ -276,17 +273,13 @@ class ETradeOAuthManager:
         )
 
         async with httpx.AsyncClient() as http_client:
-            auth_header = client.sign(
-                method="GET",
-                url=self.renew_token_url,
-            )
-
-            headers = {"Authorization": auth_header["Authorization"]}
+            # Generate authorization header - sign returns (uri, headers, body)
+            _, signed_headers, _ = client.sign("GET", self.renew_token_url, {}, None)
 
             try:
                 response = await http_client.get(
                     self.renew_token_url,
-                    headers=headers,
+                    headers=signed_headers,
                     timeout=30.0,
                 )
                 response.raise_for_status()
@@ -320,17 +313,13 @@ class ETradeOAuthManager:
         )
 
         async with httpx.AsyncClient() as http_client:
-            auth_header = client.sign(
-                method="GET",
-                url=self.revoke_token_url,
-            )
-
-            headers = {"Authorization": auth_header["Authorization"]}
+            # Generate authorization header - sign returns (uri, headers, body)
+            _, signed_headers, _ = client.sign("GET", self.revoke_token_url, {}, None)
 
             try:
                 response = await http_client.get(
                     self.revoke_token_url,
-                    headers=headers,
+                    headers=signed_headers,
                     timeout=30.0,
                 )
                 response.raise_for_status()
@@ -400,7 +389,7 @@ class ETradeOAuthManager:
             data: Optional request data
 
         Returns:
-            Dictionary with Authorization header
+            Dictionary with signed headers including Authorization header
         """
         if not self._access_token:
             raise ETradeOAuthError("No access token. Complete OAuth flow first.")
@@ -410,4 +399,13 @@ class ETradeOAuthManager:
             token_secret=self._access_token.oauth_token_secret,
         )
 
-        return client.sign(method=method, url=url, data=data)
+        # Build URL with params if data provided
+        if data:
+            full_url = f"{url}?{urlencode(data)}"
+        else:
+            full_url = url
+
+        # sign returns (uri, headers, body)
+        _, signed_headers, _ = client.sign(method, full_url, {}, None)
+
+        return signed_headers

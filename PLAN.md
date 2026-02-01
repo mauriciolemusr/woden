@@ -1047,13 +1047,13 @@ dev = [
 ### Progress Tracker - Deliverable 2
 | Task | Status | Verified |
 |------|--------|----------|
-| 2.1 Implement OAuth 1.0a flow in `backend/broker/oauth.py` | [x] | [ ] |
-| 2.2 Implement secure token store in `backend/broker/token_store.... | [x] | [ ] |
-| 2.3 Implement E*Trade client wrapper in `backend/broker/client.p... | [x] | [ ] |
-| 2.4 Implement account operations in `backend/broker/accounts.py` | [x] | [ ] |
-| 2.5 Implement order operations in `backend/broker/orders.py` | [x] | [ ] |
-| 2.6 Implement auth router API endpoints in `backend/api/auth_rou... | [x] | [ ] |
-| 2.7 Write integration tests for E*Trade sandbox | [x] | [ ] |
+| 2.1 Implement OAuth 1.0a flow in `backend/broker/oauth.py` | [x] | [x] |
+| 2.2 Implement secure token store in `backend/broker/token_store.... | [x] | [x] |
+| 2.3 Implement E*Trade client wrapper in `backend/broker/client.p... | [x] | [x] |
+| 2.4 Implement account operations in `backend/broker/accounts.py` | [x] | [x] |
+| 2.5 Implement order operations in `backend/broker/orders.py` | [x] | [x] |
+| 2.6 Implement auth router API endpoints in `backend/api/auth_rou... | [x] | [x] |
+| 2.7 Write integration tests for E*Trade sandbox | [x] | [x] |
 
 ---
 
@@ -1297,12 +1297,12 @@ dev = [
 ### Progress Tracker - Deliverable 7
 | Task | Status | Verified |
 |------|--------|----------|
-| 7.1 Implement memory manager in `backend/memory/manager.py` | [x] | [ ] |
-| 7.2 Implement trade journal in `backend/memory/journal.py` | [x] | [ ] |
-| 7.3 Implement pattern recognition in `backend/memory/patterns.py... | [x] | [ ] |
-| 7.4 Implement mistake tracking in `backend/memory/mistakes.py` | [x] | [ ] |
-| 7.5 Implement audit hash chain in `backend/audit/hash_chain.py` | [x] | [ ] |
-| 7.6 Implement structured audit logger in `backend/audit/logger.p... | [x] | [ ] |
+| 7.1 Implement memory manager in `backend/memory/manager.py` | [x] | [x] |
+| 7.2 Implement trade journal in `backend/memory/journal.py` | [x] | [x] |
+| 7.3 Implement pattern recognition in `backend/memory/patterns.py... | [x] | [x] |
+| 7.4 Implement mistake tracking in `backend/memory/mistakes.py` | [x] | [x] |
+| 7.5 Implement audit hash chain in `backend/audit/hash_chain.py` | [x] | [x] |
+| 7.6 Implement structured audit logger in `backend/audit/logger.p... | [x] | [x] |
 
 ---
 
@@ -1409,11 +1409,11 @@ dev = [
 ### Progress Tracker - Deliverable 9
 | Task | Status | Verified |
 |------|--------|----------|
-| 9.1 Implement cron scheduler in `backend/coordinator/scheduler.p... | [x] | [ ] |
-| 9.2 Implement opportunity triggers in `backend/coordinator/trigg... | [x] | [ ] |
-| 9.3 Implement crash recovery in `backend/coordinator/recovery.py... | [x] | [ ] |
-| 9.4 Implement error recovery system in `backend/coordinator/erro... | [x] | [ ] |
-| 9.5 Implement health check router in `backend/api/health_router.... | [x] | [ ] |
+| 9.1 Implement cron scheduler in `backend/coordinator/scheduler.p... | [x] | [x] |
+| 9.2 Implement opportunity triggers in `backend/coordinator/trigg... | [x] | [x] |
+| 9.3 Implement crash recovery in `backend/coordinator/recovery.py... | [x] | [x] |
+| 9.4 Implement error recovery system in `backend/coordinator/erro... | [x] | [x] |
+| 9.5 Implement health check router in `backend/api/health_router.... | [x] | [x] |
 
 ---
 

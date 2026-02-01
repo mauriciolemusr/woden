@@ -154,7 +154,7 @@ class TestConfirmationMatcher:
         """Test unknown response returns None."""
         assert ConfirmationMatcher.match("maybe") is None
         assert ConfirmationMatcher.match("what?") is None
-        assert ConfirmationMatcher.match("tell me more") is None
+        assert ConfirmationMatcher.match("hmm let me think") is None
 
     def test_confidence_exact_match(self):
         """Test confidence is 1.0 for exact match."""

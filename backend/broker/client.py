@@ -17,7 +17,6 @@ from typing import Any, Optional, TypeVar, Callable
 from functools import wraps
 
 import httpx
-from authlib.oauth1 import OAuth1Client
 
 from backend.config import config
 from backend.broker.oauth import ETradeOAuthManager, OAuthTokens, ETradeOAuthError
@@ -241,8 +240,8 @@ class ETradeClient:
         if not self.oauth_manager.has_valid_tokens():
             raise AuthenticationError("No valid access tokens")
 
-        signed = self.oauth_manager.sign_request(method, url, data)
-        return {"Authorization": signed["Authorization"]}
+        # sign_request returns headers dict including Authorization
+        return self.oauth_manager.sign_request(method, url, data)
 
     async def _request(
         self,
