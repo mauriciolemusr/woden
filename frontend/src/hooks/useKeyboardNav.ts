@@ -53,6 +53,7 @@ export const COMMANDS = {
   help: { aliases: ['h', 'help'], description: 'Show help' },
   refresh: { aliases: ['r', 'refresh'], description: 'Refresh data' },
   clear: { aliases: ['clear', 'cls'], description: 'Clear logs/history' },
+  chat: { aliases: ['c', 'chat'], description: 'Focus chat input' },
   command: { aliases: ['cmd', 'command', 'home'], description: 'Go to command center' },
   intel: { aliases: ['intel', 'int'], description: 'Go to intel' },
   system: { aliases: ['sys', 'system'], description: 'Go to system' },
@@ -82,6 +83,8 @@ export interface KeyboardNavHandlers {
   onRefresh?: () => void;
   onClear?: () => void;
   onEscape?: () => void;
+  onFocusChat?: () => void;
+  onToggleSidebar?: () => void;
 }
 
 export interface UseKeyboardNavOptions {
@@ -225,6 +228,9 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
             break;
           case 'clear':
             handlers.onClear?.();
+            break;
+          case 'chat':
+            handlers.onFocusChat?.();
             break;
           case 'command':
             router.push('/');
