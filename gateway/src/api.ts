@@ -120,9 +120,10 @@ export class APIServer {
    */
   private async handleGetQR(_req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!this.whatsappClient) {
-      this.sendJSON(res, 503, {
-        error: 'WhatsApp not enabled',
+      this.sendJSON(res, 200, {
         hasQR: false,
+        enabled: false,
+        status: 'disabled',
       });
       return;
     }
