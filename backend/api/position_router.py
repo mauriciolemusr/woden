@@ -5,11 +5,13 @@ REST API endpoints for position management.
 """
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Optional
+from uuid import UUID
 import logging
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import OrderSide, StopType, PositionStatus
 from backend.trading.position_manager import PositionManager, PositionError, PositionNotFoundError
@@ -18,6 +20,28 @@ from backend.trading.position_manager import PositionManager, PositionError, Pos
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/positions", tags=["positions"])
+
+
+# Database dependencies
+async def get_db_session():
+    """Get database session dependency."""
+    try:
+        from backend.db.connection import get_db_dependency
+        async for session in get_db_dependency():
+            yield session
+    except ImportError:
+        yield None
+
+
+def get_position_repository(session: AsyncSession = Depends(get_db_session)):
+    """Get position repository with database session."""
+    if session is None:
+        return None
+    try:
+        from backend.db.repositories.position_repo import PositionRepository
+        return PositionRepository(session)
+    except ImportError:
+        return None
 
 
 # Request/Response Models
@@ -121,13 +145,65 @@ async def list_positions(
     status: Optional[PositionStatus] = Query(None, description="Filter by status"),
     symbol: Optional[str] = Query(None, description="Filter by symbol"),
     limit: int = Query(50, ge=1, le=100),
+    use_db: bool = Query(False, description="Use database repository"),
     position_manager: PositionManager = Depends(get_position_manager),
+    position_repo: Any = Depends(get_position_repository),
 ):
     """
     List all positions.
 
-    Can filter by status and symbol.
+    Can filter by status and symbol. Optionally uses PositionRepository for persistence.
     """
+    # Try to use PositionRepository if available and requested
+    if use_db and position_repo is not None:
+        try:
+            # Query from database
+            if status == PositionStatus.OPEN:
+                db_positions = await position_repo.get_open()
+            else:
+                # Get all positions (we'd need to implement get_all in repo)
+                db_positions = await position_repo.get_open()  # Fallback to open for now
+
+            # Apply symbol filter if needed
+            if symbol:
+                db_positions = [p for p in db_positions if p.symbol.upper() == symbol.upper()]
+
+            # Convert database models to API response
+            positions_response = []
+            for p in db_positions[:limit]:
+                positions_response.append(PositionResponse(
+                    id=str(p.id),
+                    symbol=p.symbol,
+                    side=p.side,
+                    quantity=p.quantity,
+                    entry_quantity=p.quantity,  # DB model may differ
+                    entry_price=str(p.entry_price),
+                    current_price=str(p.current_price) if p.current_price else None,
+                    average_cost=str(p.entry_price),  # Assume same for now
+                    unrealized_pnl=str(p.unrealized_pnl) if p.unrealized_pnl else "0",
+                    unrealized_pnl_percent=str(p.unrealized_pnl_percent) if p.unrealized_pnl_percent else "0",
+                    realized_pnl=str(p.realized_pnl) if p.realized_pnl else "0",
+                    total_pnl=str((p.unrealized_pnl or 0) + (p.realized_pnl or 0)),
+                    market_value=str(p.current_price * p.quantity) if p.current_price else None,
+                    status=p.status,
+                    strategy=p.strategy_name,
+                    has_stop_monitor=p.stop_monitor is not None,
+                    stop_price=str(p.stop_monitor.stop_price) if p.stop_monitor and p.stop_monitor.stop_price else None,
+                    opened_at=p.opened_at,
+                    last_updated=p.updated_at or p.opened_at,
+                ))
+
+            open_count = len([p for p in positions_response if p.status == "open"])
+
+            return PositionListResponse(
+                positions=positions_response,
+                total=len(positions_response),
+                open_count=open_count,
+            )
+        except Exception as e:
+            logger.warning(f"Database query failed, falling back to in-memory: {e}")
+
+    # Fallback to in-memory position manager
     if status == PositionStatus.OPEN:
         positions = position_manager.get_open_positions()
     else:

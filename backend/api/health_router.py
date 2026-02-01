@@ -457,3 +457,159 @@ async def create_messaging_health_check(
             )
 
     return check
+
+
+# =============================================================================
+# Database Health Check
+# =============================================================================
+
+class DatabaseHealthResponse(BaseModel):
+    """Response for database health check."""
+    database: str
+    status: HealthStatus
+    latency_ms: Optional[float] = None
+    message: Optional[str] = None
+    timestamp: datetime
+
+
+@router.get("/database", response_model=DatabaseHealthResponse)
+async def database_health_check() -> DatabaseHealthResponse:
+    """
+    Check database connectivity.
+
+    Returns 'connected' status if database is accessible, 'disconnected' otherwise.
+    """
+    start_time = datetime.now(ET)
+
+    try:
+        from backend.db.connection import get_engine
+        from sqlalchemy import text
+
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT 1"))
+
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+
+        return DatabaseHealthResponse(
+            database="connected",
+            status=HealthStatus.HEALTHY,
+            latency_ms=latency,
+            message="Database connection successful",
+            timestamp=datetime.now(ET),
+        )
+
+    except ImportError as e:
+        return DatabaseHealthResponse(
+            database="disconnected",
+            status=HealthStatus.UNKNOWN,
+            message=f"Database module not available: {e}",
+            timestamp=datetime.now(ET),
+        )
+    except Exception as e:
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        return DatabaseHealthResponse(
+            database="disconnected",
+            status=HealthStatus.UNHEALTHY,
+            latency_ms=latency,
+            message=str(e),
+            timestamp=datetime.now(ET),
+        )
+
+
+class FullHealthResponse(BaseModel):
+    """Complete health response including all components."""
+    status: HealthStatus
+    version: str = "1.0.0"
+    uptime_seconds: float
+    timestamp: datetime
+    database: str
+    components: list[ComponentHealth] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+@router.get("/full", response_model=FullHealthResponse)
+async def full_health_check() -> FullHealthResponse:
+    """
+    Complete health check including database connectivity.
+
+    This endpoint combines all health checks and explicitly includes
+    the database connectivity status in the response.
+    """
+    components: list[ComponentHealth] = []
+    warnings: list[str] = []
+    overall_status = HealthStatus.HEALTHY
+    database_status = "disconnected"
+
+    # Check database first
+    try:
+        from backend.db.connection import get_engine
+        from sqlalchemy import text
+
+        start_time = datetime.now(ET)
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT 1"))
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+
+        database_status = "connected"
+        components.append(ComponentHealth(
+            name="database",
+            status=HealthStatus.HEALTHY,
+            message="Connected",
+            latency_ms=latency,
+            last_check=datetime.now(ET),
+        ))
+    except ImportError:
+        database_status = "disconnected"
+        components.append(ComponentHealth(
+            name="database",
+            status=HealthStatus.UNKNOWN,
+            message="Database module not available",
+            last_check=datetime.now(ET),
+        ))
+    except Exception as e:
+        database_status = "disconnected"
+        overall_status = HealthStatus.UNHEALTHY
+        warnings.append(f"database: {e}")
+        components.append(ComponentHealth(
+            name="database",
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+            last_check=datetime.now(ET),
+        ))
+
+    # Run all registered health checks
+    if _health_checks:
+        check_tasks = [
+            check_component_health(name, check)
+            for name, check in _health_checks.items()
+        ]
+        results = await asyncio.gather(*check_tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, Exception):
+                components.append(ComponentHealth(
+                    name="unknown",
+                    status=HealthStatus.UNHEALTHY,
+                    message=str(result),
+                    last_check=datetime.now(ET),
+                ))
+                overall_status = HealthStatus.UNHEALTHY
+            elif isinstance(result, ComponentHealth):
+                components.append(result)
+                if result.status == HealthStatus.UNHEALTHY:
+                    overall_status = HealthStatus.UNHEALTHY
+                    warnings.append(f"{result.name}: {result.message}")
+                elif result.status == HealthStatus.DEGRADED and overall_status != HealthStatus.UNHEALTHY:
+                    overall_status = HealthStatus.DEGRADED
+                    warnings.append(f"{result.name}: {result.message}")
+
+    return FullHealthResponse(
+        status=overall_status,
+        uptime_seconds=get_uptime_seconds(),
+        timestamp=datetime.now(ET),
+        database=database_status,
+        components=components,
+        warnings=warnings,
+    )

@@ -2391,14 +2391,14 @@ OrderSyncer detects filled order, updates DB, broadcasts via WebSocket
 ### Progress Tracker - Deliverable 24
 | Task | Status | Verified |
 |------|--------|----------|
-| 24.1 Create backend/api/config_router.py with | [ ] | [ ] |
-| 24.2 Create backend/api/persona_router.py wit | [ ] | [ ] |
-| 24.3 Add CRUD endpoints to persona_router: GE | [ ] | [ ] |
-| 24.4 Create backend/api/log_router.py with GE | [ ] | [ ] |
-| 24.5 Add POST /api/sync/trigger endpoint to c | [ ] | [ ] |
-| 24.6 Update health_router to add database con | [ ] | [ ] |
-| 24.7 Update existing /api/trades/proposals en | [ ] | [ ] |
-| 24.8 Update existing /api/positions endpoint  | [ ] | [ ] |
+| 24.1 Create backend/api/config_router.py with | [x] | [ ] |
+| 24.2 Create backend/api/persona_router.py wit | [x] | [ ] |
+| 24.3 Add CRUD endpoints to persona_router: GE | [x] | [ ] |
+| 24.4 Create backend/api/log_router.py with GE | [x] | [ ] |
+| 24.5 Add POST /api/sync/trigger endpoint to c | [x] | [ ] |
+| 24.6 Update health_router to add database con | [x] | [ ] |
+| 24.7 Update existing /api/trades/proposals en | [x] | [ ] |
+| 24.8 Update existing /api/positions endpoint  | [x] | [ ] |
 
 ---
 

@@ -5,11 +5,13 @@ REST API endpoints for trade proposals and confirmations.
 """
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Any, Optional
+from uuid import UUID
 import logging
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models import (
     OrderSide, OrderType, OrderStatus, TriggerType, StopType,
@@ -24,6 +26,28 @@ from backend.utils.deduplication import ProposalDeduplicator
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/trades", tags=["trades"])
+
+
+# Database dependencies
+async def get_db_session():
+    """Get database session dependency."""
+    try:
+        from backend.db.connection import get_db_dependency
+        async for session in get_db_dependency():
+            yield session
+    except ImportError:
+        yield None
+
+
+def get_trade_repository(session: AsyncSession = Depends(get_db_session)):
+    """Get trade repository with database session."""
+    if session is None:
+        return None
+    try:
+        from backend.db.repositories.trade_repo import TradeRepository
+        return TradeRepository(session)
+    except ImportError:
+        return None
 
 
 # Request/Response Models
@@ -218,13 +242,59 @@ async def list_proposals(
     status: Optional[OrderStatus] = Query(None, description="Filter by status"),
     symbol: Optional[str] = Query(None, description="Filter by symbol"),
     limit: int = Query(50, ge=1, le=100),
+    use_db: bool = Query(False, description="Use database repository"),
     proposal_manager: ProposalManager = Depends(get_proposal_manager),
+    trade_repo: Any = Depends(get_trade_repository),
 ):
     """
     List trade proposals.
 
-    Can filter by status and symbol.
+    Can filter by status and symbol. Optionally uses TradeRepository for persistence.
     """
+    # Try to use TradeRepository if available and requested
+    if use_db and trade_repo is not None:
+        try:
+            # Query from database
+            if status:
+                db_proposals = await trade_repo.get_by_status(status.value)
+            else:
+                db_proposals = await trade_repo.get_recent(limit=limit)
+
+            # Apply symbol filter if needed
+            if symbol:
+                db_proposals = [p for p in db_proposals if p.symbol.upper() == symbol.upper()]
+
+            # Convert database models to API response
+            # Note: This requires mapping from DB model to API response
+            proposals_response = []
+            for p in db_proposals[:limit]:
+                proposals_response.append(ProposalResponse(
+                    id=str(p.id),
+                    symbol=p.symbol,
+                    side=p.side,
+                    order_type=p.order_type,
+                    quantity=p.quantity,
+                    limit_price=str(p.limit_price) if p.limit_price else None,
+                    status=p.status,
+                    created_at=p.created_at,
+                    expires_at=p.expires_at,
+                    confidence=float(p.confidence) if p.confidence else None,
+                    thesis=p.thesis,
+                    strategy=p.strategy_name,
+                    time_remaining_seconds=None,
+                ))
+
+            pending_count = len([p for p in proposals_response if p.status == "proposed"])
+
+            return ProposalListResponse(
+                proposals=proposals_response,
+                total=len(proposals_response),
+                pending_count=pending_count,
+            )
+        except Exception as e:
+            logger.warning(f"Database query failed, falling back to in-memory: {e}")
+
+    # Fallback to in-memory proposal manager
     if status in (OrderStatus.PENDING_CONFIRMATION,):
         proposals = proposal_manager.get_pending_proposals()
     else:

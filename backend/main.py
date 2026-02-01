@@ -513,6 +513,9 @@ _try_include_router("backend.api.trade_router", "router", "/api/trades", ["Trade
 _try_include_router("backend.api.position_router", "router", "/api/positions", ["Positions"])
 _try_include_router("backend.api.market_router", "router", "/api/market", ["Market"])
 _try_include_router("backend.api.health_router", "router", "/api/health", ["Health"])
+_try_include_router("backend.api.config_router", "router", "/api/config", ["Configuration"])
+_try_include_router("backend.api.persona_router", "router", "/api/persona", ["Persona"])
+_try_include_router("backend.api.log_router", "router", "/api/logs", ["Logs"])
 
 
 # =============================================================================
