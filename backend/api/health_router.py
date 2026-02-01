@@ -517,6 +517,127 @@ async def database_health_check() -> DatabaseHealthResponse:
         )
 
 
+class BrokerHealthResponse(BaseModel):
+    """Response for broker health check."""
+    status: HealthStatus
+    message: str
+    timestamp: datetime
+
+
+@router.get("/broker", response_model=BrokerHealthResponse)
+async def broker_health_check() -> BrokerHealthResponse:
+    """Check broker connectivity."""
+    try:
+        from backend.main import app_state
+
+        if app_state.broker_client is None:
+            return BrokerHealthResponse(
+                status=HealthStatus.UNKNOWN,
+                message="Broker client not initialized",
+                timestamp=datetime.now(ET),
+            )
+
+        if hasattr(app_state.broker_client, "is_authenticated"):
+            is_auth = await app_state.broker_client.is_authenticated()
+            return BrokerHealthResponse(
+                status=HealthStatus.HEALTHY if is_auth else HealthStatus.UNHEALTHY,
+                message="Broker authenticated" if is_auth else "Not authenticated",
+                timestamp=datetime.now(ET),
+            )
+
+        return BrokerHealthResponse(
+            status=HealthStatus.UNKNOWN,
+            message="Cannot determine broker status",
+            timestamp=datetime.now(ET),
+        )
+    except ImportError:
+        return BrokerHealthResponse(
+            status=HealthStatus.UNKNOWN,
+            message="App state module not available",
+            timestamp=datetime.now(ET),
+        )
+    except Exception as e:
+        return BrokerHealthResponse(
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+            timestamp=datetime.now(ET),
+        )
+
+
+# =============================================================================
+# AI (Claude) Health Check
+# =============================================================================
+
+class AIHealthRequest(BaseModel):
+    """Request for AI health check with custom API key."""
+    api_key: str = Field(..., description="Anthropic API key to validate")
+
+
+class AIHealthResponse(BaseModel):
+    """Response for AI health check."""
+    status: HealthStatus
+    message: str
+    latency_ms: Optional[float] = None
+    timestamp: datetime
+
+
+@router.post("/ai/validate", response_model=AIHealthResponse)
+async def validate_ai_api_key(request: AIHealthRequest) -> AIHealthResponse:
+    """
+    Validate an Anthropic API key by making a test request.
+
+    This endpoint allows the frontend to validate an API key before saving it.
+    """
+    start_time = datetime.now(ET)
+
+    try:
+        from backend.ai.client import ClaudeClient, ClaudeClientError
+
+        # Create a client with the provided API key
+        client = ClaudeClient(
+            api_key=request.api_key,
+            max_tokens=10,
+        )
+
+        # Try a minimal health check request
+        is_valid = await client.health_check()
+        await client.close()
+
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+
+        if is_valid:
+            return AIHealthResponse(
+                status=HealthStatus.HEALTHY,
+                message="API key is valid",
+                latency_ms=latency,
+                timestamp=datetime.now(ET),
+            )
+        else:
+            return AIHealthResponse(
+                status=HealthStatus.UNHEALTHY,
+                message="API key validation failed",
+                latency_ms=latency,
+                timestamp=datetime.now(ET),
+            )
+
+    except ClaudeClientError as e:
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        return AIHealthResponse(
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+            latency_ms=latency,
+            timestamp=datetime.now(ET),
+        )
+    except Exception as e:
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        return AIHealthResponse(
+            status=HealthStatus.UNHEALTHY,
+            message=f"Validation failed: {str(e)}",
+            latency_ms=latency,
+            timestamp=datetime.now(ET),
+        )
+
+
 class FullHealthResponse(BaseModel):
     """Complete health response including all components."""
     status: HealthStatus

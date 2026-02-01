@@ -16,6 +16,7 @@ import { SystemCoreVisualization, SatelliteData, SystemStatus } from '@/componen
 import { ConfigSectionCard, SectionStatus } from '@/components/config/ConfigSectionCard';
 import { SettingsGroup } from '@/components/config/SettingsGroup';
 import { DiagnosticsPanel, DiagnosticLog } from '@/components/config/DiagnosticsPanel';
+import { ApiSettingsSection } from '@/components/config/ApiSettingsSection';
 import { useConfigStore, defaultSections, defaultSettings } from '@/stores/configStore';
 
 /**
@@ -198,6 +199,7 @@ export default function ConfigPage() {
   // Check if we're in a special section
   const isSystemTestSection = selectedSection === 'system-test';
   const isMessagingSection = selectedSection === 'messaging';
+  const isApiSection = selectedSection === 'api';
 
   // Map system health to satellites
   const satellites: SatelliteData[] = useMemo(() => [
@@ -359,6 +361,13 @@ export default function ConfigPage() {
               />
             )}
           </div>
+        ) : isApiSection ? (
+          <ApiSettingsSection
+            settings={sectionSettings}
+            pendingChanges={pendingChanges}
+            validationErrors={validationErrors}
+            onUpdateSetting={updateSetting}
+          />
         ) : (
           selectedSectionData && (
             <SettingsGroup
