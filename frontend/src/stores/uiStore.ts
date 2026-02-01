@@ -85,6 +85,10 @@ interface UIState {
   isSidebarCollapsed: boolean;
   toggleSidebar: () => void;
 
+  // Sidebar width
+  sidebarWidth: number;
+  setSidebarWidth: (width: number) => void;
+
   // Helper to get current tab name
   getTabName: () => TabName;
 
@@ -106,6 +110,7 @@ const initialState = {
   notification: null,
   isLoading: false,
   isSidebarCollapsed: false,
+  sidebarWidth: 280,
 };
 
 export const useUIStore = create<UIState>((set, get) => ({
@@ -151,6 +156,8 @@ export const useUIStore = create<UIState>((set, get) => ({
   setLoading: (loading) => set({ isLoading: loading }),
 
   toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
+
+  setSidebarWidth: (width) => set({ sidebarWidth: width }),
 
   getTabName: () => {
     const state = get();
