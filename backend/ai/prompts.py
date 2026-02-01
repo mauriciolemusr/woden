@@ -6,17 +6,32 @@ This module builds dynamic system prompts by injecting:
 - Strategy confidence scores
 - Current market context
 - Trading constraints from guardrails
+- Relevant memories from long-term storage
 """
 
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
+if TYPE_CHECKING:
+    from backend.db.models.trading_memory import TradingMemoryModel
+
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class MemoryEntry:
+    """A memory entry for prompt injection."""
+    category: str
+    content: str
+    summary: str | None = None
+    symbol: str | None = None
+    importance: float = 0.5
+    created_at: datetime | None = None
 
 
 # Default path for system prompt template
@@ -123,12 +138,16 @@ Analyze market opportunities and propose trades with clear reasoning.
 ## Current Market Context
 {{market_section}}
 
+## Relevant Memories
+{{memories_section}}
+
 ## Response Requirements
 - Always provide structured JSON output when analyzing trades
 - Include confidence scores (0-1) for all recommendations
 - Explain your reasoning clearly
 - Respect all active trading rules
 - Never exceed position limits or risk parameters
+- Consider past decisions and lessons from memory when making recommendations
 """
 
     def _format_persona_section(self, persona: PersonaContext) -> str:
@@ -223,11 +242,75 @@ Analyze market opportunities and propose trades with clear reasoning.
 
         return "\n".join(lines)
 
+    def _format_memories_section(self, memories: list[MemoryEntry]) -> str:
+        """Format relevant memories into prompt section."""
+        if not memories:
+            return "No relevant memories available."
+
+        # Group memories by category
+        by_category: dict[str, list[MemoryEntry]] = {}
+        for memory in memories:
+            if memory.category not in by_category:
+                by_category[memory.category] = []
+            by_category[memory.category].append(memory)
+
+        lines = []
+
+        # Process each category
+        category_order = ["decision", "lesson", "pattern", "preference", "insight"]
+        for category in category_order:
+            if category not in by_category:
+                continue
+
+            category_memories = by_category[category]
+            category_title = category.title()
+
+            if category == "decision":
+                category_title = "Past Decisions"
+            elif category == "lesson":
+                category_title = "Lessons Learned"
+            elif category == "pattern":
+                category_title = "Recognized Patterns"
+            elif category == "preference":
+                category_title = "User Preferences"
+            elif category == "insight":
+                category_title = "Market Insights"
+
+            lines.append(f"\n### {category_title}")
+
+            for memory in category_memories[:5]:  # Limit to top 5 per category
+                # Use summary if available, otherwise truncate content
+                display_text = memory.summary or memory.content[:200]
+                if len(memory.content) > 200 and not memory.summary:
+                    display_text += "..."
+
+                importance_indicator = ""
+                if memory.importance >= 0.8:
+                    importance_indicator = " [HIGH]"
+                elif memory.importance >= 0.6:
+                    importance_indicator = " [MED]"
+
+                symbol_tag = f" ({memory.symbol})" if memory.symbol else ""
+
+                lines.append(f"- {display_text}{symbol_tag}{importance_indicator}")
+
+        # Handle any remaining categories not in the ordered list
+        for category, category_memories in by_category.items():
+            if category in category_order:
+                continue
+            lines.append(f"\n### {category.title()}")
+            for memory in category_memories[:3]:
+                display_text = memory.summary or memory.content[:200]
+                lines.append(f"- {display_text}")
+
+        return "\n".join(lines) if lines else "No relevant memories available."
+
     def build(
         self,
         persona: PersonaContext | None = None,
         strategies: list[StrategyConfidence] | None = None,
         market: MarketContext | None = None,
+        memories: list[MemoryEntry] | None = None,
         additional_context: str | None = None,
     ) -> str:
         """
@@ -237,6 +320,7 @@ Analyze market opportunities and propose trades with clear reasoning.
             persona: Current persona state.
             strategies: List of strategy confidence scores.
             market: Current market conditions.
+            memories: Relevant memories to inject.
             additional_context: Extra context to append.
 
         Returns:
@@ -248,12 +332,14 @@ Analyze market opportunities and propose trades with clear reasoning.
         persona = persona or PersonaContext()
         strategies = strategies or []
         market = market or MarketContext()
+        memories = memories or []
 
         # Build sections
         persona_section = self._format_persona_section(persona)
         rules_section = self._format_rules_section(persona)
         strategies_section = self._format_strategies_section(strategies)
         market_section = self._format_market_section(market)
+        memories_section = self._format_memories_section(memories)
 
         # Replace placeholders
         prompt = template
@@ -263,6 +349,7 @@ Analyze market opportunities and propose trades with clear reasoning.
         prompt = prompt.replace("{{rules_section}}", rules_section)
         prompt = prompt.replace("{{strategies_section}}", strategies_section)
         prompt = prompt.replace("{{market_section}}", market_section)
+        prompt = prompt.replace("{{memories_section}}", memories_section)
         prompt = prompt.replace("{{timestamp}}", datetime.now().isoformat())
 
         # Add any additional context
@@ -335,10 +422,152 @@ def build_system_prompt(
     persona: PersonaContext | None = None,
     strategies: list[StrategyConfidence] | None = None,
     market: MarketContext | None = None,
+    memories: list[MemoryEntry] | None = None,
 ) -> str:
     """
     Convenience function to build a system prompt.
 
     Uses the default template and singleton builder.
     """
-    return get_prompt_builder().build(persona, strategies, market)
+    return get_prompt_builder().build(persona, strategies, market, memories)
+
+
+def memory_model_to_entry(model: "TradingMemoryModel") -> MemoryEntry:
+    """
+    Convert a TradingMemoryModel ORM instance to a MemoryEntry for prompt injection.
+
+    Args:
+        model: TradingMemoryModel instance from database.
+
+    Returns:
+        MemoryEntry dataclass for use in prompt building.
+    """
+    return MemoryEntry(
+        category=model.category,
+        content=model.content,
+        summary=model.summary,
+        symbol=model.symbol,
+        importance=model.importance,
+        created_at=model.created_at,
+    )
+
+
+def memories_from_models(models: list["TradingMemoryModel"]) -> list[MemoryEntry]:
+    """
+    Convert a list of TradingMemoryModel instances to MemoryEntry list.
+
+    Args:
+        models: List of TradingMemoryModel instances from database.
+
+    Returns:
+        List of MemoryEntry dataclasses for prompt injection.
+    """
+    return [memory_model_to_entry(m) for m in models]
+
+
+async def fetch_relevant_memories(
+    memory_repo: Any,
+    query: str | None = None,
+    symbol: str | None = None,
+    categories: list[str] | None = None,
+    min_importance: float = 0.3,
+    limit: int = 20,
+) -> list[MemoryEntry]:
+    """
+    Fetch relevant memories from the database for prompt injection.
+
+    This function queries the MemoryRepository to get contextually relevant
+    memories that should be included in the Claude system prompt.
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        query: Optional text query for semantic search.
+        symbol: Optional symbol to filter by.
+        categories: Optional list of categories to include.
+        min_importance: Minimum importance score (default 0.3).
+        limit: Maximum memories to return (default 20).
+
+    Returns:
+        List of MemoryEntry objects ready for prompt injection.
+
+    Usage:
+        from backend.db.repositories.memory_repo import MemoryRepository
+
+        memory_repo = MemoryRepository(session)
+        memories = await fetch_relevant_memories(
+            memory_repo,
+            symbol="AAPL",
+            categories=["decision", "pattern", "lesson"],
+        )
+        prompt = build_system_prompt(memories=memories)
+    """
+    memories = await memory_repo.search(
+        query=query,
+        symbol=symbol,
+        min_importance=min_importance,
+        limit=limit,
+    )
+
+    # Filter by categories if specified
+    if categories:
+        memories = [m for m in memories if m.category in categories]
+
+    return memories_from_models(memories)
+
+
+async def fetch_memories_for_analysis(
+    memory_repo: Any,
+    symbols: list[str] | None = None,
+    include_general: bool = True,
+    limit_per_category: int = 5,
+) -> list[MemoryEntry]:
+    """
+    Fetch memories optimized for trade analysis context.
+
+    Retrieves a balanced set of memories across categories:
+    - Past decisions (especially for the given symbols)
+    - Lessons learned from previous trades
+    - Recognized patterns
+    - User preferences
+    - Market insights
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        symbols: List of symbols being analyzed (for targeted memories).
+        include_general: Include non-symbol-specific memories.
+        limit_per_category: Max memories per category.
+
+    Returns:
+        List of MemoryEntry objects ready for prompt injection.
+    """
+    all_memories: list[MemoryEntry] = []
+    categories = ["decision", "lesson", "pattern", "preference", "insight"]
+
+    for category in categories:
+        # Get category-specific memories
+        category_memories = await memory_repo.get_by_category(
+            category=category,
+            limit=limit_per_category * 2,  # Fetch extra to filter
+        )
+
+        # Prioritize symbol-specific memories
+        symbol_memories = []
+        general_memories = []
+
+        for mem in category_memories:
+            if symbols and mem.symbol and mem.symbol.upper() in [s.upper() for s in symbols]:
+                symbol_memories.append(mem)
+            elif include_general and not mem.symbol:
+                general_memories.append(mem)
+            elif include_general:
+                general_memories.append(mem)
+
+        # Take symbol-specific first, then fill with general
+        selected = symbol_memories[:limit_per_category]
+        remaining_slots = limit_per_category - len(selected)
+        if remaining_slots > 0:
+            selected.extend(general_memories[:remaining_slots])
+
+        all_memories.extend(memories_from_models(selected))
+
+    return all_memories
