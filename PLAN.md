@@ -992,11 +992,11 @@ dev = [
 | Task | Status | Verified |
 |------|--------|----------|
 | 1.1 Create project structure and pyproject.toml | [x] | [x] |
-| 1.2 Implement all enums (OrderStatus, TradingMode, ErrorCategory... | [ ] | [ ] |
-| 1.3 Implement ConfigManager singleton in `backend/config.py` | [ ] | [ ] |
-| 1.4 Implement TradeProposal, TradeEntry models in `backend/model... | [ ] | [ ] |
-| 1.5 Implement Order, OrderFill models in `backend/models/order.p... | [ ] | [ ] |
-| 1.6 Implement Position, StopMonitor models in `backend/models/po... | [ ] | [ ] |
+| 1.2 Implement all enums (OrderStatus, TradingMode, ErrorCategory... | [x] | [x] |
+| 1.3 Implement ConfigManager singleton in `backend/config.py` | [x] | [x] |
+| 1.4 Implement TradeProposal, TradeEntry models in `backend/model... | [x] | [x] |
+| 1.5 Implement Order, OrderFill models in `backend/models/order.p... | [x] | [x] |
+| 1.6 Implement Position, StopMonitor models in `backend/models/po... | [x] | [x] |
 | 1.7 Implement Quote, Watchlist models in `backend/models/market.... | [ ] | [ ] |
 | 1.8 Implement error types and catalog in `backend/models/errors.... | [ ] | [ ] |
 
@@ -1203,11 +1203,11 @@ dev = [
 ### Progress Tracker - Deliverable 5
 | Task | Status | Verified |
 |------|--------|----------|
-| 5.1 Implement Claude API client with retry in `backend/ai/client... | [ ] | [ ] |
-| 5.2 Implement system prompt builder in `backend/ai/prompts.py` | [ ] | [ ] |
-| 5.3 Implement market analyst prompts in `backend/ai/analyst.py` | [ ] | [ ] |
-| 5.4 Implement response extractor in `backend/ai/extractor.py` | [ ] | [ ] |
-| 5.5 Create initial system prompt template in `config/prompts/sys... | [ ] | [ ] |
+| 5.1 Implement Claude API client with retry in `backend/ai/client... | [x] | [x] |
+| 5.2 Implement system prompt builder in `backend/ai/prompts.py` | [x] | [x] |
+| 5.3 Implement market analyst prompts in `backend/ai/analyst.py` | [x] | [x] |
+| 5.4 Implement response extractor in `backend/ai/extractor.py` | [x] | [x] |
+| 5.5 Create initial system prompt template in `config/prompts/sys... | [x] | [x] |
 
 ---
 
@@ -1342,12 +1342,12 @@ dev = [
 | Task | Status | Verified |
 |------|--------|----------|
 | 8.1 Set up TypeScript project structure for gateway | [x] | [ ] |
-| 8.2 Implement WebSocket server in `gateway/src/server.ts` | [ ] | [ ] |
-| 8.3 Implement WhatsApp client (Baileys) in `gateway/src/whatsapp... | [ ] | [ ] |
-| 8.4 Implement WhatsApp QR auth in `gateway/src/whatsapp/qr.ts` | [ ] | [ ] |
+| 8.2 Implement WebSocket server in `gateway/src/server.ts` | [x] | [ ] |
+| 8.3 Implement WhatsApp client (Baileys) in `gateway/src/whatsapp... | [x] | [ ] |
+| 8.4 Implement WhatsApp QR auth in `gateway/src/whatsapp/qr.ts` | [x] | [ ] |
 | 8.5 Implement Discord bot in `gateway/src/discord/bot.ts` | [ ] | [ ] |
 | 8.6 Implement Telegram bot in `gateway/src/telegram/bot.ts` | [ ] | [ ] |
-| 8.7 Define message types in `gateway/src/types/messages.ts` | [ ] | [ ] |
+| 8.7 Define message types in `gateway/src/types/messages.ts` | [x] | [ ] |
 | 8.8 Implement message routing in `backend/messaging/router.py` | [ ] | [ ] |
 | 8.9 Implement session management in `backend/messaging/session.p... | [ ] | [ ] |
 | 8.10 Implement message formatters in `backend/messaging/formatter... | [ ] | [ ] |
@@ -1411,8 +1411,8 @@ dev = [
 |------|--------|----------|
 | 9.1 Implement cron scheduler in `backend/coordinator/scheduler.p... | [x] | [ ] |
 | 9.2 Implement opportunity triggers in `backend/coordinator/trigg... | [x] | [ ] |
-| 9.3 Implement crash recovery in `backend/coordinator/recovery.py... | [ ] | [ ] |
-| 9.4 Implement error recovery system in `backend/coordinator/erro... | [ ] | [ ] |
+| 9.3 Implement crash recovery in `backend/coordinator/recovery.py... | [x] | [ ] |
+| 9.4 Implement error recovery system in `backend/coordinator/erro... | [x] | [ ] |
 | 9.5 Implement health check router in `backend/api/health_router.... | [ ] | [ ] |
 
 ---
@@ -1666,9 +1666,9 @@ dev = [
 | Task | Status | Verified |
 |------|--------|----------|
 | 14.1 Implement useKeyboardNav hook | [x] | [x] |
-| 14.2 Add number key navigation (1-7 for tabs) | [ ] | [ ] |
-| 14.3 Add vim movement keys (j/k/h/l) | [ ] | [ ] |
-| 14.4 Add action shortcuts (y/n for confirm/reject) | [ ] | [ ] |
+| 14.2 Add number key navigation (1-7 for tabs) | [x] | [x] |
+| 14.3 Add vim movement keys (j/k/h/l) | [x] | [x] |
+| 14.4 Add action shortcuts (y/n for confirm/reject) | [x] | [x] |
 | 14.5 Implement help overlay (?key) | [ ] | [ ] |
 | 14.6 Implement command mode (:commands) | [ ] | [ ] |
 
