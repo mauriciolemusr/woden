@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { TerminalInput, TerminalSelect } from '@/components/shared/TerminalInput';
@@ -23,6 +23,13 @@ export function ConfigPanel({
   pendingChanges,
   onUpdateSetting,
 }: ConfigPanelProps) {
+  // Track visibility state for password fields
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
+
+  const togglePasswordVisibility = (key: string) => {
+    setVisiblePasswords((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const getValue = (setting: ConfigSetting) => {
     return setting.key in pendingChanges
       ? pendingChanges[setting.key]
@@ -99,6 +106,7 @@ export function ConfigPanel({
         );
 
       case 'password':
+        const isVisible = visiblePasswords[setting.key] || false;
         return (
           <div key={setting.key} className="setting-item">
             <div className="setting-info">
@@ -108,15 +116,51 @@ export function ConfigPanel({
               {setting.readonly && <span className="readonly-badge">READ-ONLY</span>}
             </div>
             <p className="setting-description">{setting.description}</p>
-            <TerminalInput
-              type="password"
-              value={String(value)}
-              onChange={(e) => onUpdateSetting(setting.key, e.target.value)}
-              disabled={setting.readonly}
-              placeholder="••••••••"
-            />
+            <div className="password-input-wrapper">
+              <TerminalInput
+                type={isVisible ? 'text' : 'password'}
+                value={String(value)}
+                onChange={(e) => onUpdateSetting(setting.key, e.target.value)}
+                disabled={setting.readonly}
+                placeholder="••••••••"
+              />
+              <button
+                type="button"
+                className={`visibility-toggle ${isVisible ? 'visible' : ''}`}
+                onClick={() => togglePasswordVisibility(setting.key)}
+                disabled={setting.readonly}
+                aria-label={isVisible ? 'Hide password' : 'Show password'}
+              >
+                {isVisible ? '[HIDE]' : '[SHOW]'}
+              </button>
+            </div>
           </div>
         );
+
+      case 'status': {
+        const statusValue = String(value);
+        const statusClass = statusValue === 'connected' ? 'status-connected'
+          : statusValue === 'error' ? 'status-error'
+          : 'status-disconnected';
+        const statusIcon = statusValue === 'connected' ? '●'
+          : statusValue === 'error' ? '✕'
+          : '○';
+        return (
+          <div key={setting.key} className="setting-item">
+            <div className="setting-info">
+              <span className={`setting-label ${isChanged ? 'changed' : ''}`}>
+                {setting.label}
+              </span>
+              {setting.readonly && <span className="readonly-badge">READ-ONLY</span>}
+            </div>
+            <p className="setting-description">{setting.description}</p>
+            <div className={`status-indicator ${statusClass}`}>
+              <span className="status-icon">{statusIcon}</span>
+              <span className="status-text">{statusValue.toUpperCase()}</span>
+            </div>
+          </div>
+        );
+      }
 
       case 'text':
       default:
@@ -248,6 +292,87 @@ export function ConfigPanel({
         .empty-state {
           padding: 2rem;
           text-align: center;
+        }
+
+        .password-input-wrapper {
+          display: flex;
+          gap: 0.5rem;
+          align-items: stretch;
+        }
+
+        .password-input-wrapper :global(input) {
+          flex: 1;
+        }
+
+        .visibility-toggle {
+          font-family: var(--font-mono, 'Fira Code', monospace);
+          font-size: 0.75rem;
+          font-weight: 600;
+          padding: 0 0.75rem;
+          background-color: var(--bg-primary, #0a0a0a);
+          border: 1px solid var(--border-color, #333333);
+          color: var(--text-dim, #666666);
+          cursor: pointer;
+          transition: all 0.15s ease;
+          white-space: nowrap;
+        }
+
+        .visibility-toggle:hover:not(:disabled) {
+          border-color: var(--terminal-green, #00ff41);
+          color: var(--terminal-green, #00ff41);
+        }
+
+        .visibility-toggle.visible {
+          border-color: var(--terminal-amber, #ffb000);
+          color: var(--terminal-amber, #ffb000);
+        }
+
+        .visibility-toggle:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+
+        .status-indicator {
+          display: inline-flex;
+          align-items: center;
+          gap: 0.5rem;
+          padding: 0.375rem 0.75rem;
+          font-family: var(--font-mono, 'Fira Code', monospace);
+          font-size: 0.75rem;
+          font-weight: 600;
+          border: 1px solid var(--border-color, #333333);
+          background-color: var(--bg-primary, #0a0a0a);
+          width: fit-content;
+        }
+
+        .status-indicator.status-connected {
+          border-color: var(--terminal-green, #00ff41);
+          color: var(--terminal-green, #00ff41);
+          background-color: rgba(0, 255, 65, 0.1);
+        }
+
+        .status-indicator.status-disconnected {
+          border-color: var(--text-dim, #666666);
+          color: var(--text-dim, #666666);
+        }
+
+        .status-indicator.status-error {
+          border-color: var(--terminal-red, #ff3333);
+          color: var(--terminal-red, #ff3333);
+          background-color: rgba(255, 51, 51, 0.1);
+        }
+
+        .status-icon {
+          font-size: 0.625rem;
+        }
+
+        .status-indicator.status-connected .status-icon {
+          animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.5; }
         }
       `}</style>
     </TerminalPanel>
