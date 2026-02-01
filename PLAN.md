@@ -2312,11 +2312,11 @@ Subscribe to strategy -> receive strategy.update and persona.evolution from DB
 ### Progress Tracker - Deliverable 23
 | Task | Status | Verified |
 |------|--------|----------|
-| 23.1 Create backend/data_sync/__init__.py and | [ ] | [ ] |
-| 23.2 Create backend/data_sync/syncers/quotes. | [ ] | [ ] |
-| 23.3 Create backend/data_sync/syncers/account | [ ] | [ ] |
-| 23.4 Create backend/data_sync/syncers/positio | [ ] | [ ] |
-| 23.5 Create backend/data_sync/syncers/orders. | [ ] | [ ] |
+| 23.1 Create backend/data_sync/__init__.py and | [x] | [ ] |
+| 23.2 Create backend/data_sync/syncers/quotes. | [x] | [ ] |
+| 23.3 Create backend/data_sync/syncers/account | [x] | [ ] |
+| 23.4 Create backend/data_sync/syncers/positio | [x] | [ ] |
+| 23.5 Create backend/data_sync/syncers/orders. | [x] | [ ] |
 
 ---
 
