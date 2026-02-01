@@ -2743,9 +2743,9 @@ No hardcoded mock data visible, pages respond to WebSocket events
 | Task | Status | Verified |
 |------|--------|----------|
 | 28.1 Define settings schema in ConfigStore | [x] | [x] |
-| 28.2 Create Trading Settings section | [ ] | [ ] |
-| 28.3 Create API Keys section | [ ] | [ ] |
-| 28.4 Create Database section | [ ] | [ ] |
+| 28.2 Create Trading Settings section | [x] | [x] |
+| 28.3 Create API Keys section | [x] | [x] |
+| 28.4 Create Database section | [x] | [x] |
 | 28.5 Create Messaging section | [ ] | [ ] |
 | 28.6 Create Server section | [ ] | [ ] |
 | 28.7 Wire save functionality to backend | [ ] | [ ] |
