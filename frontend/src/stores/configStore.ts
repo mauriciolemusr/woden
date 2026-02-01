@@ -611,9 +611,135 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       dirtyFields: {},
       validationErrors: {},
       hasUnsavedChanges: false,
+      saveError: null,
     }),
 
   reset: () => set(initialState),
+
+  clearErrors: () => set({ saveError: null, loadError: null }),
+
+  loadConfig: async () => {
+    set({ isLoading: true, loadError: null });
+
+    try {
+      const response = await fetch(API_BASE);
+
+      if (!response.ok) {
+        throw new Error(`Failed to load config: ${response.statusText}`);
+      }
+
+      const data: SystemConfigResponse = await response.json();
+      const state = get();
+
+      // Map API response to settings format
+      const updatedSettings = state.settings.map((setting) => {
+        // Map trading settings
+        if (setting.key === 'trading.mode') {
+          return { ...setting, value: data.trading_mode };
+        }
+        if (setting.key === 'trading.maxPositionSize') {
+          const maxPct = data.trading?.max_position_size_pct as number;
+          // Convert percentage to USD (assuming a base of 10000)
+          return { ...setting, value: maxPct ? Math.round(maxPct * 100000) : setting.value };
+        }
+        if (setting.key === 'trading.maxDailyLoss') {
+          return { ...setting, value: (data.trading?.max_daily_loss as number) ?? setting.value };
+        }
+
+        // Map server settings
+        if (setting.key === 'server.backendPort') {
+          return { ...setting, value: (data.server?.port as number) ?? setting.value };
+        }
+
+        // Map database connection status from broker_status
+        if (setting.key === 'database.connectionStatus') {
+          return { ...setting, value: data.broker_status === 'connected' ? 'connected' : 'disconnected' };
+        }
+
+        return setting;
+      });
+
+      set({
+        settings: updatedSettings,
+        originalValues: buildOriginalValues(updatedSettings),
+        isLoading: false,
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to load configuration';
+      set({ loadError: errorMessage, isLoading: false });
+    }
+  },
+
+  saveConfig: async () => {
+    const state = get();
+
+    // Don't save if there are validation errors
+    if (!state.isValid()) {
+      set({ saveError: 'Please fix validation errors before saving' });
+      return false;
+    }
+
+    if (Object.keys(state.pendingChanges).length === 0) {
+      return true;
+    }
+
+    set({ isSaving: true, saveError: null });
+
+    try {
+      // Save each pending change to the backend
+      const savePromises = Object.entries(state.pendingChanges).map(async ([key, value]) => {
+        // Skip readonly fields
+        const setting = state.settings.find((s) => s.key === key);
+        if (setting?.readonly) {
+          return { skipped: true, key };
+        }
+
+        // Map frontend keys to backend keys
+        const backendKey = mapFrontendKeyToBackend(key);
+
+        const response = await fetch(`${API_BASE}/value`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ key: backendKey, value }),
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.detail || `Failed to save ${key}: ${response.statusText}`);
+        }
+
+        return response.json();
+      });
+
+      await Promise.all(savePromises);
+
+      // Apply changes locally after successful save
+      const updatedSettings = state.settings.map((setting) => {
+        if (setting.key in state.pendingChanges) {
+          return { ...setting, value: state.pendingChanges[setting.key] };
+        }
+        return setting;
+      });
+
+      set({
+        settings: updatedSettings,
+        originalValues: buildOriginalValues(updatedSettings),
+        pendingChanges: {},
+        dirtyFields: {},
+        validationErrors: {},
+        hasUnsavedChanges: false,
+        isSaving: false,
+      });
+
+      return true;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to save configuration';
+      set({ saveError: errorMessage, isSaving: false });
+      return false;
+    }
+  },
 }));
 
 export default useConfigStore;
