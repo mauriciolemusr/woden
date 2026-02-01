@@ -974,14 +974,14 @@ GET/POST /api/whatsapp/session endpoints work
 ### Progress Tracker - Deliverable 40
 | Task | Status | Verified |
 |------|--------|----------|
-| 40.1 Create TradingMemory model for long-term | [ ] | [ ] |
-| 40.2 Create DailyTradingLog model for session | [ ] | [ ] |
-| 40.3 Add migration for trading_memory and dai | [ ] | [ ] |
-| 40.4 Create MemoryRepository with write, sear | [ ] | [ ] |
-| 40.5 Create memory API endpoints for Woden to | [ ] | [ ] |
-| 40.6 Integrate memory into Claude prompts - i | [ ] | [ ] |
-| 40.7 Add memory write triggers for trade deci | [ ] | [ ] |
-| 40.8 Create daily log flush on session end (p | [ ] | [ ] |
+| 40.1 Create TradingMemory model for long-term | [x] | [x] |
+| 40.2 Create DailyTradingLog model for session | [x] | [x] |
+| 40.3 Add migration for trading_memory and dai | [x] | [x] |
+| 40.4 Create MemoryRepository with write, sear | [x] | [x] |
+| 40.5 Create memory API endpoints for Woden to | [x] | [x] |
+| 40.6 Integrate memory into Claude prompts - i | [x] | [x] |
+| 40.7 Add memory write triggers for trade deci | [x] | [x] |
+| 40.8 Create daily log flush on session end (p | [x] | [x] |
 
 ---
 
