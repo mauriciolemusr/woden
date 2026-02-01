@@ -35,6 +35,12 @@ from backend.db.models import (
     TradingRuleModel,
     EvolutionEventModel,
     LogEntryModel,
+    SystemSettingModel,
+    WhatsAppSessionModel,
+    NotificationPreferencesModel,
+    TradingMemoryModel,
+    DailyTradingLogModel,
+    TradingSessionModel,
 )
 
 # Alembic Config object - provides access to values in alembic.ini
