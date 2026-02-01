@@ -618,12 +618,12 @@ Animations, keyboard navigation, and final touches.
 
 | Task | Description | Status | Verified |
 |------|-------------|--------|----------|
-| 35.1 | Add sidebar slide animation | [ ] | [ ] |
-| 35.2 | Add `:chat` command to focus input | [ ] | [ ] |
-| 35.3 | Add keyboard shortcut for sidebar toggle | [ ] | [ ] |
-| 35.4 | Update HelpOverlay with new shortcuts | [ ] | [ ] |
-| 35.5 | Verify WebSocket subscriptions on new pages | [ ] | [ ] |
-| 35.6 | Final verification pass | [ ] | [ ] |
+| 35.1 | Add sidebar slide animation | [x] | [x] |
+| 35.2 | Add `:chat` command to focus input | [x] | [x] |
+| 35.3 | Add keyboard shortcut for sidebar toggle | [x] | [x] |
+| 35.4 | Update HelpOverlay with new shortcuts | [x] | [x] |
+| 35.5 | Verify WebSocket subscriptions on new pages | [x] | [x] |
+| 35.6 | Final verification pass | [x] | [x] |
 
 #### Task 35.1: Add sidebar slide animation
 **Files:** `frontend/src/components/layout/Sidebar.tsx`
@@ -909,10 +909,10 @@ Invalid API key shows error, valid key shows success checkmark
 ### Progress Tracker - Deliverable 39
 | Task | Status | Verified |
 |------|--------|----------|
-| 39.1 Create WhatsAppSession model for storing | [ ] | [ ] |
-| 39.2 Add migration for whatsapp_sessions tabl | [ ] | [ ] |
-| 39.3 Update gateway to persist Baileys auth s | [ ] | [ ] |
-| 39.4 Add backend endpoints for WhatsApp sessi | [ ] | [ ] |
+| 39.1 Create WhatsAppSession model for storing | [x] | [x] |
+| 39.2 Add migration for whatsapp_sessions tabl | [x] | [x] |
+| 39.3 Update gateway to persist Baileys auth s | [x] | [x] |
+| 39.4 Add backend endpoints for WhatsApp sessi | [x] | [x] |
 
 ---
 
