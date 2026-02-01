@@ -2746,7 +2746,7 @@ No hardcoded mock data visible, pages respond to WebSocket events
 | 28.2 Create Trading Settings section | [x] | [x] |
 | 28.3 Create API Keys section | [x] | [x] |
 | 28.4 Create Database section | [x] | [x] |
-| 28.5 Create Messaging section | [ ] | [ ] |
+| 28.5 Create Messaging section | [x] | [x] |
 | 28.6 Create Server section | [x] | [x] |
 | 28.7 Wire save functionality to backend | [ ] | [ ] |
 | 28.8 Add config validation and dirty state | [x] | [x] |
