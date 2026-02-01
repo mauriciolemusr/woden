@@ -1483,9 +1483,9 @@ dev = [
 | 11.2 Configure terminal CSS theme (colors, fonts) in `frontend/sr... | [x] | [x] |
 | 11.3 Implement TerminalFrame layout component | [ ] | [ ] |
 | 11.4 Implement Header, Navigation, StatusBar components | [ ] | [ ] |
-| 11.5 Implement shared terminal components (TerminalText, Terminal... | [ ] | [ ] |
-| 11.6 Implement WebSocket client hook in `frontend/src/hooks/useWe... | [ ] | [ ] |
-| 11.7 Define WebSocket message types in `frontend/src/types/websoc... | [ ] | [ ] |
+| 11.5 Implement shared terminal components (TerminalText, Terminal... | [x] | [x] |
+| 11.6 Implement WebSocket client hook in `frontend/src/hooks/useWe... | [x] | [x] |
+| 11.7 Define WebSocket message types in `frontend/src/types/websoc... | [x] | [x] |
 | 11.8 Implement Zustand stores (portfolio, proposals, UI) | [ ] | [ ] |
 
 ---
