@@ -203,14 +203,16 @@ async def get_config_value(
 async def update_config_value(
     request: UpdateSettingRequest,
     config: ConfigManager = Depends(get_config_manager),
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     Update a configuration value.
 
+    Persists the setting to the database for durability across restarts.
     Note: Some settings require restart to take effect.
     Sensitive settings (API keys, tokens) cannot be modified via API.
     """
-    # Block sensitive keys
+    # Block sensitive keys from API modification
     sensitive_keys = [
         "etrade.consumer_key",
         "etrade.consumer_secret",
@@ -226,15 +228,22 @@ async def update_config_value(
             )
 
     old_value = config.get(request.key)
-    config.set(request.key, request.value)
 
-    logger.info(f"Configuration updated: {request.key}")
+    # Persist to database using SettingsRepository
+    repo = SettingsRepository(db)
+    await repo.set(request.key, request.value)
+
+    # Update in-memory config (without triggering another DB write)
+    config.set(request.key, request.value, persist=False)
+
+    logger.info(f"Configuration updated and persisted: {request.key}")
 
     return {
         "key": request.key,
         "old_value": old_value,
         "new_value": request.value,
-        "message": "Configuration updated",
+        "message": "Configuration updated and persisted to database",
+        "persisted": True,
     }
 
 
