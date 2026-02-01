@@ -1047,13 +1047,13 @@ dev = [
 ### Progress Tracker - Deliverable 2
 | Task | Status | Verified |
 |------|--------|----------|
-| 2.1 Implement OAuth 1.0a flow in `backend/broker/oauth.py` | [ ] | [ ] |
-| 2.2 Implement secure token store in `backend/broker/token_store.... | [ ] | [ ] |
-| 2.3 Implement E*Trade client wrapper in `backend/broker/client.p... | [ ] | [ ] |
-| 2.4 Implement account operations in `backend/broker/accounts.py` | [ ] | [ ] |
-| 2.5 Implement order operations in `backend/broker/orders.py` | [ ] | [ ] |
-| 2.6 Implement auth router API endpoints in `backend/api/auth_rou... | [ ] | [ ] |
-| 2.7 Write integration tests for E*Trade sandbox | [ ] | [ ] |
+| 2.1 Implement OAuth 1.0a flow in `backend/broker/oauth.py` | [x] | [ ] |
+| 2.2 Implement secure token store in `backend/broker/token_store.... | [x] | [ ] |
+| 2.3 Implement E*Trade client wrapper in `backend/broker/client.p... | [x] | [ ] |
+| 2.4 Implement account operations in `backend/broker/accounts.py` | [x] | [ ] |
+| 2.5 Implement order operations in `backend/broker/orders.py` | [x] | [ ] |
+| 2.6 Implement auth router API endpoints in `backend/api/auth_rou... | [x] | [ ] |
+| 2.7 Write integration tests for E*Trade sandbox | [x] | [ ] |
 
 ---
 
@@ -1097,12 +1097,12 @@ dev = [
 ### Progress Tracker - Deliverable 3
 | Task | Status | Verified |
 |------|--------|----------|
-| 3.1 Implement quote provider with caching in `backend/market/quo... | [ ] | [ ] |
-| 3.2 Implement watchlist management in `backend/market/watchlist.... | [ ] | [ ] |
-| 3.3 Implement technical indicators (RSI, MACD, SMA) in `backend/... | [ ] | [ ] |
-| 3.4 Implement market calendar (holidays, hours) in `backend/mark... | [ ] | [ ] |
-| 3.5 Implement opportunity scanner in `backend/market/scanner.py` | [ ] | [ ] |
-| 3.6 Implement market router API endpoints in `backend/api/market... | [ ] | [ ] |
+| 3.1 Implement quote provider with caching in `backend/market/quo... | [x] | [x] |
+| 3.2 Implement watchlist management in `backend/market/watchlist.... | [x] | [x] |
+| 3.3 Implement technical indicators (RSI, MACD, SMA) in `backend/... | [x] | [x] |
+| 3.4 Implement market calendar (holidays, hours) in `backend/mark... | [x] | [x] |
+| 3.5 Implement opportunity scanner in `backend/market/scanner.py` | [x] | [x] |
+| 3.6 Implement market router API endpoints in `backend/api/market... | [x] | [x] |
 
 ---
 
@@ -1297,12 +1297,12 @@ dev = [
 ### Progress Tracker - Deliverable 7
 | Task | Status | Verified |
 |------|--------|----------|
-| 7.1 Implement memory manager in `backend/memory/manager.py` | [ ] | [ ] |
-| 7.2 Implement trade journal in `backend/memory/journal.py` | [ ] | [ ] |
-| 7.3 Implement pattern recognition in `backend/memory/patterns.py... | [ ] | [ ] |
-| 7.4 Implement mistake tracking in `backend/memory/mistakes.py` | [ ] | [ ] |
-| 7.5 Implement audit hash chain in `backend/audit/hash_chain.py` | [ ] | [ ] |
-| 7.6 Implement structured audit logger in `backend/audit/logger.p... | [ ] | [ ] |
+| 7.1 Implement memory manager in `backend/memory/manager.py` | [x] | [ ] |
+| 7.2 Implement trade journal in `backend/memory/journal.py` | [x] | [ ] |
+| 7.3 Implement pattern recognition in `backend/memory/patterns.py... | [x] | [ ] |
+| 7.4 Implement mistake tracking in `backend/memory/mistakes.py` | [x] | [ ] |
+| 7.5 Implement audit hash chain in `backend/audit/hash_chain.py` | [x] | [ ] |
+| 7.6 Implement structured audit logger in `backend/audit/logger.p... | [x] | [ ] |
 
 ---
 
@@ -1603,9 +1603,9 @@ dev = [
 ### Progress Tracker - Deliverable 13
 | Task | Status | Verified |
 |------|--------|----------|
-| 13.1 Implement Proposals page with ProposalCard list | [ ] | [ ] |
-| 13.2 Implement ProposalDetail with reasoning display | [ ] | [ ] |
-| 13.3 Implement Confirm/Reject actions with countdown | [ ] | [ ] |
+| 13.1 Implement Proposals page with ProposalCard list | [x] | [x] |
+| 13.2 Implement ProposalDetail with reasoning display | [x] | [x] |
+| 13.3 Implement Confirm/Reject actions with countdown | [x] | [x] |
 | 13.4 Implement Strategy page with rules editor | [ ] | [ ] |
 | 13.5 Implement confidence score bars | [ ] | [ ] |
 | 13.6 Implement evolution timeline | [ ] | [ ] |
