@@ -10,6 +10,7 @@ from .trade_repo import TradeRepository, TradeEntryRepository
 from .position_repo import PositionRepository, StopMonitorRepository
 from .market_repo import MarketRepository, WatchlistRepository
 from .log_repo import LogRepository
+from .settings_repo import SettingsRepository
 
 __all__ = [
     # Base
@@ -25,4 +26,6 @@ __all__ = [
     "WatchlistRepository",
     # Log
     "LogRepository",
+    # Settings
+    "SettingsRepository",
 ]
