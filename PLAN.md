@@ -1889,10 +1889,10 @@ async with get_db() as session works, pool_size matches config
 ### Progress Tracker - Deliverable 18
 | Task | Status | Verified |
 |------|--------|----------|
-| 18.1 Create backend/db/models/__init__.py exp | [ ] | [ ] |
-| 18.2 Create backend/db/models/trade.py with T | [ ] | [ ] |
-| 18.3 Create backend/db/models/order.py with O | [ ] | [ ] |
-| 18.4 Create backend/db/models/position.py wit | [ ] | [ ] |
+| 18.1 Create backend/db/models/__init__.py exp | [x] | [ ] |
+| 18.2 Create backend/db/models/trade.py with T | [x] | [ ] |
+| 18.3 Create backend/db/models/order.py with O | [x] | [ ] |
+| 18.4 Create backend/db/models/position.py wit | [x] | [ ] |
 | 18.5 Create backend/db/models/market.py with  | [x] | [ ] |
 | 18.6 Create backend/db/models/pattern.py with | [x] | [ ] |
 | 18.7 Create backend/db/models/persona.py with | [x] | [ ] |
