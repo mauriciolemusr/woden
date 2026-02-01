@@ -1,0 +1,379 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Terminal CSS Theme - Bloomberg/Hacker Aesthetic */
+:root {
+  /* Background colors */
+  --bg-primary: #0a0a0a;
+  --bg-secondary: #111111;
+  --bg-tertiary: #1a1a1a;
+
+  /* Terminal green palette (Matrix-style) */
+  --terminal-green: #00ff41;
+  --terminal-green-dim: #00cc33;
+  --terminal-green-glow: rgba(0, 255, 65, 0.3);
+
+  /* Bloomberg amber accent */
+  --terminal-amber: #ffb000;
+  --terminal-amber-dim: #cc8c00;
+  --terminal-amber-glow: rgba(255, 176, 0, 0.3);
+
+  /* Trading colors */
+  --color-profit: #00ff41;
+  --color-loss: #ff3333;
+  --color-warning: #ffcc00;
+  --color-neutral: #888888;
+
+  /* Text colors */
+  --text-primary: #e0e0e0;
+  --text-secondary: #aaaaaa;
+  --text-dim: #666666;
+
+  /* Border and structure */
+  --border-color: #333333;
+  --border-color-bright: #444444;
+
+  /* Fonts */
+  --font-mono: 'Fira Code', 'JetBrains Mono', 'Consolas', 'Monaco', 'Courier New', monospace;
+}
+
+/* Base styles */
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--font-mono);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-secondary);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-color-bright);
+}
+
+/* Selection */
+::selection {
+  background-color: var(--terminal-green);
+  color: var(--bg-primary);
+}
+
+/* ASCII Box Drawing Characters Support */
+@layer components {
+  /* Terminal frame borders using ASCII */
+  .terminal-border-top {
+    border-top: 1px solid var(--border-color);
+  }
+
+  .terminal-border-bottom {
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .terminal-border-double {
+    box-shadow:
+      inset 0 2px 0 -1px var(--border-color),
+      inset 0 -2px 0 -1px var(--border-color),
+      inset 2px 0 0 -1px var(--border-color),
+      inset -2px 0 0 -1px var(--border-color);
+  }
+
+  /* Text variants */
+  .terminal-text-green {
+    color: var(--terminal-green);
+    text-shadow: 0 0 5px var(--terminal-green-glow);
+  }
+
+  .terminal-text-amber {
+    color: var(--terminal-amber);
+    text-shadow: 0 0 5px var(--terminal-amber-glow);
+  }
+
+  .terminal-text-profit {
+    color: var(--color-profit);
+  }
+
+  .terminal-text-loss {
+    color: var(--color-loss);
+  }
+
+  .terminal-text-warning {
+    color: var(--color-warning);
+  }
+
+  .terminal-text-dim {
+    color: var(--text-dim);
+  }
+
+  /* Blinking cursor */
+  .terminal-cursor {
+    display: inline-block;
+    width: 8px;
+    height: 16px;
+    background-color: var(--terminal-green);
+    animation: blink 1s step-end infinite;
+  }
+
+  /* CRT scanline effect (optional) */
+  .terminal-scanlines::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.15),
+      rgba(0, 0, 0, 0.15) 1px,
+      transparent 1px,
+      transparent 2px
+    );
+    pointer-events: none;
+  }
+
+  /* Glowing border effect */
+  .terminal-glow-green {
+    box-shadow:
+      0 0 5px var(--terminal-green-glow),
+      inset 0 0 5px var(--terminal-green-glow);
+  }
+
+  .terminal-glow-amber {
+    box-shadow:
+      0 0 5px var(--terminal-amber-glow),
+      inset 0 0 5px var(--terminal-amber-glow);
+  }
+
+  /* Status indicators */
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  .status-dot-connected {
+    background-color: var(--terminal-green);
+    box-shadow: 0 0 5px var(--terminal-green);
+    animation: pulse-status 2s infinite;
+  }
+
+  .status-dot-disconnected {
+    background-color: var(--color-loss);
+    box-shadow: 0 0 5px var(--color-loss);
+  }
+
+  .status-dot-warning {
+    background-color: var(--color-warning);
+    box-shadow: 0 0 5px var(--color-warning);
+    animation: pulse-status 1s infinite;
+  }
+
+  /* ASCII borders for panels */
+  .ascii-border {
+    position: relative;
+  }
+
+  .ascii-border::before {
+    content: attr(data-corner-tl) '';
+    position: absolute;
+    top: -1px;
+    left: -1px;
+  }
+
+  /* Keyboard key styling */
+  .kbd {
+    display: inline-block;
+    padding: 2px 6px;
+    font-size: 12px;
+    font-family: var(--font-mono);
+    color: var(--terminal-green);
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    box-shadow: inset 0 -1px 0 var(--border-color);
+  }
+
+  /* Table styling */
+  .terminal-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .terminal-table th {
+    text-align: left;
+    padding: 8px;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--terminal-amber);
+    font-weight: 500;
+  }
+
+  .terminal-table td {
+    padding: 8px;
+    border-bottom: 1px solid var(--bg-secondary);
+  }
+
+  .terminal-table tr:hover {
+    background-color: var(--bg-secondary);
+  }
+
+  /* Navigation tabs */
+  .nav-tab {
+    padding: 8px 16px;
+    color: var(--text-dim);
+    border: 1px solid transparent;
+    transition: all 0.15s ease;
+  }
+
+  .nav-tab:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-secondary);
+  }
+
+  .nav-tab-active {
+    color: var(--terminal-green);
+    border-color: var(--terminal-green);
+    background-color: var(--bg-secondary);
+  }
+
+  /* Progress/confidence bars */
+  .confidence-bar {
+    height: 8px;
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    overflow: hidden;
+  }
+
+  .confidence-bar-fill {
+    height: 100%;
+    background-color: var(--terminal-green);
+    transition: width 0.3s ease;
+  }
+
+  .confidence-bar-fill-high {
+    background-color: var(--terminal-green);
+  }
+
+  .confidence-bar-fill-medium {
+    background-color: var(--terminal-amber);
+  }
+
+  .confidence-bar-fill-low {
+    background-color: var(--color-loss);
+  }
+
+  /* Input styling */
+  .terminal-input {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    padding: 8px 12px;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+
+  .terminal-input:focus {
+    border-color: var(--terminal-green);
+  }
+
+  .terminal-input::placeholder {
+    color: var(--text-dim);
+  }
+
+  /* Button styling */
+  .terminal-button {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--terminal-green);
+    color: var(--terminal-green);
+    font-family: var(--font-mono);
+    padding: 8px 16px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .terminal-button:hover {
+    background-color: var(--terminal-green);
+    color: var(--bg-primary);
+  }
+
+  .terminal-button-danger {
+    border-color: var(--color-loss);
+    color: var(--color-loss);
+  }
+
+  .terminal-button-danger:hover {
+    background-color: var(--color-loss);
+    color: var(--bg-primary);
+  }
+}
+
+/* Animations */
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes pulse-status {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+@keyframes typing {
+  from { width: 0; }
+  to { width: 100%; }
+}
+
+/* ASCII Art Header Font */
+.ascii-header {
+  font-family: var(--font-mono);
+  white-space: pre;
+  line-height: 1;
+}
+
+/* Utility classes */
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.text-terminal-green {
+  color: var(--terminal-green);
+}
+
+.text-terminal-amber {
+  color: var(--terminal-amber);
+}
+
+.bg-terminal-bg {
+  background-color: var(--bg-primary);
+}
+
+.bg-terminal-bg-secondary {
+  background-color: var(--bg-secondary);
+}
+
+.border-terminal {
+  border-color: var(--border-color);
+}
