@@ -3,32 +3,26 @@ import type { TradingMode } from '@/types/trading';
 
 type ConnectionStatus = 'connected' | 'connecting' | 'disconnected';
 
-// Tab mapping: 1=dash, 2=pos, 3=hist, 4=prop, 5=strat, 6=conf, 7=logs
-export type TabNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
-export type TabName = 'dashboard' | 'positions' | 'history' | 'proposals' | 'strategy' | 'config' | 'logs';
+// Tab mapping: 1=command, 2=intel, 3=system, 4=config (consolidated 4-tab layout)
+export type TabNumber = 1 | 2 | 3 | 4;
+export type TabName = 'command' | 'intel' | 'system' | 'config';
 
 export const TAB_MAP: Record<TabNumber, TabName> = {
-  1: 'dashboard',
-  2: 'positions',
-  3: 'history',
-  4: 'proposals',
-  5: 'strategy',
-  6: 'config',
-  7: 'logs',
+  1: 'command',
+  2: 'intel',
+  3: 'system',
+  4: 'config',
 };
 
 export const TAB_REVERSE_MAP: Record<TabName, TabNumber> = {
-  dashboard: 1,
-  positions: 2,
-  history: 3,
-  proposals: 4,
-  strategy: 5,
-  config: 6,
-  logs: 7,
+  command: 1,
+  intel: 2,
+  system: 3,
+  config: 4,
 };
 
 interface UIState {
-  // Active tab (1-7)
+  // Active tab (1-4)
   activeTab: TabNumber;
   setTab: (tab: TabNumber) => void;
 
@@ -104,7 +98,7 @@ const initialState = {
   connectionStatus: 'disconnected' as ConnectionStatus,
   isVimMode: true,
   commandBuffer: '',
-  currentView: 'dashboard' as TabName,
+  currentView: 'command' as TabName,
   isModalOpen: false,
   modalContent: null,
   notification: null,
