@@ -2,7 +2,7 @@
  * useKeyboardNav - Vim-style keyboard navigation hook for Woden Terminal UI
  *
  * Provides comprehensive keyboard navigation including:
- * - Number keys (1-7) for tab navigation
+ * - Number keys (1-4) for tab navigation
  * - Vim movement keys (j/k/h/l)
  * - Action shortcuts (y/n for confirm/reject)
  * - Help overlay (?)
@@ -13,21 +13,18 @@
 import { useEffect, useCallback, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 
-// Route mapping for number key navigation
+// Route mapping for number key navigation (consolidated 4-tab layout)
 export const TAB_ROUTES = {
-  1: { path: '/', name: 'DASH' },
-  2: { path: '/positions', name: 'POS' },
-  3: { path: '/history', name: 'HIST' },
-  4: { path: '/proposals', name: 'PROP' },
-  5: { path: '/strategy', name: 'STRAT' },
-  6: { path: '/config', name: 'CONF' },
-  7: { path: '/logs', name: 'LOGS' },
+  1: { path: '/', name: 'CMD' },
+  2: { path: '/intel', name: 'INTEL' },
+  3: { path: '/system', name: 'SYS' },
+  4: { path: '/config', name: 'CONF' },
 } as const;
 
 // Keyboard shortcut definitions
 export const KEYBOARD_SHORTCUTS = {
   navigation: [
-    { key: '1-7', description: 'Navigate to tab (DASH, POS, HIST, PROP, STRAT, CONF, LOGS)' },
+    { key: '1-4', description: 'Navigate to tab (CMD, INTEL, SYS, CONF)' },
     { key: 'j/↓', description: 'Move down in list' },
     { key: 'k/↑', description: 'Move up in list' },
     { key: 'h/←', description: 'Move left / previous tab' },
@@ -49,20 +46,17 @@ export const KEYBOARD_SHORTCUTS = {
   ],
 } as const;
 
-// Command definitions for command mode
+// Command definitions for command mode (consolidated 4-tab layout)
 export const COMMANDS = {
   quit: { aliases: ['q', 'quit'], description: 'Close current view' },
   search: { aliases: ['s', 'search'], description: 'Open search' },
   help: { aliases: ['h', 'help'], description: 'Show help' },
   refresh: { aliases: ['r', 'refresh'], description: 'Refresh data' },
   clear: { aliases: ['clear', 'cls'], description: 'Clear logs/history' },
-  positions: { aliases: ['pos', 'positions'], description: 'Go to positions' },
-  proposals: { aliases: ['prop', 'proposals'], description: 'Go to proposals' },
-  history: { aliases: ['hist', 'history'], description: 'Go to history' },
-  strategy: { aliases: ['strat', 'strategy'], description: 'Go to strategy' },
+  command: { aliases: ['cmd', 'command', 'home'], description: 'Go to command center' },
+  intel: { aliases: ['intel', 'int'], description: 'Go to intel' },
+  system: { aliases: ['sys', 'system'], description: 'Go to system' },
   config: { aliases: ['conf', 'config'], description: 'Go to config' },
-  logs: { aliases: ['logs'], description: 'Go to logs' },
-  dashboard: { aliases: ['dash', 'dashboard', 'home'], description: 'Go to dashboard' },
 } as const;
 
 export type KeyboardMode = 'normal' | 'command' | 'search' | 'help' | 'input';
@@ -123,6 +117,9 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
 
   const router = useRouter();
   const keySequenceTimeout = useRef<NodeJS.Timeout | null>(null);
+  // Use refs for transient state that shouldn't trigger re-registration of event listeners
+  const keySequenceRef = useRef<string[]>([]);
+  const lastKeyRef = useRef<string>('');
 
   const [state, setState] = useState<KeyboardNavState>({
     mode: 'normal',
@@ -229,26 +226,17 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
           case 'clear':
             handlers.onClear?.();
             break;
-          case 'dashboard':
+          case 'command':
             router.push('/');
             break;
-          case 'positions':
-            router.push('/positions');
+          case 'intel':
+            router.push('/intel');
             break;
-          case 'proposals':
-            router.push('/proposals');
-            break;
-          case 'history':
-            router.push('/history');
-            break;
-          case 'strategy':
-            router.push('/strategy');
+          case 'system':
+            router.push('/system');
             break;
           case 'config':
             router.push('/config');
-            break;
-          case 'logs':
-            router.push('/logs');
             break;
         }
         break;
@@ -276,20 +264,18 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
 
       const key = event.key;
 
-      // Update key sequence for multi-key commands (like 'gg')
-      const newSequence = [...state.keySequence, key];
-      setState(prev => ({
-        ...prev,
-        lastKey: key,
-        keySequence: newSequence,
-      }));
+      // Update key sequence for multi-key commands (like 'gg') using refs
+      // to avoid triggering re-renders and effect re-runs
+      const newSequence = [...keySequenceRef.current, key];
+      keySequenceRef.current = newSequence;
+      lastKeyRef.current = key;
 
       // Clear key sequence after a delay
       if (keySequenceTimeout.current) {
         clearTimeout(keySequenceTimeout.current);
       }
       keySequenceTimeout.current = setTimeout(() => {
-        setState(prev => ({ ...prev, keySequence: [] }));
+        keySequenceRef.current = [];
       }, 500);
 
       // Handle different modes
@@ -355,14 +341,11 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
 
       // Normal mode key handling
       switch (key) {
-        // Number key navigation (1-7)
+        // Number key navigation (1-4)
         case '1':
         case '2':
         case '3':
-        case '4':
-        case '5':
-        case '6':
-        case '7': {
+        case '4': {
           event.preventDefault();
           const num = parseInt(key) as keyof typeof TAB_ROUTES;
           const route = TAB_ROUTES[num];
@@ -487,7 +470,12 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
     };
   }, [
     enabled,
-    state,
+    // Only include specific state values that affect handler behavior
+    // Excludes lastKey and keySequence which now use refs
+    state.mode,
+    state.commandBuffer,
+    state.searchQuery,
+    state.selectedIndex,
     captureInput,
     router,
     handlers,
