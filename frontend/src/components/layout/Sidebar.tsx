@@ -28,10 +28,13 @@ export function Sidebar({ children }: SidebarProps) {
         flex flex-col
         bg-terminal-bg
         border-r border-terminal-border
-        transition-all duration-300 ease-in-out
-        ${isSidebarCollapsed ? 'w-0 overflow-hidden' : ''}
+        sidebar-container
+        ${isSidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}
       `}
-      style={{ width: isSidebarCollapsed ? 0 : sidebarWidth }}
+      style={{
+        '--sidebar-width': `${sidebarWidth}px`,
+        width: isSidebarCollapsed ? 0 : sidebarWidth,
+      } as React.CSSProperties}
     >
       {/* ASCII Logo Section */}
       <div className="p-2 border-b border-terminal-border flex-shrink-0">
@@ -65,12 +68,50 @@ export function Sidebar({ children }: SidebarProps) {
           border-t border-terminal-border
           text-xs font-mono
           transition-colors
+          sidebar-toggle-btn
         "
-        title={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        title={isSidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
         aria-label={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       >
         {isSidebarCollapsed ? '»' : '« COLLAPSE'}
       </button>
+
+      <style jsx>{`
+        .sidebar-container {
+          transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+                      opacity 0.2s ease-in-out,
+                      transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+          will-change: width, opacity, transform;
+          transform-origin: left center;
+        }
+
+        .sidebar-collapsed {
+          opacity: 0;
+          transform: translateX(-10px);
+          overflow: hidden;
+          pointer-events: none;
+        }
+
+        .sidebar-expanded {
+          opacity: 1;
+          transform: translateX(0);
+        }
+
+        .sidebar-toggle-btn {
+          white-space: nowrap;
+        }
+
+        /* Smooth content fade during collapse */
+        .sidebar-collapsed :global(*) {
+          opacity: 0;
+          transition: opacity 0.15s ease-out;
+        }
+
+        .sidebar-expanded :global(*) {
+          opacity: 1;
+          transition: opacity 0.2s ease-in 0.1s;
+        }
+      `}</style>
     </aside>
   );
 }
