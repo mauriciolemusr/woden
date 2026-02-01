@@ -1479,7 +1479,7 @@ dev = [
 ### Progress Tracker - Deliverable 11
 | Task | Status | Verified |
 |------|--------|----------|
-| 11.1 Set up Next.js 14 project with TypeScript | [ ] | [ ] |
+| 11.1 Set up Next.js 14 project with TypeScript | [x] | [x] |
 | 11.2 Configure terminal CSS theme (colors, fonts) in `frontend/sr... | [x] | [x] |
 | 11.3 Implement TerminalFrame layout component | [ ] | [ ] |
 | 11.4 Implement Header, Navigation, StatusBar components | [ ] | [ ] |
