@@ -1766,3 +1766,972 @@ dev = [
 
 ---
 
+
+## Deliverable 16: PostgreSQL Infrastructure
+
+
+### Progress Tracker - Deliverable 16
+| Task | Status | Verified |
+|------|--------|----------|
+| 16.1 Add PostgreSQL service to docker-compose | [x] | [x] |
+| 16.2 Add Python database dependencies to pypr | [x] | [x] |
+| 16.3 Add database environment variables to .e | [x] | [x] |
+| 16.4 Add database configuration section to ba | [x] | [x] |
+
+---
+
+### Task 16.1: Add PostgreSQL service to docker-compose.yml with postgres:16-alpine, environment variables, volumes, health check, and update backend service to depend on postgres
+**Files:** `docker-compose.yml`
+
+**Description:**
+Add PostgreSQL service to docker-compose.yml with postgres:16-alpine, environment variables, volumes, health check, and update backend service to depend on postgres
+
+**Test Case:**
+```
+docker-compose config validates, postgres service defined with healthcheck
+```
+
+---
+
+### Task 16.2: Add Python database dependencies to pyproject.toml: sqlalchemy[asyncio]>=2.0, asyncpg>=0.29.0, alembic>=1.13.0
+**Files:** `pyproject.toml`
+
+**Description:**
+Add Python database dependencies to pyproject.toml: sqlalchemy[asyncio]>=2.0, asyncpg>=0.29.0, alembic>=1.13.0
+
+**Test Case:**
+```
+pip install -e . succeeds with new dependencies
+```
+
+---
+
+### Task 16.3: Add database environment variables to .env.example: DATABASE_URL, DATABASE_POOL_SIZE, DATABASE_MAX_OVERFLOW
+**Files:** `.env.example`
+
+**Description:**
+Add database environment variables to .env.example: DATABASE_URL, DATABASE_POOL_SIZE, DATABASE_MAX_OVERFLOW
+
+**Test Case:**
+```
+.env.example contains all DATABASE_* variables with sensible defaults
+```
+
+---
+
+### Task 16.4: Add database configuration section to backend/config.py with DatabaseConfig dataclass and loading from environment
+**Files:** `backend/config.py`
+
+**Description:**
+Add database configuration section to backend/config.py with DatabaseConfig dataclass and loading from environment
+
+**Test Case:**
+```
+ConfigManager.database returns DatabaseConfig with pool settings
+```
+
+---
+
+## Deliverable 17: Database Connection & Base Models
+
+
+### Progress Tracker - Deliverable 17
+| Task | Status | Verified |
+|------|--------|----------|
+| 17.1 Create backend/db/__init__.py with expor | [x] | [ ] |
+| 17.2 Create backend/db/base.py with SQLAlchem | [x] | [ ] |
+| 17.3 Create backend/db/connection.py with asy | [x] | [ ] |
+
+---
+
+### Task 17.1: Create backend/db/__init__.py with exports for Base, get_db, AsyncSession
+**Files:** `backend/db/__init__.py`
+
+**Description:**
+Create backend/db/__init__.py with exports for Base, get_db, AsyncSession
+
+**Test Case:**
+```
+from backend.db import Base, get_db imports successfully
+```
+
+---
+
+### Task 17.2: Create backend/db/base.py with SQLAlchemy declarative Base, TimestampMixin (created_at, updated_at), and UUIDMixin
+**Files:** `backend/db/base.py`
+
+**Description:**
+Create backend/db/base.py with SQLAlchemy declarative Base, TimestampMixin (created_at, updated_at), and UUIDMixin
+
+**Test Case:**
+```
+Base class has metadata, mixins provide expected columns
+```
+
+---
+
+### Task 17.3: Create backend/db/connection.py with async engine factory, session factory, connection pool config, and get_db dependency
+**Files:** `backend/db/connection.py`
+
+**Description:**
+Create backend/db/connection.py with async engine factory, session factory, connection pool config, and get_db dependency
+
+**Test Case:**
+```
+async with get_db() as session works, pool_size matches config
+```
+
+---
+
+## Deliverable 18: SQLAlchemy ORM Models
+
+
+### Progress Tracker - Deliverable 18
+| Task | Status | Verified |
+|------|--------|----------|
+| 18.1 Create backend/db/models/__init__.py exp | [ ] | [ ] |
+| 18.2 Create backend/db/models/trade.py with T | [ ] | [ ] |
+| 18.3 Create backend/db/models/order.py with O | [ ] | [ ] |
+| 18.4 Create backend/db/models/position.py wit | [ ] | [ ] |
+| 18.5 Create backend/db/models/market.py with  | [ ] | [ ] |
+| 18.6 Create backend/db/models/pattern.py with | [ ] | [ ] |
+| 18.7 Create backend/db/models/persona.py with | [ ] | [ ] |
+| 18.8 Create backend/db/models/log.py with Log | [ ] | [ ] |
+
+---
+
+### Task 18.1: Create backend/db/models/__init__.py exporting all models
+**Files:** `backend/db/models/__init__.py`
+
+**Description:**
+Create backend/db/models/__init__.py exporting all models
+
+**Test Case:**
+```
+All model classes importable from backend.db.models
+```
+
+---
+
+### Task 18.2: Create backend/db/models/trade.py with TradeProposalModel and TradeEntryModel tables (UUID pk, symbol, side, quantity, rationale JSONB, status, fingerprint, FKs)
+**Files:** `backend/db/models/trade.py`
+
+**Description:**
+Create backend/db/models/trade.py with TradeProposalModel and TradeEntryModel tables (UUID pk, symbol, side, quantity, rationale JSONB, status, fingerprint, FKs)
+
+**Test Case:**
+```
+Models have correct columns, JSONB for rationale, proper FKs
+```
+
+---
+
+### Task 18.3: Create backend/db/models/order.py with OrderModel and OrderFillModel tables (broker_order_id, status, filled_qty, commission)
+**Files:** `backend/db/models/order.py`
+
+**Description:**
+Create backend/db/models/order.py with OrderModel and OrderFillModel tables (broker_order_id, status, filled_qty, commission)
+
+**Test Case:**
+```
+OrderModel has FK to proposal, OrderFillModel has FK to order
+```
+
+---
+
+### Task 18.4: Create backend/db/models/position.py with PositionModel and StopMonitorModel tables (symbol, quantity, entry_price, unrealized_pnl, stop targets)
+**Files:** `backend/db/models/position.py`
+
+**Description:**
+Create backend/db/models/position.py with PositionModel and StopMonitorModel tables (symbol, quantity, entry_price, unrealized_pnl, stop targets)
+
+**Test Case:**
+```
+StopMonitorModel has FK to position, take_profit fields exist
+```
+
+---
+
+### Task 18.5: Create backend/db/models/market.py with WatchlistModel, WatchlistItemModel, QuoteModel tables (alert_prices JSONB, last_price, bid, ask, volume)
+**Files:** `backend/db/models/market.py`
+
+**Description:**
+Create backend/db/models/market.py with WatchlistModel, WatchlistItemModel, QuoteModel tables (alert_prices JSONB, last_price, bid, ask, volume)
+
+**Test Case:**
+```
+WatchlistItemModel has FK to watchlist, JSONB alert_prices
+```
+
+---
+
+### Task 18.6: Create backend/db/models/pattern.py with PatternModel and MistakeModel tables (type, significance, confidence, category, severity, lesson_learned)
+**Files:** `backend/db/models/pattern.py`
+
+**Description:**
+Create backend/db/models/pattern.py with PatternModel and MistakeModel tables (type, significance, confidence, category, severity, lesson_learned)
+
+**Test Case:**
+```
+MistakeModel has optional FK to trade, enums for type/category
+```
+
+---
+
+### Task 18.7: Create backend/db/models/persona.py with PersonaModel, TradingRuleModel, EvolutionEventModel tables (version, traits JSONB, trading_style JSONB, trait_changes JSONB)
+**Files:** `backend/db/models/persona.py`
+
+**Description:**
+Create backend/db/models/persona.py with PersonaModel, TradingRuleModel, EvolutionEventModel tables (version, traits JSONB, trading_style JSONB, trait_changes JSONB)
+
+**Test Case:**
+```
+JSONB columns serialize/deserialize correctly, FKs valid
+```
+
+---
+
+### Task 18.8: Create backend/db/models/log.py with LogEntryModel table (level, category, message, timestamp, metadata JSONB) for persistent logs
+**Files:** `backend/db/models/log.py`
+
+**Description:**
+Create backend/db/models/log.py with LogEntryModel table (level, category, message, timestamp, metadata JSONB) for persistent logs
+
+**Test Case:**
+```
+LogEntryModel has index on timestamp and category
+```
+
+---
+
+## Deliverable 19: Database Repositories
+
+
+### Progress Tracker - Deliverable 19
+| Task | Status | Verified |
+|------|--------|----------|
+| 19.1 Create backend/db/repositories/__init__. | [ ] | [ ] |
+| 19.2 Create backend/db/repositories/base.py w | [ ] | [ ] |
+| 19.3 Create backend/db/repositories/trade_rep | [ ] | [ ] |
+| 19.4 Create backend/db/repositories/position_ | [ ] | [ ] |
+| 19.5 Create backend/db/repositories/market_re | [ ] | [ ] |
+| 19.6 Create backend/db/repositories/log_repo. | [ ] | [ ] |
+
+---
+
+### Task 19.1: Create backend/db/repositories/__init__.py exporting all repositories
+**Files:** `backend/db/repositories/__init__.py`
+
+**Description:**
+Create backend/db/repositories/__init__.py exporting all repositories
+
+**Test Case:**
+```
+All repository classes importable from backend.db.repositories
+```
+
+---
+
+### Task 19.2: Create backend/db/repositories/base.py with BaseRepository providing generic CRUD (create, get_by_id, get_all, update, delete) using AsyncSession
+**Files:** `backend/db/repositories/base.py`
+
+**Description:**
+Create backend/db/repositories/base.py with BaseRepository providing generic CRUD (create, get_by_id, get_all, update, delete) using AsyncSession
+
+**Test Case:**
+```
+BaseRepository[T] works with any model, async methods function
+```
+
+---
+
+### Task 19.3: Create backend/db/repositories/trade_repo.py with TradeRepository (get_recent, get_by_status, get_by_symbol, create_with_entry)
+**Files:** `backend/db/repositories/trade_repo.py`
+
+**Description:**
+Create backend/db/repositories/trade_repo.py with TradeRepository (get_recent, get_by_status, get_by_symbol, create_with_entry)
+
+**Test Case:**
+```
+get_recent(limit=50) returns trades ordered by created_at desc
+```
+
+---
+
+### Task 19.4: Create backend/db/repositories/position_repo.py with PositionRepository (get_open, get_by_symbol, update_pnl, close_position)
+**Files:** `backend/db/repositories/position_repo.py`
+
+**Description:**
+Create backend/db/repositories/position_repo.py with PositionRepository (get_open, get_by_symbol, update_pnl, close_position)
+
+**Test Case:**
+```
+get_open() returns only status='open' positions
+```
+
+---
+
+### Task 19.5: Create backend/db/repositories/market_repo.py with MarketRepository (upsert_quote, get_quotes, manage_watchlist)
+**Files:** `backend/db/repositories/market_repo.py`
+
+**Description:**
+Create backend/db/repositories/market_repo.py with MarketRepository (upsert_quote, get_quotes, manage_watchlist)
+
+**Test Case:**
+```
+upsert_quote updates existing or inserts new, returns Quote
+```
+
+---
+
+### Task 19.6: Create backend/db/repositories/log_repo.py with LogRepository (create_entry, get_recent, get_by_category, get_by_level)
+**Files:** `backend/db/repositories/log_repo.py`
+
+**Description:**
+Create backend/db/repositories/log_repo.py with LogRepository (create_entry, get_recent, get_by_category, get_by_level)
+
+**Test Case:**
+```
+get_recent(limit=100) returns logs ordered by timestamp desc
+```
+
+---
+
+## Deliverable 20: Alembic Migrations
+
+
+### Progress Tracker - Deliverable 20
+| Task | Status | Verified |
+|------|--------|----------|
+| 20.1 Create backend/migrations/alembic.ini wi | [ ] | [ ] |
+| 20.2 Create backend/migrations/env.py with as | [ ] | [ ] |
+| 20.3 Create backend/migrations/versions/001_i | [ ] | [ ] |
+
+---
+
+### Task 20.1: Create backend/migrations/alembic.ini with async driver config, script_location pointing to migrations/versions
+**Files:** `backend/migrations/alembic.ini`
+
+**Description:**
+Create backend/migrations/alembic.ini with async driver config, script_location pointing to migrations/versions
+
+**Test Case:**
+```
+alembic current runs without error
+```
+
+---
+
+### Task 20.2: Create backend/migrations/env.py with async-compatible run_migrations_online using asyncpg, importing all models for autogenerate
+**Files:** `backend/migrations/env.py`
+
+**Description:**
+Create backend/migrations/env.py with async-compatible run_migrations_online using asyncpg, importing all models for autogenerate
+
+**Test Case:**
+```
+alembic revision --autogenerate detects models
+```
+
+---
+
+### Task 20.3: Create backend/migrations/versions/001_initial_schema.py with all tables: trade_proposals, trade_entries, orders, order_fills, positions, stop_monitors, watchlists, watchlist_items, quotes, patterns, mistakes, personas, trading_rules, evolution_events, logs
+**Files:** `backend/migrations/versions/001_initial_schema.py`
+
+**Description:**
+Create backend/migrations/versions/001_initial_schema.py with all tables: trade_proposals, trade_entries, orders, order_fills, positions, stop_monitors, watchlists, watchlist_items, quotes, patterns, mistakes, personas, trading_rules, evolution_events, logs
+
+**Test Case:**
+```
+alembic upgrade head creates all 15 tables in postgres
+```
+
+---
+
+## Deliverable 21: Backend Service Integration
+
+
+### Progress Tracker - Deliverable 21
+| Task | Status | Verified |
+|------|--------|----------|
+| 21.1 Update ProposalManager to use TradeRepos | [ ] | [ ] |
+| 21.2 Update PositionManager to use PositionRe | [ ] | [ ] |
+| 21.3 Update QuoteManager to use MarketReposit | [ ] | [ ] |
+| 21.4 Create FastAPI dependency injection help | [ ] | [ ] |
+
+---
+
+### Task 21.1: Update ProposalManager to use TradeRepository instead of in-memory storage, inject repo via dependency injection
+**Files:** `backend/trading/proposal.py`
+
+**Description:**
+Update ProposalManager to use TradeRepository instead of in-memory storage, inject repo via dependency injection
+
+**Test Case:**
+```
+ProposalManager.create() persists to database, get_pending() queries DB
+```
+
+---
+
+### Task 21.2: Update PositionManager to use PositionRepository, wire repo via FastAPI Depends
+**Files:** `backend/trading/position_manager.py`
+
+**Description:**
+Update PositionManager to use PositionRepository, wire repo via FastAPI Depends
+
+**Test Case:**
+```
+PositionManager.open_position() creates DB record, updates use repo
+```
+
+---
+
+### Task 21.3: Update QuoteManager to use MarketRepository with write-through caching (TTLCache + DB persist)
+**Files:** `backend/market/quotes.py`
+
+**Description:**
+Update QuoteManager to use MarketRepository with write-through caching (TTLCache + DB persist)
+
+**Test Case:**
+```
+Quote fetch checks cache first, writes to DB on cache miss
+```
+
+---
+
+### Task 21.4: Create FastAPI dependency injection helpers in backend/api/deps.py for get_trade_repo, get_position_repo, get_market_repo, get_log_repo
+**Files:** `backend/api/deps.py`
+
+**Description:**
+Create FastAPI dependency injection helpers in backend/api/deps.py for get_trade_repo, get_position_repo, get_market_repo, get_log_repo
+
+**Test Case:**
+```
+Depends(get_trade_repo) returns TradeRepository with active session
+```
+
+---
+
+## Deliverable 22: WebSocket Initial State Handlers
+
+
+### Progress Tracker - Deliverable 22
+| Task | Status | Verified |
+|------|--------|----------|
+| 22.1 Update WebSocket handler to query databa | [ ] | [ ] |
+| 22.2 Add initial state handler for 'positions | [ ] | [ ] |
+| 22.3 Add initial state handler for 'trades' s | [ ] | [ ] |
+| 22.4 Add initial state handler for 'proposals | [ ] | [ ] |
+| 22.5 Add initial state handler for 'logs' sub | [ ] | [ ] |
+| 22.6 Add initial state handler for 'strategy' | [ ] | [ ] |
+
+---
+
+### Task 22.1: Update WebSocket handler to query database and send initial state when client subscribes to 'portfolio' channel (open positions, totals)
+**Files:** `backend/api/websocket.py`, `backend/main.py`
+
+**Description:**
+Update WebSocket handler to query database and send initial state when client subscribes to 'portfolio' channel (open positions, totals)
+
+**Test Case:**
+```
+Subscribe to portfolio -> receive portfolio.update with positions array from DB
+```
+
+---
+
+### Task 22.2: Add initial state handler for 'positions' subscription (query positions by status from DB)
+**Files:** `backend/api/websocket.py`
+
+**Description:**
+Add initial state handler for 'positions' subscription (query positions by status from DB)
+
+**Test Case:**
+```
+Subscribe to positions -> receive position.update batch from DB
+```
+
+---
+
+### Task 22.3: Add initial state handler for 'trades' subscription (query recent 50 trade_entries from DB)
+**Files:** `backend/api/websocket.py`
+
+**Description:**
+Add initial state handler for 'trades' subscription (query recent 50 trade_entries from DB)
+
+**Test Case:**
+```
+Subscribe to trades -> receive trade.executed batch from DB
+```
+
+---
+
+### Task 22.4: Add initial state handler for 'proposals' subscription (query pending proposals from DB)
+**Files:** `backend/api/websocket.py`
+
+**Description:**
+Add initial state handler for 'proposals' subscription (query pending proposals from DB)
+
+**Test Case:**
+```
+Subscribe to proposals -> receive proposal.created batch from DB
+```
+
+---
+
+### Task 22.5: Add initial state handler for 'logs' subscription (query recent 100 logs from DB)
+**Files:** `backend/api/websocket.py`
+
+**Description:**
+Add initial state handler for 'logs' subscription (query recent 100 logs from DB)
+
+**Test Case:**
+```
+Subscribe to logs -> receive log.entry batch from DB
+```
+
+---
+
+### Task 22.6: Add initial state handler for 'strategy' subscription (query current persona + rules from DB)
+**Files:** `backend/api/websocket.py`
+
+**Description:**
+Add initial state handler for 'strategy' subscription (query current persona + rules from DB)
+
+**Test Case:**
+```
+Subscribe to strategy -> receive strategy.update and persona.evolution from DB
+```
+
+---
+
+## Deliverable 23: Data Sync Service
+
+
+### Progress Tracker - Deliverable 23
+| Task | Status | Verified |
+|------|--------|----------|
+| 23.1 Create backend/data_sync/__init__.py and | [ ] | [ ] |
+| 23.2 Create backend/data_sync/syncers/quotes. | [ ] | [ ] |
+| 23.3 Create backend/data_sync/syncers/account | [ ] | [ ] |
+| 23.4 Create backend/data_sync/syncers/positio | [ ] | [ ] |
+| 23.5 Create backend/data_sync/syncers/orders. | [ ] | [ ] |
+
+---
+
+### Task 23.1: Create backend/data_sync/__init__.py and backend/data_sync/service.py with DataSyncService orchestrator class
+**Files:** `backend/data_sync/__init__.py`, `backend/data_sync/service.py`
+
+**Description:**
+Create backend/data_sync/__init__.py and backend/data_sync/service.py with DataSyncService orchestrator class
+
+**Test Case:**
+```
+DataSyncService.start() initializes all syncers, stop() cleanly shuts down
+```
+
+---
+
+### Task 23.2: Create backend/data_sync/syncers/quotes.py with QuoteSyncer - enhance existing TTLCache with DB write-through on cache miss
+**Files:** `backend/data_sync/syncers/quotes.py`
+
+**Description:**
+Create backend/data_sync/syncers/quotes.py with QuoteSyncer - enhance existing TTLCache with DB write-through on cache miss
+
+**Test Case:**
+```
+QuoteSyncer fetches from broker, caches 30s, writes to DB
+```
+
+---
+
+### Task 23.3: Create backend/data_sync/syncers/accounts.py with AccountSyncer - 5min cache for balances, refresh on demand
+**Files:** `backend/data_sync/syncers/accounts.py`
+
+**Description:**
+Create backend/data_sync/syncers/accounts.py with AccountSyncer - 5min cache for balances, refresh on demand
+
+**Test Case:**
+```
+AccountSyncer.get_balance() returns cached value within 5min
+```
+
+---
+
+### Task 23.4: Create backend/data_sync/syncers/positions.py with PositionSyncer - 2min cache, refresh on order events
+**Files:** `backend/data_sync/syncers/positions.py`
+
+**Description:**
+Create backend/data_sync/syncers/positions.py with PositionSyncer - 2min cache, refresh on order events
+
+**Test Case:**
+```
+PositionSyncer refreshes cache when order fills, persists to DB
+```
+
+---
+
+### Task 23.5: Create backend/data_sync/syncers/orders.py with OrderSyncer - poll order status, update DB on changes
+**Files:** `backend/data_sync/syncers/orders.py`
+
+**Description:**
+Create backend/data_sync/syncers/orders.py with OrderSyncer - poll order status, update DB on changes
+
+**Test Case:**
+```
+OrderSyncer detects filled order, updates DB, broadcasts via WebSocket
+```
+
+---
+
+## Deliverable 24: New API Endpoints
+
+
+### Progress Tracker - Deliverable 24
+| Task | Status | Verified |
+|------|--------|----------|
+| 24.1 Create backend/api/config_router.py with | [ ] | [ ] |
+| 24.2 Create backend/api/persona_router.py wit | [ ] | [ ] |
+| 24.3 Add CRUD endpoints to persona_router: GE | [ ] | [ ] |
+| 24.4 Create backend/api/log_router.py with GE | [ ] | [ ] |
+| 24.5 Add POST /api/sync/trigger endpoint to c | [ ] | [ ] |
+| 24.6 Update health_router to add database con | [ ] | [ ] |
+| 24.7 Update existing /api/trades/proposals en | [ ] | [ ] |
+| 24.8 Update existing /api/positions endpoint  | [ ] | [ ] |
+
+---
+
+### Task 24.1: Create backend/api/config_router.py with GET /api/config endpoint returning system configuration for frontend config page
+**Files:** `backend/api/config_router.py`
+
+**Description:**
+Create backend/api/config_router.py with GET /api/config endpoint returning system configuration for frontend config page
+
+**Test Case:**
+```
+GET /api/config returns JSON with trading settings, broker status
+```
+
+---
+
+### Task 24.2: Create backend/api/persona_router.py with GET /api/persona returning current persona data for strategy page
+**Files:** `backend/api/persona_router.py`
+
+**Description:**
+Create backend/api/persona_router.py with GET /api/persona returning current persona data for strategy page
+
+**Test Case:**
+```
+GET /api/persona returns persona with traits, trading_style from DB
+```
+
+---
+
+### Task 24.3: Add CRUD endpoints to persona_router: GET/POST/PUT/DELETE /api/persona/rules for trading rules management
+**Files:** `backend/api/persona_router.py`
+
+**Description:**
+Add CRUD endpoints to persona_router: GET/POST/PUT/DELETE /api/persona/rules for trading rules management
+
+**Test Case:**
+```
+POST /api/persona/rules creates rule in DB, DELETE removes it
+```
+
+---
+
+### Task 24.4: Create backend/api/log_router.py with GET /api/logs endpoint supporting filtering by level, category, time range
+**Files:** `backend/api/log_router.py`
+
+**Description:**
+Create backend/api/log_router.py with GET /api/logs endpoint supporting filtering by level, category, time range
+
+**Test Case:**
+```
+GET /api/logs?level=ERROR&limit=50 returns filtered logs from DB
+```
+
+---
+
+### Task 24.5: Add POST /api/sync/trigger endpoint to config_router for manual sync trigger
+**Files:** `backend/api/config_router.py`
+
+**Description:**
+Add POST /api/sync/trigger endpoint to config_router for manual sync trigger
+
+**Test Case:**
+```
+POST /api/sync/trigger initiates DataSyncService refresh
+```
+
+---
+
+### Task 24.6: Update health_router to add database connectivity check: 'database': 'connected' in health response
+**Files:** `backend/api/health_router.py`
+
+**Description:**
+Update health_router to add database connectivity check: 'database': 'connected' in health response
+
+**Test Case:**
+```
+GET /api/health returns {database: 'connected'} when DB reachable
+```
+
+---
+
+### Task 24.7: Update existing /api/trades/proposals endpoint to use TradeRepository instead of in-memory
+**Files:** `backend/api/trade_router.py`
+
+**Description:**
+Update existing /api/trades/proposals endpoint to use TradeRepository instead of in-memory
+
+**Test Case:**
+```
+GET /api/trades/proposals returns proposals from database
+```
+
+---
+
+### Task 24.8: Update existing /api/positions endpoint to use PositionRepository instead of in-memory
+**Files:** `backend/api/position_router.py`
+
+**Description:**
+Update existing /api/positions endpoint to use PositionRepository instead of in-memory
+
+**Test Case:**
+```
+GET /api/positions returns positions from database
+```
+
+---
+
+## Deliverable 25: Remove Frontend Mock Data
+
+
+### Progress Tracker - Deliverable 25
+| Task | Status | Verified |
+|------|--------|----------|
+| 25.1 Remove MOCK_TRADES constant and mock use | [ ] | [ ] |
+| 25.2 Remove MOCK_SECTIONS and MOCK_SETTINGS c | [ ] | [ ] |
+| 25.3 Remove MOCK_RULES, MOCK_STRATEGIES, MOCK | [ ] | [ ] |
+| 25.4 Remove generateMockLogs() function and m | [ ] | [ ] |
+
+---
+
+### Task 25.1: Remove MOCK_TRADES constant and mock useEffect initialization from frontend/src/app/history/page.tsx (lines ~17-95), keep WebSocket subscriptions
+**Files:** `frontend/src/app/history/page.tsx`
+
+**Description:**
+Remove MOCK_TRADES constant and mock useEffect initialization from frontend/src/app/history/page.tsx (lines ~17-95), keep WebSocket subscriptions
+
+**Test Case:**
+```
+History page loads without mock data, shows empty state or real WS data
+```
+
+---
+
+### Task 25.2: Remove MOCK_SECTIONS and MOCK_SETTINGS constants from frontend/src/app/config/page.tsx (lines ~14-231), keep WebSocket integration
+**Files:** `frontend/src/app/config/page.tsx`
+
+**Description:**
+Remove MOCK_SECTIONS and MOCK_SETTINGS constants from frontend/src/app/config/page.tsx (lines ~14-231), keep WebSocket integration
+
+**Test Case:**
+```
+Config page loads settings from WebSocket/API, not hardcoded mocks
+```
+
+---
+
+### Task 25.3: Remove MOCK_RULES, MOCK_STRATEGIES, MOCK_EVOLUTION_EVENTS, MOCK_PERSONA from frontend/src/app/strategy/page.tsx (lines ~18-123)
+**Files:** `frontend/src/app/strategy/page.tsx`
+
+**Description:**
+Remove MOCK_RULES, MOCK_STRATEGIES, MOCK_EVOLUTION_EVENTS, MOCK_PERSONA from frontend/src/app/strategy/page.tsx (lines ~18-123)
+
+**Test Case:**
+```
+Strategy page shows persona from WebSocket initial state, not mocks
+```
+
+---
+
+### Task 25.4: Remove generateMockLogs() function and mock setInterval from frontend/src/app/logs/page.tsx (lines ~16-56)
+**Files:** `frontend/src/app/logs/page.tsx`
+
+**Description:**
+Remove generateMockLogs() function and mock setInterval from frontend/src/app/logs/page.tsx (lines ~16-56)
+
+**Test Case:**
+```
+Logs page shows real logs from WebSocket subscription, not generated mocks
+```
+
+---
+
+## Deliverable 26: Backend Cleanup & Integration
+
+
+### Progress Tracker - Deliverable 26
+| Task | Status | Verified |
+|------|--------|----------|
+| 26.1 Remove mock fallback logic from backend/ | [ ] | [ ] |
+| 26.2 Update backend/main.py lifespan to initi | [ ] | [ ] |
+| 26.3 Wire DataSyncService into FastAPI lifesp | [ ] | [ ] |
+| 26.4 Ensure all managers broadcast to WebSock | [ ] | [ ] |
+
+---
+
+### Task 26.1: Remove mock fallback logic from backend/market/quotes.py if any exists, rely on cache + real E*Trade API
+**Files:** `backend/market/quotes.py`
+
+**Description:**
+Remove mock fallback logic from backend/market/quotes.py if any exists, rely on cache + real E*Trade API
+
+**Test Case:**
+```
+QuoteManager raises error on API failure instead of returning mock data
+```
+
+---
+
+### Task 26.2: Update backend/main.py lifespan to initialize database connection pool on startup and close on shutdown
+**Files:** `backend/main.py`
+
+**Description:**
+Update backend/main.py lifespan to initialize database connection pool on startup and close on shutdown
+
+**Test Case:**
+```
+Backend startup logs 'Database connected', shutdown logs 'Database disconnected'
+```
+
+---
+
+### Task 26.3: Wire DataSyncService into FastAPI lifespan startup/shutdown sequence
+**Files:** `backend/main.py`
+
+**Description:**
+Wire DataSyncService into FastAPI lifespan startup/shutdown sequence
+
+**Test Case:**
+```
+DataSyncService.start() called after DB init, stop() called before DB close
+```
+
+---
+
+### Task 26.4: Ensure all managers broadcast to WebSocket after DB writes (trade.executed, position.update, etc.)
+**Files:** `backend/trading/execution.py`, `backend/trading/position_manager.py`
+
+**Description:**
+Ensure all managers broadcast to WebSocket after DB writes (trade.executed, position.update, etc.)
+
+**Test Case:**
+```
+Creating trade in DB triggers WebSocket broadcast to subscribed clients
+```
+
+---
+
+## Deliverable 27: Verification & Testing
+
+
+### Progress Tracker - Deliverable 27
+| Task | Status | Verified |
+|------|--------|----------|
+| 27.1 Verify PostgreSQL container starts and a | [ ] | [ ] |
+| 27.2 Run Alembic migrations and verify all 15 | [ ] | [ ] |
+| 27.3 Verify health endpoint includes database | [ ] | [ ] |
+| 27.4 Test WebSocket initial state: connect to | [ ] | [ ] |
+| 27.5 Test E*Trade quote flow with DB persiste | [ ] | [ ] |
+| 27.6 Run full test suite: WODEN_ENV=test pyte | [ ] | [ ] |
+| 27.7 Verify frontend pages load without mock  | [ ] | [ ] |
+
+---
+
+### Task 27.1: Verify PostgreSQL container starts and accepts connections: docker-compose up -d postgres && docker exec woden-postgres pg_isready
+
+**Description:**
+Verify PostgreSQL container starts and accepts connections: docker-compose up -d postgres && docker exec woden-postgres pg_isready
+
+**Test Case:**
+```
+pg_isready returns success, psql can connect
+```
+
+---
+
+### Task 27.2: Run Alembic migrations and verify all 15 tables created: alembic upgrade head && psql -c '\dt'
+
+**Description:**
+Run Alembic migrations and verify all 15 tables created: alembic upgrade head && psql -c '\dt'
+
+**Test Case:**
+```
+\dt shows all tables: trade_proposals, orders, positions, logs, etc.
+```
+
+---
+
+### Task 27.3: Verify health endpoint includes database status: curl /api/health shows database: connected
+
+**Description:**
+Verify health endpoint includes database status: curl /api/health shows database: connected
+
+**Test Case:**
+```
+Health response JSON includes {database: 'connected'}
+```
+
+---
+
+### Task 27.4: Test WebSocket initial state: connect to ws://localhost:8765/ws, subscribe to trades, verify DB query response
+
+**Description:**
+Test WebSocket initial state: connect to ws://localhost:8765/ws, subscribe to trades, verify DB query response
+
+**Test Case:**
+```
+Subscription returns empty array or real trades from DB, not mock data
+```
+
+---
+
+### Task 27.5: Test E*Trade quote flow with DB persistence: GET /api/market/quotes?symbols=AAPL, then SELECT * FROM quotes
+
+**Description:**
+Test E*Trade quote flow with DB persistence: GET /api/market/quotes?symbols=AAPL, then SELECT * FROM quotes
+
+**Test Case:**
+```
+Quote appears in quotes table with correct symbol, price, timestamp
+```
+
+---
+
+### Task 27.6: Run full test suite: WODEN_ENV=test pytest tests/ -v
+
+**Description:**
+Run full test suite: WODEN_ENV=test pytest tests/ -v
+
+**Test Case:**
+```
+All existing tests pass, no regressions from DB integration
+```
+
+---
+
+### Task 27.7: Verify frontend pages load without mock data: /history, /logs, /strategy, /config show empty or real data
+
+**Description:**
+Verify frontend pages load without mock data: /history, /logs, /strategy, /config show empty or real data
+
+**Test Case:**
+```
+No hardcoded mock data visible, pages respond to WebSocket events
+```
+
+---

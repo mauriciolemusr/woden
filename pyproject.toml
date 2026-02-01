@@ -38,6 +38,11 @@ dependencies = [
     "python-Levenshtein>=0.25.0",
     "holidays>=0.40",
     "cachetools>=5.3.0",
+
+    # Database
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29.0",
+    "alembic>=1.13.0",
 ]
 
 [project.optional-dependencies]

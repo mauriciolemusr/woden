@@ -7,9 +7,38 @@ Singleton configuration manager with dot notation access and environment variabl
 import os
 import json
 import yaml
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 from functools import reduce
+
+
+@dataclass
+class DatabaseConfig:
+    """Database configuration loaded from environment variables."""
+
+    url: str
+    pool_size: int
+    max_overflow: int
+
+    @classmethod
+    def from_env(cls) -> "DatabaseConfig":
+        """Load database configuration from environment variables."""
+        return cls(
+            url=os.getenv(
+                "DATABASE_URL",
+                "postgresql+asyncpg://woden:woden_dev_password@localhost:5432/woden",
+            ),
+            pool_size=int(os.getenv("DATABASE_POOL_SIZE", "5")),
+            max_overflow=int(os.getenv("DATABASE_MAX_OVERFLOW", "10")),
+        )
+
+    @property
+    def async_url(self) -> str:
+        """Get the async database URL (ensures asyncpg driver)."""
+        if "postgresql://" in self.url and "asyncpg" not in self.url:
+            return self.url.replace("postgresql://", "postgresql+asyncpg://")
+        return self.url
 
 
 class ConfigManager:
@@ -112,6 +141,14 @@ class ConfigManager:
                 "memory_dir": ".woden-memory",
                 "data_dir": "data",
                 "config_dir": "config",
+            },
+            "database": {
+                "url": os.getenv(
+                    "DATABASE_URL",
+                    "postgresql+asyncpg://woden:woden_dev_password@localhost:5432/woden",
+                ),
+                "pool_size": int(os.getenv("DATABASE_POOL_SIZE", "5")),
+                "max_overflow": int(os.getenv("DATABASE_MAX_OVERFLOW", "10")),
             },
         }
 
@@ -245,6 +282,10 @@ class ConfigManager:
     def get_memory_path(self) -> Path:
         """Get the path to the memory directory."""
         return Path(self.get("paths.memory_dir", ".woden-memory"))
+
+    def get_database_config(self) -> DatabaseConfig:
+        """Get the database configuration."""
+        return DatabaseConfig.from_env()
 
     def all(self) -> dict[str, Any]:
         """Get all configuration as a dictionary."""
