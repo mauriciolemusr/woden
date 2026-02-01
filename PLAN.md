@@ -1348,9 +1348,9 @@ dev = [
 | 8.5 Implement Discord bot in `gateway/src/discord/bot.ts` | [x] | [ ] |
 | 8.6 Implement Telegram bot in `gateway/src/telegram/bot.ts` | [x] | [ ] |
 | 8.7 Define message types in `gateway/src/types/messages.ts` | [x] | [ ] |
-| 8.8 Implement message routing in `backend/messaging/router.py` | [ ] | [ ] |
-| 8.9 Implement session management in `backend/messaging/session.p... | [ ] | [ ] |
-| 8.10 Implement message formatters in `backend/messaging/formatter... | [ ] | [ ] |
+| 8.8 Implement message routing in `backend/messaging/router.py` | [x] | [ ] |
+| 8.9 Implement session management in `backend/messaging/session.p... | [x] | [ ] |
+| 8.10 Implement message formatters in `backend/messaging/formatter... | [x] | [ ] |
 
 ---
 
@@ -1535,16 +1535,16 @@ dev = [
 ### Progress Tracker - Deliverable 12
 | Task | Status | Verified |
 |------|--------|----------|
-| 12.1 Implement Dashboard page with PortfolioSummary | [ ] | [ ] |
-| 12.2 Implement ActiveProposals widget | [ ] | [ ] |
-| 12.3 Implement RecentTrades ticker | [ ] | [ ] |
-| 12.4 Implement SystemStatus indicators | [ ] | [ ] |
-| 12.5 Implement P&L sparkline chart (ASCII) | [ ] | [ ] |
-| 12.6 Implement Positions page with PositionsTable | [ ] | [ ] |
-| 12.7 Implement Position signals/alerts panel | [ ] | [ ] |
-| 12.8 Implement Trade History page with filtering | [ ] | [ ] |
-| 12.9 Implement History statistics panel | [ ] | [ ] |
-| 12.10 Implement cumulative P&L chart | [ ] | [ ] |
+| 12.1 Implement Dashboard page with PortfolioSummary | [x] | [x] |
+| 12.2 Implement ActiveProposals widget | [x] | [x] |
+| 12.3 Implement RecentTrades ticker | [x] | [x] |
+| 12.4 Implement SystemStatus indicators | [x] | [x] |
+| 12.5 Implement P&L sparkline chart (ASCII) | [x] | [x] |
+| 12.6 Implement Positions page with PositionsTable | [x] | [x] |
+| 12.7 Implement Position signals/alerts panel | [x] | [x] |
+| 12.8 Implement Trade History page with filtering | [x] | [x] |
+| 12.9 Implement History statistics panel | [x] | [x] |
+| 12.10 Implement cumulative P&L chart | [x] | [x] |
 
 ---
 
