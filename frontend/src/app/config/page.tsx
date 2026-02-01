@@ -8,7 +8,7 @@ import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { TerminalButton } from '@/components/shared/TerminalButton';
 import { ConfigPanel } from '@/components/config/ConfigPanel';
-import { useConfigStore } from '@/stores/configStore';
+import { useConfigStore, defaultSections, defaultSettings } from '@/stores/configStore';
 
 /**
  * ConfigPage - System configuration view
@@ -22,10 +22,22 @@ export default function ConfigPage() {
     hasUnsavedChanges,
     pendingChanges,
     setSelectedSection,
+    setSections,
+    setSettings,
     updateSetting,
     saveChanges,
     discardChanges,
   } = useConfigStore();
+
+  // Initialize store with defaults on mount
+  React.useEffect(() => {
+    if (sections.length === 0) {
+      setSections(defaultSections);
+    }
+    if (settings.length === 0) {
+      setSettings(defaultSettings);
+    }
+  }, [sections.length, settings.length, setSections, setSettings]);
 
   // Get settings for selected section
   const sectionSettings = settings.filter((s) => s.category === selectedSection);
