@@ -89,10 +89,12 @@ export function HelpOverlay() {
             <span className="text-terminal-green">:help</span>
             <span className="text-terminal-green">:refresh</span>
             <span className="text-terminal-green">:clear</span>
-            <span className="text-terminal-green">:dash</span>
-            <span className="text-terminal-green">:pos</span>
-            <span className="text-terminal-green">:prop</span>
-            <span className="text-terminal-green">:logs</span>
+            <span className="text-terminal-green">:cmd</span>
+            <span className="text-terminal-green">:intel</span>
+            <span className="text-terminal-green">:sys</span>
+            <span className="text-terminal-green">:conf</span>
+            <span className="text-terminal-green">:chat</span>
+            <span className="text-terminal-green">:c</span>
           </div>
         </div>
 
