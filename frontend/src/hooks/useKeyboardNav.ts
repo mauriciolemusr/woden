@@ -378,7 +378,6 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
         case 'ArrowDown':
           event.preventDefault();
           moveDown();
-          handlers.onSelect?.(state.selectedIndex + 1);
           break;
 
         // Vim movement: up
@@ -386,7 +385,6 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
         case 'ArrowUp':
           event.preventDefault();
           moveUp();
-          handlers.onSelect?.(state.selectedIndex - 1);
           break;
 
         // Vim movement: left / previous tab

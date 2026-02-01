@@ -3,7 +3,7 @@
 // Force dynamic rendering to prevent SSG issues with client-side stores
 export const dynamic = 'force-dynamic';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { ProposalCard } from '@/components/proposals/ProposalCard';
@@ -33,18 +33,19 @@ export default function ProposalsPage() {
   // Get proposals array from Map
   const proposalsArray = getProposalsArray();
 
-  // Filter proposals based on selected filter
-  const filteredProposals = proposalsArray.filter((p) => {
-    switch (filter) {
-      case 'active':
-        return p.status === 'PROPOSED' || p.status === 'PENDING_CONFIRMATION';
-      case 'expired':
-        return p.status === 'EXPIRED' || p.status === 'REJECTED';
-      case 'all':
-      default:
-        return true;
-    }
-  });
+  // Filter proposals based on selected filter (memoized to prevent infinite re-render loop)
+  const filteredProposals = useMemo(() =>
+    proposalsArray.filter((p) => {
+      switch (filter) {
+        case 'active':
+          return p.status === 'PROPOSED' || p.status === 'PENDING_CONFIRMATION';
+        case 'expired':
+          return p.status === 'EXPIRED' || p.status === 'REJECTED';
+        case 'all':
+        default:
+          return true;
+      }
+    }), [proposalsArray, filter]);
 
   const selectedProposal = proposals.get(selectedProposalId || '');
   const activeProposals = proposalsArray.filter(

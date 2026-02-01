@@ -1,0 +1,154 @@
+# Woden Trading Strategies Configuration
+# Defines available trading strategies and their parameters
+
+strategies:
+  momentum_breakout:
+    id: "momentum_breakout"
+    name: "Momentum Breakout"
+    description: "Enter on price breakout above resistance with volume confirmation"
+    category: "momentum"
+    enabled: true
+
+    # Entry conditions
+    entry:
+      price_above_resistance: true
+      volume_multiplier: 1.5              # Volume must be 1.5x average
+      rsi_range: [50, 70]                 # RSI between 50-70
+      above_sma_20: true
+      above_sma_50: true
+
+    # Exit conditions
+    exit:
+      stop_loss_pct: 0.05                 # 5% stop loss
+      take_profit_pct: 0.10               # 10% take profit
+      trailing_stop_pct: 0.03             # 3% trailing stop after 5% gain
+      trailing_activate_pct: 0.05
+      time_stop_days: 10                  # Exit if no movement in 10 days
+
+    # Position sizing
+    sizing:
+      base_size_pct: 0.05
+      scale_with_confidence: true
+      max_size_pct: 0.10
+
+    # Initial confidence (will evolve)
+    initial_confidence: 0.65
+
+  mean_reversion:
+    id: "mean_reversion"
+    name: "Mean Reversion"
+    description: "Buy oversold stocks expecting reversion to mean"
+    category: "mean_reversion"
+    enabled: true
+
+    entry:
+      rsi_below: 30
+      price_below_sma_20_pct: 0.05        # 5% below 20 SMA
+      volume_above_average: true
+      not_in_downtrend: true              # 50 SMA > 200 SMA
+
+    exit:
+      stop_loss_pct: 0.04
+      take_profit_pct: 0.08
+      rsi_above: 50                       # Exit when RSI normalizes
+      time_stop_days: 7
+
+    sizing:
+      base_size_pct: 0.04
+      scale_with_confidence: true
+      max_size_pct: 0.08
+
+    initial_confidence: 0.60
+
+  support_bounce:
+    id: "support_bounce"
+    name: "Support Bounce"
+    description: "Buy at key support levels with bullish confirmation"
+    category: "support_resistance"
+    enabled: true
+
+    entry:
+      near_support_pct: 0.02              # Within 2% of support
+      bullish_candle: true                # Bullish engulfing or hammer
+      volume_confirmation: true
+      rsi_range: [30, 50]
+
+    exit:
+      stop_loss_below_support_pct: 0.02   # 2% below support
+      take_profit_at_resistance: true
+      take_profit_pct: 0.08               # Or 8% profit
+      time_stop_days: 14
+
+    sizing:
+      base_size_pct: 0.05
+      scale_with_confidence: true
+      max_size_pct: 0.10
+
+    initial_confidence: 0.60
+
+  trend_following:
+    id: "trend_following"
+    name: "Trend Following"
+    description: "Follow established trends using moving average crossovers"
+    category: "trend"
+    enabled: true
+
+    entry:
+      sma_20_above_50: true
+      sma_50_above_200: true
+      price_above_sma_20: true
+      adx_above: 25                       # Strong trend
+      volume_above_average: true
+
+    exit:
+      stop_loss_pct: 0.06
+      trailing_stop_pct: 0.04
+      trailing_activate_pct: 0.06
+      exit_on_sma_cross_down: true        # Exit when 20 SMA crosses below 50
+
+    sizing:
+      base_size_pct: 0.05
+      scale_with_confidence: true
+      max_size_pct: 0.12
+
+    initial_confidence: 0.55
+
+  gap_fade:
+    id: "gap_fade"
+    name: "Gap Fade"
+    description: "Fade overnight gaps expecting mean reversion"
+    category: "mean_reversion"
+    enabled: false                        # Disabled - needs more testing
+
+    entry:
+      gap_up_pct_min: 0.03                # 3% gap minimum
+      gap_up_pct_max: 0.08                # Not too extreme
+      no_news_catalyst: true
+      volume_average: true                # Normal volume (not breakout)
+
+    exit:
+      stop_loss_pct: 0.03
+      take_profit_gap_fill_pct: 0.50      # Target 50% gap fill
+      time_stop_hours: 4                  # Intraday only
+
+    sizing:
+      base_size_pct: 0.03
+      scale_with_confidence: false
+      max_size_pct: 0.05
+
+    initial_confidence: 0.45
+
+# Strategy selection rules
+selection:
+  # Market condition preferences
+  prefer_momentum_in_uptrend: true
+  prefer_mean_reversion_in_range: true
+  avoid_trend_in_choppy_market: true
+
+  # Diversification
+  max_same_strategy_positions: 3
+
+  # Confidence weighting
+  min_strategy_confidence: 0.50
+  weight_by_recent_performance: true
+  performance_lookback_trades: 20

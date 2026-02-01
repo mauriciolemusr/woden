@@ -15,9 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Python dependencies
-COPY pyproject.toml ./
+COPY pyproject.toml README.md ./
+COPY backend/ ./backend/
 RUN pip install --no-cache-dir build hatchling
-RUN pip wheel --no-cache-dir --wheel-dir /wheels -e .
+RUN pip wheel --no-cache-dir --wheel-dir /wheels .
 
 # =============================================================================
 # Stage 2: Production

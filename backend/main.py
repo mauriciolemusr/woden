@@ -118,7 +118,6 @@ async def _startup_config() -> Any:
         from backend.config import ConfigManager
 
         config = ConfigManager()
-        await config.load()
         logger.info("✓ Configuration loaded")
         return config
     except ImportError:
@@ -163,7 +162,6 @@ async def _startup_market(config: Any, broker_client: Any) -> Any:
         from backend.market.quotes import QuoteProvider
 
         quote_provider = QuoteProvider(config, broker_client)
-        await quote_provider.initialize()
         logger.info("✓ Market data provider initialized")
         return quote_provider
     except ImportError:
@@ -178,7 +176,6 @@ async def _startup_ai(config: Any) -> Any:
         from backend.ai.client import ClaudeClient
 
         ai_client = ClaudeClient(config)
-        await ai_client.initialize()
         logger.info("✓ AI client initialized")
         return ai_client
     except ImportError:
@@ -193,7 +190,6 @@ async def _startup_gateway(config: Any) -> Any:
         from backend.messaging.router import MessageRouter
 
         message_router = MessageRouter(config)
-        await message_router.initialize()
         logger.info("✓ Messaging gateway initialized")
         return message_router
     except ImportError:

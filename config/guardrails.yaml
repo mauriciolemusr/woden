@@ -1,0 +1,107 @@
+# Woden Guardrails Configuration
+# Safety limits to prevent runaway risk and self-modification
+
+# Evolution Limits - Prevent runaway self-modification
+evolution:
+  # Confidence adjustments
+  max_confidence_change_per_cycle: 0.1      # Max 10% confidence shift per reflection
+  min_confidence: 0.2                        # Never go below 20% confidence in a strategy
+  max_confidence: 0.95                       # Never exceed 95% confidence
+
+  # Rule changes
+  min_trades_before_adjustment: 10           # Need N trades before adjusting strategy
+  max_rule_changes_per_week: 3               # Prevent rapid rule churn
+  max_rules_total: 20                        # Don't accumulate too many rules
+
+  # Trait changes
+  max_trait_change_per_week: 0.15            # Max 15% trait shift per week
+  max_trait_change_per_cycle: 0.05           # Max 5% per reflection cycle
+
+  # Human approval
+  require_human_approval_for_major_changes: true
+  major_change_threshold: 0.2                # Changes >20% require approval
+
+  # Rollback safety
+  rollback_on_poor_performance: true
+  rollback_threshold_pct: -5                 # Rollback if -5% since change
+  rollback_lookback_trades: 10               # Evaluate over last N trades
+
+  # Reflection frequency
+  min_hours_between_reflections: 24
+  max_reflections_per_week: 7
+
+# Trading Limits - Prevent excessive risk
+trading:
+  # Position sizing
+  max_position_size_pct: 0.35                # Max 35% of portfolio per position
+  min_position_size_pct: 0.02                # Min 2% to be worth the trade
+  max_total_exposure_pct: 0.90               # Keep 10% cash minimum
+
+  # Loss limits
+  max_daily_loss: 2500                       # Stop trading if daily loss exceeds
+  max_daily_loss_pct: 0.03                   # Or 3% of portfolio
+  max_weekly_loss_pct: 0.07                  # Max 7% weekly loss
+  max_drawdown_pct: 0.10                     # Max 10% drawdown from peak
+
+  # Position limits
+  max_concurrent_positions: 5
+  max_positions_per_sector: 2
+  max_correlation_between_positions: 0.7
+
+  # Proposal limits
+  min_confidence_to_propose: 0.65            # Don't propose below 65%
+  max_proposals_per_hour: 5                  # Prevent spam
+  max_proposals_per_day: 20
+
+  # Confirmation
+  confirmation_timeout_seconds: 600          # 10 min to confirm
+  require_confirmation_above_value: 5000     # Require confirm for orders >$5k
+
+  # Order types
+  allow_market_orders: true
+  allow_limit_orders: true
+  allow_stop_orders: true
+  allow_short_selling: false                 # Disabled by default
+  allow_options: false                       # Disabled by default
+  allow_margin: false                        # Disabled by default
+
+# Persona Bounds - Keep traits within reasonable ranges
+persona:
+  risk_tolerance:
+    min: 0.2
+    max: 0.8
+  patience:
+    min: 0.3
+    max: 0.9
+  confidence_threshold:
+    min: 0.5
+    max: 0.9
+  adaptability:
+    min: 0.3
+    max: 0.8
+
+# Market conditions
+market:
+  # When to pause trading
+  pause_on_high_vix: true
+  high_vix_threshold: 35
+  pause_on_circuit_breaker: true
+
+  # Extended hours
+  allow_premarket: false
+  allow_afterhours: false
+
+  # News events
+  pause_before_fomc_hours: 2
+  pause_after_fomc_hours: 1
+
+# Audit Requirements
+audit:
+  require_hash_chain: true
+  log_all_proposals: true
+  log_all_confirmations: true
+  log_all_rejections: true
+  log_all_reflections: true
+  snapshot_persona_on_change: true
+  max_snapshots_to_keep: 100
+  export_trades_daily: false
