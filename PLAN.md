@@ -997,7 +997,7 @@ dev = [
 | 1.4 Implement TradeProposal, TradeEntry models in `backend/model... | [x] | [x] |
 | 1.5 Implement Order, OrderFill models in `backend/models/order.p... | [x] | [x] |
 | 1.6 Implement Position, StopMonitor models in `backend/models/po... | [x] | [x] |
-| 1.7 Implement Quote, Watchlist models in `backend/models/market.... | [ ] | [ ] |
+| 1.7 Implement Quote, Watchlist models in `backend/models/market.... | [x] | [x] |
 | 1.8 Implement error types and catalog in `backend/models/errors.... | [ ] | [ ] |
 
 ---
@@ -1413,7 +1413,7 @@ dev = [
 | 9.2 Implement opportunity triggers in `backend/coordinator/trigg... | [x] | [ ] |
 | 9.3 Implement crash recovery in `backend/coordinator/recovery.py... | [x] | [ ] |
 | 9.4 Implement error recovery system in `backend/coordinator/erro... | [x] | [ ] |
-| 9.5 Implement health check router in `backend/api/health_router.... | [ ] | [ ] |
+| 9.5 Implement health check router in `backend/api/health_router.... | [x] | [ ] |
 
 ---
 
@@ -1669,7 +1669,7 @@ dev = [
 | 14.2 Add number key navigation (1-7 for tabs) | [x] | [x] |
 | 14.3 Add vim movement keys (j/k/h/l) | [x] | [x] |
 | 14.4 Add action shortcuts (y/n for confirm/reject) | [x] | [x] |
-| 14.5 Implement help overlay (?key) | [ ] | [ ] |
+| 14.5 Implement help overlay (?key) | [x] | [x] |
 | 14.6 Implement command mode (:commands) | [ ] | [ ] |
 
 ---

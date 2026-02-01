@@ -1,0 +1,459 @@
+"""
+Woden Trading Assistant - Health Check Router
+
+This module implements health check endpoints for monitoring system status:
+- Basic liveness check
+- Detailed readiness check
+- Component health status
+- Dependency health monitoring
+"""
+
+import asyncio
+import logging
+from datetime import datetime
+from enum import Enum
+from typing import Any, Callable, Coroutine, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+ET = ZoneInfo("America/New_York")
+
+router = APIRouter(prefix="/health", tags=["health"])
+
+
+class HealthStatus(str, Enum):
+    """Health status values."""
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    UNHEALTHY = "unhealthy"
+    UNKNOWN = "unknown"
+
+
+class ComponentHealth(BaseModel):
+    """Health status of a single component."""
+    name: str
+    status: HealthStatus
+    message: Optional[str] = None
+    latency_ms: Optional[float] = None
+    last_check: datetime
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class SystemHealth(BaseModel):
+    """Overall system health status."""
+    status: HealthStatus
+    version: str = "1.0.0"
+    uptime_seconds: float
+    timestamp: datetime
+    components: list[ComponentHealth] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class LivenessResponse(BaseModel):
+    """Response for liveness check."""
+    status: str = "ok"
+    timestamp: datetime
+
+
+class ReadinessResponse(BaseModel):
+    """Response for readiness check."""
+    status: HealthStatus
+    ready: bool
+    timestamp: datetime
+    checks: dict[str, bool] = Field(default_factory=dict)
+
+
+# Health check callbacks - set by main app
+_health_checks: dict[str, Callable[[], Coroutine[Any, Any, ComponentHealth]]] = {}
+_startup_time: Optional[datetime] = None
+
+
+def register_health_check(
+    name: str, check: Callable[[], Coroutine[Any, Any, ComponentHealth]]
+) -> None:
+    """Register a health check callback for a component."""
+    _health_checks[name] = check
+    logger.info(f"Registered health check: {name}")
+
+
+def unregister_health_check(name: str) -> bool:
+    """Unregister a health check callback."""
+    if name in _health_checks:
+        del _health_checks[name]
+        logger.info(f"Unregistered health check: {name}")
+        return True
+    return False
+
+
+def set_startup_time(time: Optional[datetime] = None) -> None:
+    """Set the application startup time."""
+    global _startup_time
+    _startup_time = time or datetime.now(ET)
+
+
+def get_uptime_seconds() -> float:
+    """Get application uptime in seconds."""
+    if _startup_time is None:
+        return 0.0
+    return (datetime.now(ET) - _startup_time).total_seconds()
+
+
+async def check_component_health(
+    name: str, check_func: Callable[[], Coroutine[Any, Any, Any]], timeout: float = 5.0
+) -> ComponentHealth:
+    """
+    Run a health check with timeout.
+
+    Args:
+        name: Component name
+        check_func: Async function that returns health info or raises on failure
+        timeout: Timeout in seconds
+
+    Returns:
+        ComponentHealth with status
+    """
+    start_time = datetime.now(ET)
+    try:
+        result = await asyncio.wait_for(check_func(), timeout=timeout)
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+
+        if isinstance(result, ComponentHealth):
+            result.latency_ms = latency
+            return result
+
+        # If check_func returns a dict, convert it
+        if isinstance(result, dict):
+            return ComponentHealth(
+                name=name,
+                status=HealthStatus.HEALTHY,
+                message="Check passed",
+                latency_ms=latency,
+                last_check=datetime.now(ET),
+                details=result,
+            )
+
+        return ComponentHealth(
+            name=name,
+            status=HealthStatus.HEALTHY,
+            message="Check passed",
+            latency_ms=latency,
+            last_check=datetime.now(ET),
+        )
+
+    except asyncio.TimeoutError:
+        return ComponentHealth(
+            name=name,
+            status=HealthStatus.UNHEALTHY,
+            message=f"Health check timed out after {timeout}s",
+            latency_ms=timeout * 1000,
+            last_check=datetime.now(ET),
+        )
+    except Exception as e:
+        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        return ComponentHealth(
+            name=name,
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+            latency_ms=latency,
+            last_check=datetime.now(ET),
+        )
+
+
+@router.get("/live", response_model=LivenessResponse)
+async def liveness_check() -> LivenessResponse:
+    """
+    Basic liveness check.
+
+    Returns 200 if the application is running.
+    Used by Kubernetes liveness probes.
+    """
+    return LivenessResponse(
+        status="ok",
+        timestamp=datetime.now(ET),
+    )
+
+
+@router.get("/ready", response_model=ReadinessResponse)
+async def readiness_check() -> ReadinessResponse:
+    """
+    Readiness check for all critical components.
+
+    Returns 200 if ready to serve traffic, 503 otherwise.
+    Used by Kubernetes readiness probes.
+    """
+    checks: dict[str, bool] = {}
+    all_healthy = True
+
+    # Run all registered health checks in parallel
+    if _health_checks:
+        check_tasks = {
+            name: check_component_health(name, check)
+            for name, check in _health_checks.items()
+        }
+
+        results = await asyncio.gather(*check_tasks.values(), return_exceptions=True)
+
+        for name, result in zip(check_tasks.keys(), results):
+            if isinstance(result, Exception):
+                checks[name] = False
+                all_healthy = False
+            elif isinstance(result, ComponentHealth):
+                is_healthy = result.status == HealthStatus.HEALTHY
+                checks[name] = is_healthy
+                if not is_healthy:
+                    all_healthy = False
+            else:
+                checks[name] = True
+
+    response = ReadinessResponse(
+        status=HealthStatus.HEALTHY if all_healthy else HealthStatus.UNHEALTHY,
+        ready=all_healthy,
+        timestamp=datetime.now(ET),
+        checks=checks,
+    )
+
+    if not all_healthy:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=response.model_dump(),
+        )
+
+    return response
+
+
+@router.get("/status", response_model=SystemHealth)
+async def system_health_status() -> SystemHealth:
+    """
+    Detailed health status of all components.
+
+    Returns comprehensive health information for monitoring dashboards.
+    """
+    components: list[ComponentHealth] = []
+    warnings: list[str] = []
+    overall_status = HealthStatus.HEALTHY
+
+    # Run all registered health checks
+    if _health_checks:
+        check_tasks = [
+            check_component_health(name, check)
+            for name, check in _health_checks.items()
+        ]
+        results = await asyncio.gather(*check_tasks, return_exceptions=True)
+
+        for result in results:
+            if isinstance(result, Exception):
+                components.append(ComponentHealth(
+                    name="unknown",
+                    status=HealthStatus.UNHEALTHY,
+                    message=str(result),
+                    last_check=datetime.now(ET),
+                ))
+                overall_status = HealthStatus.UNHEALTHY
+            elif isinstance(result, ComponentHealth):
+                components.append(result)
+                if result.status == HealthStatus.UNHEALTHY:
+                    overall_status = HealthStatus.UNHEALTHY
+                    warnings.append(f"{result.name}: {result.message}")
+                elif result.status == HealthStatus.DEGRADED and overall_status != HealthStatus.UNHEALTHY:
+                    overall_status = HealthStatus.DEGRADED
+                    warnings.append(f"{result.name}: {result.message}")
+
+    return SystemHealth(
+        status=overall_status,
+        uptime_seconds=get_uptime_seconds(),
+        timestamp=datetime.now(ET),
+        components=components,
+        warnings=warnings,
+    )
+
+
+@router.get("/component/{component_name}", response_model=ComponentHealth)
+async def component_health(component_name: str) -> ComponentHealth:
+    """
+    Get health status of a specific component.
+
+    Args:
+        component_name: Name of the component to check
+    """
+    if component_name not in _health_checks:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Component '{component_name}' not found",
+        )
+
+    check = _health_checks[component_name]
+    return await check_component_health(component_name, check)
+
+
+# Pre-defined health check functions for common components
+
+
+async def create_broker_health_check(
+    broker_client: Any,
+) -> Callable[[], Coroutine[Any, Any, ComponentHealth]]:
+    """Create a health check for the broker connection."""
+
+    async def check() -> ComponentHealth:
+        try:
+            # Assume broker_client has an is_authenticated method
+            if hasattr(broker_client, "is_authenticated"):
+                is_auth = await broker_client.is_authenticated()
+                if is_auth:
+                    return ComponentHealth(
+                        name="broker",
+                        status=HealthStatus.HEALTHY,
+                        message="Connected and authenticated",
+                        last_check=datetime.now(ET),
+                    )
+                else:
+                    return ComponentHealth(
+                        name="broker",
+                        status=HealthStatus.UNHEALTHY,
+                        message="Not authenticated",
+                        last_check=datetime.now(ET),
+                    )
+            return ComponentHealth(
+                name="broker",
+                status=HealthStatus.UNKNOWN,
+                message="Unable to determine broker status",
+                last_check=datetime.now(ET),
+            )
+        except Exception as e:
+            return ComponentHealth(
+                name="broker",
+                status=HealthStatus.UNHEALTHY,
+                message=str(e),
+                last_check=datetime.now(ET),
+            )
+
+    return check
+
+
+async def create_database_health_check(
+    db_connection: Any,
+) -> Callable[[], Coroutine[Any, Any, ComponentHealth]]:
+    """Create a health check for database connectivity."""
+
+    async def check() -> ComponentHealth:
+        try:
+            # Assume db_connection has an execute method for a simple query
+            if hasattr(db_connection, "execute"):
+                await db_connection.execute("SELECT 1")
+                return ComponentHealth(
+                    name="database",
+                    status=HealthStatus.HEALTHY,
+                    message="Connected",
+                    last_check=datetime.now(ET),
+                )
+            return ComponentHealth(
+                name="database",
+                status=HealthStatus.UNKNOWN,
+                message="Unable to determine database status",
+                last_check=datetime.now(ET),
+            )
+        except Exception as e:
+            return ComponentHealth(
+                name="database",
+                status=HealthStatus.UNHEALTHY,
+                message=str(e),
+                last_check=datetime.now(ET),
+            )
+
+    return check
+
+
+async def create_scheduler_health_check(
+    scheduler: Any,
+) -> Callable[[], Coroutine[Any, Any, ComponentHealth]]:
+    """Create a health check for the scheduler."""
+
+    async def check() -> ComponentHealth:
+        try:
+            if hasattr(scheduler, "is_running"):
+                is_running = scheduler.is_running
+                if is_running:
+                    # Get task status if available
+                    details = {}
+                    if hasattr(scheduler, "get_all_tasks_status"):
+                        details["tasks"] = scheduler.get_all_tasks_status()
+
+                    return ComponentHealth(
+                        name="scheduler",
+                        status=HealthStatus.HEALTHY,
+                        message="Running",
+                        last_check=datetime.now(ET),
+                        details=details,
+                    )
+                else:
+                    return ComponentHealth(
+                        name="scheduler",
+                        status=HealthStatus.UNHEALTHY,
+                        message="Not running",
+                        last_check=datetime.now(ET),
+                    )
+            return ComponentHealth(
+                name="scheduler",
+                status=HealthStatus.UNKNOWN,
+                message="Unable to determine scheduler status",
+                last_check=datetime.now(ET),
+            )
+        except Exception as e:
+            return ComponentHealth(
+                name="scheduler",
+                status=HealthStatus.UNHEALTHY,
+                message=str(e),
+                last_check=datetime.now(ET),
+            )
+
+    return check
+
+
+async def create_messaging_health_check(
+    messaging_router: Any,
+) -> Callable[[], Coroutine[Any, Any, ComponentHealth]]:
+    """Create a health check for the messaging system."""
+
+    async def check() -> ComponentHealth:
+        try:
+            details = {}
+
+            if hasattr(messaging_router, "get_connected_channels"):
+                channels = await messaging_router.get_connected_channels()
+                details["connected_channels"] = channels
+
+                if channels:
+                    return ComponentHealth(
+                        name="messaging",
+                        status=HealthStatus.HEALTHY,
+                        message=f"{len(channels)} channel(s) connected",
+                        last_check=datetime.now(ET),
+                        details=details,
+                    )
+                else:
+                    return ComponentHealth(
+                        name="messaging",
+                        status=HealthStatus.DEGRADED,
+                        message="No channels connected",
+                        last_check=datetime.now(ET),
+                        details=details,
+                    )
+
+            return ComponentHealth(
+                name="messaging",
+                status=HealthStatus.UNKNOWN,
+                message="Unable to determine messaging status",
+                last_check=datetime.now(ET),
+            )
+        except Exception as e:
+            return ComponentHealth(
+                name="messaging",
+                status=HealthStatus.UNHEALTHY,
+                message=str(e),
+                last_check=datetime.now(ET),
+            )
+
+    return check
