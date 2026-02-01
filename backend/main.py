@@ -15,6 +15,8 @@ from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select, desc
+from sqlalchemy.orm import selectinload
 
 # Configure logging
 logging.basicConfig(
@@ -111,6 +113,37 @@ class WebSocketManager:
 # =============================================================================
 # Lifespan - Ordered Startup and Shutdown
 # =============================================================================
+async def _startup_database() -> bool:
+    """Initialize database connection pool."""
+    logger.info("Initializing database connection...")
+    try:
+        from backend.db import init_db
+
+        await init_db()
+        logger.info("Database connected")
+        return True
+    except ImportError:
+        logger.warning("Database module not available - skipping")
+        return False
+    except Exception as e:
+        logger.error(f"Database connection failed: {e}")
+        return False
+
+
+async def _shutdown_database() -> None:
+    """Close database connection pool."""
+    logger.info("Closing database connection...")
+    try:
+        from backend.db import close_db
+
+        await close_db()
+        logger.info("Database disconnected")
+    except ImportError:
+        pass
+    except Exception as e:
+        logger.error(f"Error closing database: {e}")
+
+
 async def _startup_config() -> Any:
     """Load configuration."""
     logger.info("Loading configuration...")
@@ -300,19 +333,65 @@ async def _shutdown_tokens(token_store: Any, timeout: float = 2.0) -> None:
         logger.error(f"Error stopping token store: {e}")
 
 
+async def _startup_data_sync() -> bool:
+    """Initialize and start DataSyncService."""
+    logger.info("Initializing DataSyncService...")
+    try:
+        from backend.data_sync.service import DataSyncService, set_data_sync_service
+        from backend.db import get_session_factory
+
+        service = DataSyncService(
+            config=app_state.config,
+            broker_client=app_state.broker_client,
+            db_session_factory=get_session_factory(),
+            websocket_manager=app_state.websocket_manager,
+        )
+        await service.start()
+        set_data_sync_service(service)
+        logger.info("✓ DataSyncService started")
+        return True
+    except ImportError as e:
+        logger.warning(f"DataSyncService not available: {e}")
+        return False
+    except Exception as e:
+        logger.error(f"Failed to start DataSyncService: {e}")
+        return False
+
+
+async def _shutdown_data_sync(timeout: float = 10.0) -> None:
+    """Stop DataSyncService."""
+    logger.info("Stopping DataSyncService...")
+    try:
+        from backend.data_sync.service import get_data_sync_service, set_data_sync_service
+
+        service = get_data_sync_service()
+        if service is not None:
+            await asyncio.wait_for(service.stop(), timeout=timeout)
+            set_data_sync_service(None)
+        logger.info("✓ DataSyncService stopped")
+    except asyncio.TimeoutError:
+        logger.warning("DataSyncService shutdown timed out")
+    except ImportError:
+        pass
+    except Exception as e:
+        logger.error(f"Error stopping DataSyncService: {e}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
     Manage application lifespan with ordered startup and shutdown.
 
     Startup order:
-    1. Configuration
-    2. Token Store
-    3. Broker Client
-    4. Market Data
-    5. AI Client
-    6. Messaging Gateway
-    7. Scheduler
+    1. Database
+    2. Configuration
+    3. Token Store
+    4. Broker Client
+    5. Market Data
+    6. AI Client
+    7. Messaging Gateway
+    8. Scheduler
+    9. DataSyncService
 
     Shutdown order: Reverse of startup
     """
@@ -323,8 +402,16 @@ async def lifespan(app: FastAPI):
     # Initialize WebSocket manager first (always available)
     app_state.websocket_manager = WebSocketManager()
 
+    # Track database state for proper shutdown ordering
+    db_connected = False
+    data_sync_started = False
+
     # Ordered startup
     try:
+        # 1. Database first
+        db_connected = await _startup_database()
+
+        # 2-8. Other services
         app_state.config = await _startup_config()
         app_state.token_store = await _startup_tokens(app_state.config)
         app_state.broker_client = await _startup_broker(app_state.config, app_state.token_store)
@@ -332,6 +419,9 @@ async def lifespan(app: FastAPI):
         app_state.ai_client = await _startup_ai(app_state.config)
         app_state.message_router = await _startup_gateway(app_state.config)
         app_state.scheduler = await _startup_scheduler(app_state.config)
+
+        # 9. DataSyncService (after DB init)
+        data_sync_started = await _startup_data_sync()
 
         app_state.startup_time = datetime.now(timezone.utc)
         app_state.is_ready = True
@@ -350,12 +440,21 @@ async def lifespan(app: FastAPI):
         app_state.is_ready = False
 
         # Ordered shutdown (reverse of startup)
+        # 1. DataSyncService first (before DB close)
+        if data_sync_started:
+            await _shutdown_data_sync()
+
+        # 2-7. Other services
         await _shutdown_scheduler(app_state.scheduler)
         await _shutdown_gateway(app_state.message_router)
         await _shutdown_ai(app_state.ai_client)
         await _shutdown_market(app_state.quote_provider)
         await _shutdown_broker(app_state.broker_client)
         await _shutdown_tokens(app_state.token_store)
+
+        # 8. Database last
+        if db_connected:
+            await _shutdown_database()
 
         # Close all WebSocket connections
         if app_state.websocket_manager:
@@ -516,6 +615,9 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
         if app_state.websocket_manager:
             app_state.websocket_manager.subscribe(websocket, channels)
         await websocket.send_json({"type": "subscribed", "channels": channels})
+        # Send initial state for each subscribed channel
+        for channel in channels:
+            await _send_initial_state(websocket, channel)
 
     elif msg_type == "unsubscribe":
         channels = data.get("channels", [])
@@ -570,6 +672,290 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
 
     else:
         logger.warning(f"Unknown WebSocket message type: {msg_type}")
+
+
+# =============================================================================
+# Initial State Handlers
+# =============================================================================
+async def _send_initial_state(websocket: WebSocket, channel: str) -> None:
+    """Send initial state data for a channel upon subscription."""
+    try:
+        if channel == "portfolio":
+            await _send_portfolio_initial_state(websocket)
+        elif channel == "positions":
+            await _send_positions_initial_state(websocket)
+        elif channel == "trades":
+            await _send_trades_initial_state(websocket)
+        elif channel == "proposals":
+            await _send_proposals_initial_state(websocket)
+        elif channel == "logs":
+            await _send_logs_initial_state(websocket)
+        elif channel == "strategy":
+            await _send_strategy_initial_state(websocket)
+    except Exception as e:
+        logger.error(f"Error sending initial state for channel '{channel}': {e}")
+
+
+async def _send_portfolio_initial_state(websocket: WebSocket) -> None:
+    """Send portfolio initial state: open positions and totals."""
+    try:
+        from backend.db.connection import get_db
+        from backend.db.models import PositionModel
+
+        async with get_db() as session:
+            # Query open positions
+            result = await session.execute(
+                select(PositionModel)
+                .where(PositionModel.status == "open")
+                .order_by(desc(PositionModel.opened_at))
+            )
+            positions = result.scalars().all()
+
+            # Calculate totals
+            total_value = sum(
+                (pos.current_price or pos.entry_price) * pos.quantity
+                for pos in positions
+            )
+            total_pnl = sum(pos.unrealized_pnl for pos in positions)
+
+            positions_data = [
+                {
+                    "id": str(pos.id),
+                    "symbol": pos.symbol,
+                    "quantity": pos.quantity,
+                    "entryPrice": float(pos.entry_price),
+                    "currentPrice": float(pos.current_price) if pos.current_price else None,
+                    "unrealizedPnl": float(pos.unrealized_pnl),
+                    "status": pos.status,
+                    "openedAt": pos.opened_at.isoformat() if pos.opened_at else None,
+                }
+                for pos in positions
+            ]
+
+            await websocket.send_json({
+                "type": "portfolio.update",
+                "data": {
+                    "positions": positions_data,
+                    "totalValue": float(total_value),
+                    "totalPnl": float(total_pnl),
+                    "positionCount": len(positions),
+                }
+            })
+            logger.debug(f"Sent portfolio initial state with {len(positions)} positions")
+    except ImportError:
+        logger.warning("Database modules not available for portfolio initial state")
+    except Exception as e:
+        logger.error(f"Error fetching portfolio initial state: {e}")
+
+
+async def _send_positions_initial_state(websocket: WebSocket) -> None:
+    """Send positions initial state: all positions by status."""
+    try:
+        from backend.db.connection import get_db
+        from backend.db.models import PositionModel
+
+        async with get_db() as session:
+            # Query all positions (open, closing, closed)
+            result = await session.execute(
+                select(PositionModel)
+                .order_by(desc(PositionModel.opened_at))
+                .limit(100)  # Limit for performance
+            )
+            positions = result.scalars().all()
+
+            for pos in positions:
+                await websocket.send_json({
+                    "type": "position.update",
+                    "data": {
+                        "id": str(pos.id),
+                        "symbol": pos.symbol,
+                        "quantity": pos.quantity,
+                        "entryPrice": float(pos.entry_price),
+                        "currentPrice": float(pos.current_price) if pos.current_price else None,
+                        "unrealizedPnl": float(pos.unrealized_pnl),
+                        "status": pos.status,
+                        "openedAt": pos.opened_at.isoformat() if pos.opened_at else None,
+                    }
+                })
+            logger.debug(f"Sent positions initial state with {len(positions)} positions")
+    except ImportError:
+        logger.warning("Database modules not available for positions initial state")
+    except Exception as e:
+        logger.error(f"Error fetching positions initial state: {e}")
+
+
+async def _send_trades_initial_state(websocket: WebSocket) -> None:
+    """Send trades initial state: recent 50 trade entries."""
+    try:
+        from backend.db.connection import get_db
+        from backend.db.models import TradeEntryModel
+
+        async with get_db() as session:
+            # Query recent trade entries
+            result = await session.execute(
+                select(TradeEntryModel)
+                .order_by(desc(TradeEntryModel.filled_at))
+                .limit(50)
+            )
+            trades = result.scalars().all()
+
+            for trade in trades:
+                await websocket.send_json({
+                    "type": "trade.executed",
+                    "data": {
+                        "id": str(trade.id),
+                        "proposalId": str(trade.proposal_id),
+                        "price": float(trade.actual_entry_price),
+                        "quantity": trade.actual_quantity,
+                        "filledAt": trade.filled_at.isoformat() if trade.filled_at else None,
+                    }
+                })
+            logger.debug(f"Sent trades initial state with {len(trades)} trades")
+    except ImportError:
+        logger.warning("Database modules not available for trades initial state")
+    except Exception as e:
+        logger.error(f"Error fetching trades initial state: {e}")
+
+
+async def _send_proposals_initial_state(websocket: WebSocket) -> None:
+    """Send proposals initial state: pending proposals."""
+    try:
+        from backend.db.connection import get_db
+        from backend.db.models import TradeProposalModel
+
+        async with get_db() as session:
+            # Query pending proposals (status = 'proposed')
+            result = await session.execute(
+                select(TradeProposalModel)
+                .where(TradeProposalModel.status == "proposed")
+                .order_by(desc(TradeProposalModel.created_at))
+            )
+            proposals = result.scalars().all()
+
+            for proposal in proposals:
+                await websocket.send_json({
+                    "type": "proposal.created",
+                    "data": {
+                        "id": str(proposal.id),
+                        "symbol": proposal.symbol,
+                        "side": proposal.side,
+                        "quantity": proposal.quantity,
+                        "entryPrice": float(proposal.entry_price) if proposal.entry_price else None,
+                        "stopLoss": float(proposal.stop_loss) if proposal.stop_loss else None,
+                        "takeProfit": float(proposal.take_profit) if proposal.take_profit else None,
+                        "rationale": proposal.rationale,
+                        "status": proposal.status,
+                        "createdAt": proposal.created_at.isoformat() if proposal.created_at else None,
+                    }
+                })
+            logger.debug(f"Sent proposals initial state with {len(proposals)} proposals")
+    except ImportError:
+        logger.warning("Database modules not available for proposals initial state")
+    except Exception as e:
+        logger.error(f"Error fetching proposals initial state: {e}")
+
+
+async def _send_logs_initial_state(websocket: WebSocket) -> None:
+    """Send logs initial state: recent 100 log entries."""
+    try:
+        from backend.db.connection import get_db
+        from backend.db.models import LogEntryModel
+
+        async with get_db() as session:
+            # Query recent log entries
+            result = await session.execute(
+                select(LogEntryModel)
+                .order_by(desc(LogEntryModel.timestamp))
+                .limit(100)
+            )
+            logs = result.scalars().all()
+
+            for log in logs:
+                await websocket.send_json({
+                    "type": "log.entry",
+                    "data": {
+                        "id": str(log.id),
+                        "level": log.level.value if hasattr(log.level, 'value') else str(log.level),
+                        "category": log.category,
+                        "message": log.message,
+                        "timestamp": log.timestamp.isoformat() if log.timestamp else None,
+                        "metadata": log.metadata_,
+                    }
+                })
+            logger.debug(f"Sent logs initial state with {len(logs)} entries")
+    except ImportError:
+        logger.warning("Database modules not available for logs initial state")
+    except Exception as e:
+        logger.error(f"Error fetching logs initial state: {e}")
+
+
+async def _send_strategy_initial_state(websocket: WebSocket) -> None:
+    """Send strategy initial state: current persona and rules."""
+    try:
+        from backend.db.connection import get_db
+        from backend.db.models import PersonaModel, EvolutionEventModel
+
+        async with get_db() as session:
+            # Query active persona with rules
+            result = await session.execute(
+                select(PersonaModel)
+                .where(PersonaModel.is_active == True)
+                .options(selectinload(PersonaModel.rules))
+                .limit(1)
+            )
+            persona = result.scalars().first()
+
+            if persona:
+                # Send persona/strategy update
+                await websocket.send_json({
+                    "type": "strategy.update",
+                    "data": {
+                        "id": str(persona.id),
+                        "name": persona.name,
+                        "version": persona.version,
+                        "traits": persona.traits,
+                        "tradingStyle": persona.trading_style,
+                        "rules": [
+                            {
+                                "id": str(rule.id),
+                                "ruleType": rule.rule_type,
+                                "condition": rule.condition,
+                                "action": rule.action,
+                                "isEnabled": rule.is_enabled,
+                            }
+                            for rule in persona.rules
+                        ],
+                    }
+                })
+
+                # Query recent evolution events
+                result = await session.execute(
+                    select(EvolutionEventModel)
+                    .where(EvolutionEventModel.persona_id == persona.id)
+                    .order_by(desc(EvolutionEventModel.created_at))
+                    .limit(10)
+                )
+                events = result.scalars().all()
+
+                for event in events:
+                    await websocket.send_json({
+                        "type": "persona.evolution",
+                        "data": {
+                            "id": str(event.id),
+                            "personaId": str(event.persona_id),
+                            "traitChanges": event.trait_changes,
+                            "triggerReason": event.trigger_reason,
+                            "createdAt": event.created_at.isoformat() if event.created_at else None,
+                        }
+                    })
+
+                logger.debug(f"Sent strategy initial state for persona '{persona.name}'")
+            else:
+                logger.debug("No active persona found for strategy initial state")
+    except ImportError:
+        logger.warning("Database modules not available for strategy initial state")
+    except Exception as e:
+        logger.error(f"Error fetching strategy initial state: {e}")
 
 
 # =============================================================================

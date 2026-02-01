@@ -2010,12 +2010,12 @@ LogEntryModel has index on timestamp and category
 ### Progress Tracker - Deliverable 19
 | Task | Status | Verified |
 |------|--------|----------|
-| 19.1 Create backend/db/repositories/__init__. | [ ] | [ ] |
-| 19.2 Create backend/db/repositories/base.py w | [ ] | [ ] |
-| 19.3 Create backend/db/repositories/trade_rep | [ ] | [ ] |
-| 19.4 Create backend/db/repositories/position_ | [ ] | [ ] |
-| 19.5 Create backend/db/repositories/market_re | [ ] | [ ] |
-| 19.6 Create backend/db/repositories/log_repo. | [ ] | [ ] |
+| 19.1 Create backend/db/repositories/__init__. | [x] | [x] |
+| 19.2 Create backend/db/repositories/base.py w | [x] | [x] |
+| 19.3 Create backend/db/repositories/trade_rep | [x] | [x] |
+| 19.4 Create backend/db/repositories/position_ | [x] | [x] |
+| 19.5 Create backend/db/repositories/market_re | [x] | [x] |
+| 19.6 Create backend/db/repositories/log_repo. | [x] | [x] |
 
 ---
 
@@ -2219,12 +2219,12 @@ Depends(get_trade_repo) returns TradeRepository with active session
 ### Progress Tracker - Deliverable 22
 | Task | Status | Verified |
 |------|--------|----------|
-| 22.1 Update WebSocket handler to query databa | [ ] | [ ] |
-| 22.2 Add initial state handler for 'positions | [ ] | [ ] |
-| 22.3 Add initial state handler for 'trades' s | [ ] | [ ] |
-| 22.4 Add initial state handler for 'proposals | [ ] | [ ] |
-| 22.5 Add initial state handler for 'logs' sub | [ ] | [ ] |
-| 22.6 Add initial state handler for 'strategy' | [ ] | [ ] |
+| 22.1 Update WebSocket handler to query databa | [x] | [ ] |
+| 22.2 Add initial state handler for 'positions | [x] | [ ] |
+| 22.3 Add initial state handler for 'trades' s | [x] | [ ] |
+| 22.4 Add initial state handler for 'proposals | [x] | [ ] |
+| 22.5 Add initial state handler for 'logs' sub | [x] | [ ] |
+| 22.6 Add initial state handler for 'strategy' | [x] | [ ] |
 
 ---
 
@@ -2577,10 +2577,10 @@ Logs page shows real logs from WebSocket subscription, not generated mocks
 ### Progress Tracker - Deliverable 26
 | Task | Status | Verified |
 |------|--------|----------|
-| 26.1 Remove mock fallback logic from backend/ | [ ] | [ ] |
-| 26.2 Update backend/main.py lifespan to initi | [ ] | [ ] |
-| 26.3 Wire DataSyncService into FastAPI lifesp | [ ] | [ ] |
-| 26.4 Ensure all managers broadcast to WebSock | [ ] | [ ] |
+| 26.1 Remove mock fallback logic from backend/ | [x] | [x] |
+| 26.2 Update backend/main.py lifespan to initi | [x] | [x] |
+| 26.3 Wire DataSyncService into FastAPI lifesp | [x] | [x] |
+| 26.4 Ensure all managers broadcast to WebSock | [x] | [x] |
 
 ---
 
