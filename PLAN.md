@@ -2956,12 +2956,12 @@ Disconnect clears tokens
 ### Progress Tracker - Deliverable 30
 | Task | Status | Verified |
 |------|--------|----------|
-| 30.1 Investigate WhatsApp gateway QR implementation | [ ] | [ ] |
-| 30.2 Create WhatsApp API proxy endpoints | [ ] | [ ] |
-| 30.3 Add WhatsApp Connection section component | [ ] | [ ] |
-| 30.4 Implement QR code display with auto-refresh | [ ] | [ ] |
-| 30.5 Show connection status via WebSocket | [ ] | [ ] |
-| 30.6 Disconnect/reconnect functionality | [ ] | [ ] |
+| 30.1 Investigate WhatsApp gateway QR implementation | [x] | [x] |
+| 30.2 Create WhatsApp API proxy endpoints | [x] | [x] |
+| 30.3 Add WhatsApp Connection section component | [x] | [x] |
+| 30.4 Implement QR code display with auto-refresh | [x] | [x] |
+| 30.5 Show connection status via WebSocket | [x] | [x] |
+| 30.6 Disconnect/reconnect functionality | [x] | [x] |
 
 ---
 

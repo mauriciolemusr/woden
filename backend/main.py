@@ -516,6 +516,7 @@ _try_include_router("backend.api.health_router", "router", "/api/health", ["Heal
 _try_include_router("backend.api.config_router", "router", "/api/config", ["Configuration"])
 _try_include_router("backend.api.persona_router", "router", "/api/persona", ["Persona"])
 _try_include_router("backend.api.log_router", "router", "/api/logs", ["Logs"])
+_try_include_router("backend.api.whatsapp_router", "router", "/api/whatsapp", ["WhatsApp"])
 
 
 # =============================================================================

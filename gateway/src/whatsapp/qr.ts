@@ -3,19 +3,29 @@
  *
  * Displays QR codes in the terminal for WhatsApp authentication.
  * Users scan the QR code with their WhatsApp mobile app to link the session.
+ * Also provides QR data for web UI display via the API server.
  */
 
 import qrcode from 'qrcode-terminal';
+import { EventEmitter } from 'events';
 import { logger } from '../index.js';
 
 // QR display configuration
 const QR_SMALL_MODE = true;
 const QR_DISPLAY_TIMEOUT_MS = 120000; // 2 minutes
 
-export class QRAuthHandler {
+// Event types for QR handler
+export interface QRAuthEvents {
+  'qr': (qrData: string) => void;
+  'qr:expired': () => void;
+  'qr:cleared': () => void;
+}
+
+export class QRAuthHandler extends EventEmitter {
   private currentQR: string | null = null;
   private displayTimeout: NodeJS.Timeout | null = null;
   private qrCount: number = 0;
+  private qrTimestamp: number = 0;
 
   /**
    * Display QR code in terminal
@@ -23,9 +33,13 @@ export class QRAuthHandler {
   displayQR(qrData: string): void {
     this.currentQR = qrData;
     this.qrCount++;
+    this.qrTimestamp = Date.now();
 
     // Clear any existing timeout
     this.clearTimeout();
+
+    // Emit QR event for API server
+    this.emit('qr', qrData);
 
     // Log QR generation
     logger.info('Displaying WhatsApp QR code', { attempt: this.qrCount });
@@ -65,6 +79,10 @@ export class QRAuthHandler {
     console.log('╚══════════════════════════════════════════════════════════════╝');
     console.log('\n');
     this.currentQR = null;
+    this.qrTimestamp = 0;
+
+    // Emit expiry event for API server
+    this.emit('qr:expired');
   }
 
   /**
@@ -94,6 +112,10 @@ export class QRAuthHandler {
 
     this.currentQR = null;
     this.qrCount = 0;
+    this.qrTimestamp = 0;
+
+    // Emit cleared event for API server
+    this.emit('qr:cleared');
   }
 
   /**
@@ -115,6 +137,13 @@ export class QRAuthHandler {
    */
   getQRCount(): number {
     return this.qrCount;
+  }
+
+  /**
+   * Get QR generation timestamp
+   */
+  getQRTimestamp(): number {
+    return this.qrTimestamp;
   }
 }
 

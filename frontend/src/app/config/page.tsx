@@ -11,6 +11,7 @@ import { ConfigPanel } from '@/components/config/ConfigPanel';
 import { ConnectionTestPanel } from '@/components/config/ConnectionTestPanel';
 import { TradeFlowTestPanel } from '@/components/config/TradeFlowTestPanel';
 import { TestLogViewer, LogEntry } from '@/components/config/TestLogViewer';
+import { WhatsAppSection } from '@/components/config/WhatsAppSection';
 import { useConfigStore, defaultSections, defaultSettings } from '@/stores/configStore';
 
 /**
@@ -117,8 +118,9 @@ export default function ConfigPage() {
   const sectionSettings = settings.filter((s) => s.category === selectedSection);
   const selectedSectionData = sections.find((s) => s.id === selectedSection);
 
-  // Check if we're in the system-test section
+  // Check if we're in a special section
   const isSystemTestSection = selectedSection === 'system-test';
+  const isMessagingSection = selectedSection === 'messaging';
 
   return (
     <div className="config-page">
@@ -144,10 +146,23 @@ export default function ConfigPage() {
             </TerminalPanel>
           </div>
 
-          {/* Settings Panel or System Test Section */}
+          {/* Settings Panel or Special Sections */}
           <div className="settings-panel">
             {isSystemTestSection ? (
               <SystemTestSection />
+            ) : isMessagingSection ? (
+              <div className="messaging-section">
+                <WhatsAppSection />
+                {/* Standard messaging settings below WhatsApp */}
+                {selectedSectionData && sectionSettings.length > 0 && (
+                  <ConfigPanel
+                    title="MESSAGING SETTINGS"
+                    settings={sectionSettings}
+                    pendingChanges={pendingChanges}
+                    onUpdateSetting={updateSetting}
+                  />
+                )}
+              </div>
             ) : (
               selectedSectionData && (
                 <ConfigPanel
@@ -162,7 +177,7 @@ export default function ConfigPage() {
         </div>
 
         {/* Actions Bar */}
-        {hasUnsavedChanges && !isSystemTestSection && (
+        {hasUnsavedChanges && !isSystemTestSection && !isMessagingSection && (
           <div className="actions-bar">
             <TerminalText variant="warning">
               You have unsaved changes
@@ -276,6 +291,12 @@ export default function ConfigPage() {
         .action-buttons {
           display: flex;
           gap: 0.75rem;
+        }
+
+        .messaging-section {
+          display: flex;
+          flex-direction: column;
+          gap: 1rem;
         }
         `}</style>
     </div>

@@ -514,6 +514,13 @@ export class WhatsAppClient {
   }
 
   /**
+   * Get the QR handler for event subscriptions
+   */
+  getQRHandler(): QRAuthHandler {
+    return this.qrHandler;
+  }
+
+  /**
    * Disconnect from WhatsApp
    */
   async disconnect(): Promise<void> {

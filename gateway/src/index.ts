@@ -11,6 +11,7 @@ import { WebSocketServer } from './server.js';
 import { WhatsAppClient } from './whatsapp/client.js';
 import { DiscordBot } from './discord/bot.js';
 import { TelegramBot } from './telegram/bot.js';
+import { APIServer } from './api.js';
 
 // Load environment variables
 config();
@@ -42,6 +43,7 @@ export const logger = createLogger({
 // Environment configuration
 interface GatewayConfig {
   wsPort: number;
+  apiPort: number;
   backendUrl: string;
   whatsapp: {
     enabled: boolean;
@@ -64,6 +66,7 @@ interface GatewayConfig {
 function loadConfig(): GatewayConfig {
   return {
     wsPort: parseInt(process.env.GATEWAY_WS_PORT || '18789', 10),
+    apiPort: parseInt(process.env.GATEWAY_API_PORT || '18790', 10),
     backendUrl: process.env.BACKEND_URL || 'ws://localhost:8765',
     whatsapp: {
       enabled: process.env.WHATSAPP_ENABLED === 'true',
@@ -87,6 +90,7 @@ function loadConfig(): GatewayConfig {
 class Gateway {
   private config: GatewayConfig;
   private wsServer: WebSocketServer | null = null;
+  private apiServer: APIServer | null = null;
   private whatsappClient: WhatsAppClient | null = null;
   private discordBot: DiscordBot | null = null;
   private telegramBot: TelegramBot | null = null;
@@ -105,6 +109,14 @@ class Gateway {
       await this.wsServer.start();
       logger.info(`WebSocket server started on port ${this.config.wsPort}`);
 
+      // Start API server for HTTP endpoints (QR code, status)
+      this.apiServer = new APIServer({
+        port: this.config.apiPort,
+        whatsappClient: null, // Will be set after WhatsApp client is created
+      });
+      await this.apiServer.start();
+      logger.info(`HTTP API server started on port ${this.config.apiPort}`);
+
       // Start WhatsApp client if enabled
       if (this.config.whatsapp.enabled) {
         this.whatsappClient = new WhatsAppClient(
@@ -112,6 +124,20 @@ class Gateway {
           this.config.whatsapp.allowlist,
           this.wsServer
         );
+
+        // Wire up API server to receive QR updates
+        this.apiServer.setWhatsAppClient(this.whatsappClient);
+        const qrHandler = this.whatsappClient.getQRHandler();
+        qrHandler.on('qr', (qrData: string) => {
+          this.apiServer?.updateQRData(qrData);
+        });
+        qrHandler.on('qr:expired', () => {
+          this.apiServer?.updateQRData(null);
+        });
+        qrHandler.on('qr:cleared', () => {
+          this.apiServer?.updateQRData(null);
+        });
+
         await this.whatsappClient.connect();
         logger.info('WhatsApp client initialized');
       }
@@ -160,6 +186,7 @@ class Gateway {
   private logStatus(): void {
     const status = {
       wsServer: this.wsServer ? 'running' : 'stopped',
+      apiServer: this.apiServer ? 'running' : 'stopped',
       whatsapp: this.whatsappClient ? 'connected' : 'disabled',
       discord: this.discordBot ? 'connected' : 'disabled',
       telegram: this.telegramBot ? 'running' : 'disabled'
@@ -198,6 +225,15 @@ class Gateway {
         logger.info('WhatsApp client disconnected');
       } catch (error) {
         logger.error('Error disconnecting WhatsApp client', { error });
+      }
+    }
+
+    if (this.apiServer) {
+      try {
+        await this.apiServer.stop();
+        logger.info('HTTP API server stopped');
+      } catch (error) {
+        logger.error('Error stopping HTTP API server', { error });
       }
     }
 
