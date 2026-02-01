@@ -6,6 +6,7 @@ This package contains all database ORM models for persistence.
 
 from .log import LogEntryModel
 from .market import QuoteModel, WatchlistItemModel, WatchlistModel
+from .notification_prefs import NotificationPreferencesModel
 from .order import OrderFillModel, OrderModel
 from .pattern import MistakeModel, PatternModel
 from .persona import EvolutionEventModel, PersonaModel, TradingRuleModel
@@ -41,4 +42,6 @@ __all__ = [
     "SystemSettingModel",
     # WhatsApp models
     "WhatsAppSessionModel",
+    # Notification models
+    "NotificationPreferencesModel",
 ]
