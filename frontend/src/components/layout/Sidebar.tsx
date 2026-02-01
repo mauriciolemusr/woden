@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useUIStore } from '@/stores/uiStore';
+import { ChatWindow } from '@/components/chat/ChatWindow';
 
 /**
  * ASCII WODEN logo with Norse runes
@@ -52,8 +53,9 @@ export function Sidebar({ children }: SidebarProps) {
         </div>
       </div>
 
-      {/* Sidebar Content (Chat will be injected here) */}
+      {/* Chat Window */}
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <ChatWindow />
         {children}
       </div>
 
