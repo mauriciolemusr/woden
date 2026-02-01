@@ -119,6 +119,12 @@ export const defaultSections: ConfigSection[] = [
     description: 'Backend and gateway server settings',
     icon: 'Server',
   },
+  {
+    id: 'system-test',
+    name: 'System Test',
+    description: 'End-to-end connection and trade flow tests',
+    icon: 'TestTube',
+  },
 ];
 
 export const defaultSettings: ConfigSetting[] = [
