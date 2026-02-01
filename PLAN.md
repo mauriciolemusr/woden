@@ -477,12 +477,12 @@ Add persistent left sidebar with WODEN ASCII branding and chat interface.
 
 | Task | Description | Status | Verified |
 |------|-------------|--------|----------|
-| 32.1 | Create Sidebar component with ASCII logo | [ ] | [ ] |
-| 32.2 | Update TerminalFrame for sidebar layout | [ ] | [ ] |
-| 32.3 | Add sidebar state to uiStore | [ ] | [ ] |
-| 32.4 | Create ChatWindow component (UI shell) | [ ] | [ ] |
-| 32.5 | Integrate chat into sidebar | [ ] | [ ] |
-| 32.6 | Add responsive collapse behavior | [ ] | [ ] |
+| 32.1 | Create Sidebar component with ASCII logo | [x] | [x] |
+| 32.2 | Update TerminalFrame for sidebar layout | [x] | [x] |
+| 32.3 | Add sidebar state to uiStore | [x] | [x] |
+| 32.4 | Create ChatWindow component (UI shell) | [x] | [x] |
+| 32.5 | Integrate chat into sidebar | [x] | [x] |
+| 32.6 | Add responsive collapse behavior | [x] | [x] |
 
 #### Task 32.1: Create Sidebar component with ASCII logo
 **Files:** `frontend/src/components/layout/Sidebar.tsx`
