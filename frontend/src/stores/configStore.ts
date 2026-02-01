@@ -462,6 +462,67 @@ const initialState = {
 // API base URL - uses relative path for same-origin requests
 const API_BASE = '/api/config';
 
+// localStorage key for config cache
+const LOCALSTORAGE_KEY = 'woden_config_cache';
+const LOCALSTORAGE_TIMESTAMP_KEY = 'woden_config_cache_timestamp';
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+// Helper to check if we're in a browser environment
+const isBrowser = typeof window !== 'undefined';
+
+// Helper to save settings to localStorage
+function saveToLocalStorage(settings: ConfigSetting[]): void {
+  if (!isBrowser) return;
+  try {
+    // Filter out sensitive/masked values before caching
+    const safeToCacheSettings = settings.filter((s) => !s.masked);
+    localStorage.setItem(LOCALSTORAGE_KEY, JSON.stringify(safeToCacheSettings));
+    localStorage.setItem(LOCALSTORAGE_TIMESTAMP_KEY, Date.now().toString());
+  } catch {
+    // localStorage might be full or disabled - fail silently
+    console.warn('Failed to cache config to localStorage');
+  }
+}
+
+// Helper to load settings from localStorage
+function loadFromLocalStorage(): ConfigSetting[] | null {
+  if (!isBrowser) return null;
+  try {
+    const timestampStr = localStorage.getItem(LOCALSTORAGE_TIMESTAMP_KEY);
+    if (!timestampStr) return null;
+
+    const timestamp = parseInt(timestampStr, 10);
+    const now = Date.now();
+
+    // Check if cache is still valid
+    if (now - timestamp > CACHE_TTL_MS) {
+      // Cache expired, clear it
+      localStorage.removeItem(LOCALSTORAGE_KEY);
+      localStorage.removeItem(LOCALSTORAGE_TIMESTAMP_KEY);
+      return null;
+    }
+
+    const cached = localStorage.getItem(LOCALSTORAGE_KEY);
+    if (!cached) return null;
+
+    return JSON.parse(cached) as ConfigSetting[];
+  } catch {
+    // Parse error or localStorage disabled
+    return null;
+  }
+}
+
+// Helper to clear localStorage cache
+function clearLocalStorageCache(): void {
+  if (!isBrowser) return;
+  try {
+    localStorage.removeItem(LOCALSTORAGE_KEY);
+    localStorage.removeItem(LOCALSTORAGE_TIMESTAMP_KEY);
+  } catch {
+    // Fail silently
+  }
+}
+
 // Helper to map frontend config keys to backend keys
 function mapFrontendKeyToBackend(frontendKey: string): string {
   const keyMap: Record<string, string> = {
@@ -720,6 +781,23 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   loadConfig: async () => {
     set({ isLoading: true, loadError: null });
 
+    // First, try to load from localStorage for quick display
+    const cachedSettings = loadFromLocalStorage();
+    if (cachedSettings && cachedSettings.length > 0) {
+      // Merge cached settings with defaults (in case new settings were added)
+      const state = get();
+      const mergedSettings = state.settings.map((setting) => {
+        const cached = cachedSettings.find((c) => c.key === setting.key);
+        return cached ? { ...setting, value: cached.value } : setting;
+      });
+
+      set({
+        settings: mergedSettings,
+        originalValues: buildOriginalValues(mergedSettings),
+      });
+    }
+
+    // Then fetch from backend to get latest values
     try {
       const response = await fetch(API_BASE);
 
@@ -758,6 +836,9 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
         return setting;
       });
 
+      // Save to localStorage for future quick loads
+      saveToLocalStorage(updatedSettings);
+
       set({
         settings: updatedSettings,
         originalValues: buildOriginalValues(updatedSettings),
@@ -765,7 +846,17 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to load configuration';
-      set({ loadError: errorMessage, isLoading: false });
+
+      // If we have cached data, continue with that and show a warning
+      const state = get();
+      if (cachedSettings && cachedSettings.length > 0) {
+        set({
+          loadError: `${errorMessage} (using cached data)`,
+          isLoading: false,
+        });
+      } else {
+        set({ loadError: errorMessage, isLoading: false });
+      }
     }
   },
 
@@ -821,6 +912,9 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
         }
         return setting;
       });
+
+      // Update localStorage cache with new values
+      saveToLocalStorage(updatedSettings);
 
       set({
         settings: updatedSettings,
