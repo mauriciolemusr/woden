@@ -169,8 +169,13 @@ export const defaultSettings: ConfigSetting[] = [
     label: 'Claude Model',
     description: 'Select the Claude model to use',
     type: 'select',
-    value: 'claude-sonnet-4-20250514',
-    options: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-3-5-haiku-20241022'],
+    value: 'claude-sonnet-4-5-20250929',
+    options: [
+      'claude-sonnet-4-5-20250929',
+      'claude-opus-4-5-20251101',
+      'claude-sonnet-4-20250514',
+      'claude-opus-4-1-20250805',
+    ],
     category: 'api',
   },
   // Database Settings
@@ -312,6 +317,36 @@ interface SystemConfigResponse {
   broker_status: string;
 }
 
+// ==========================================
+// System Health Types
+// ==========================================
+
+export type SystemHealthStatus = 'healthy' | 'degraded' | 'critical' | 'unknown';
+export type ConnectionStatus = 'online' | 'offline' | 'connecting' | 'error';
+
+export interface SystemHealth {
+  overall: SystemHealthStatus;
+  percentage: number;
+  connections: {
+    database: ConnectionStatus;
+    broker: ConnectionStatus;
+    websocket: ConnectionStatus;
+    gateway: ConnectionStatus;
+  };
+  latencies: {
+    database?: number;
+    broker?: number;
+    websocket?: number;
+    gateway?: number;
+  };
+}
+
+export interface SectionHealth {
+  id: string;
+  status: 'active' | 'configured' | 'needs-attention' | 'error' | 'pending';
+  completionPercentage: number;
+}
+
 interface ConfigState {
   sections: ConfigSection[];
   settings: ConfigSetting[];
@@ -326,11 +361,17 @@ interface ConfigState {
   saveError: string | null;
   loadError: string | null;
 
+  // System health state
+  systemHealth: SystemHealth;
+  sectionHealth: SectionHealth[];
+
   // Computed getters
   isDirty: () => boolean;
   isValid: () => boolean;
   getFieldError: (key: string) => ValidationError | null;
   isFieldDirty: (key: string) => boolean;
+  getSystemHealth: () => SystemHealth;
+  getSectionHealth: (sectionId: string) => SectionHealth | undefined;
 
   // Actions
   setSections: (sections: ConfigSection[]) => void;
@@ -339,12 +380,14 @@ interface ConfigState {
   updateSetting: (key: string, value: string | number | boolean) => void;
   validateField: (key: string, value: string | number | boolean) => ValidationError | null;
   validateAll: () => boolean;
-  saveChanges: () => void;
+  saveChanges: () => Promise<void>;
   discardChanges: () => void;
   reset: () => void;
   loadConfig: () => Promise<void>;
   saveConfig: () => Promise<boolean>;
   clearErrors: () => void;
+  updateConnectionStatus: (connection: keyof SystemHealth['connections'], status: ConnectionStatus, latency?: number) => void;
+  updateSectionHealth: (sectionId: string, health: Partial<SectionHealth>) => void;
 }
 
 // Build original values from default settings
@@ -360,6 +403,45 @@ const buildOriginalValues = (
   );
 };
 
+// Initial system health state
+const initialSystemHealth: SystemHealth = {
+  overall: 'unknown',
+  percentage: 0,
+  connections: {
+    database: 'offline',
+    broker: 'offline',
+    websocket: 'offline',
+    gateway: 'offline',
+  },
+  latencies: {},
+};
+
+// Initial section health based on default sections
+const initialSectionHealth: SectionHealth[] = defaultSections.map((section) => ({
+  id: section.id,
+  status: 'pending' as const,
+  completionPercentage: 0,
+}));
+
+// Helper to compute overall system health from connection statuses
+const computeOverallHealth = (connections: SystemHealth['connections']): { status: SystemHealthStatus; percentage: number } => {
+  const statuses = Object.values(connections);
+  const onlineCount = statuses.filter((s) => s === 'online').length;
+  const errorCount = statuses.filter((s) => s === 'error' || s === 'offline').length;
+  const total = statuses.length;
+
+  const percentage = Math.round((onlineCount / total) * 100);
+
+  if (errorCount === total) {
+    return { status: 'critical', percentage };
+  } else if (errorCount > 0) {
+    return { status: 'degraded', percentage };
+  } else if (onlineCount === total) {
+    return { status: 'healthy', percentage };
+  }
+  return { status: 'unknown', percentage };
+};
+
 const initialState = {
   sections: defaultSections,
   settings: defaultSettings,
@@ -373,6 +455,8 @@ const initialState = {
   isSaving: false,
   saveError: null as string | null,
   loadError: null as string | null,
+  systemHealth: initialSystemHealth,
+  sectionHealth: initialSectionHealth,
 };
 
 // API base URL - uses relative path for same-origin requests
@@ -434,10 +518,10 @@ const validateFieldValue = (
 
     case 'api.anthropicApiKey': {
       // Check if any AI-related features are enabled that would require an API key
-      // For now, we consider the API key required if the model is set
+      // Show warning if model is set but API key is missing (doesn't block save)
       const model = getCurrentValue('api.claudeModel');
       if (model && (!value || String(value).trim() === '')) {
-        return { message: 'API key is required when AI features are enabled', type: 'error' };
+        return { message: 'API key recommended for AI features', type: 'warning' };
       }
       return null;
     }
@@ -495,6 +579,14 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
   isFieldDirty: (key: string) => {
     return get().dirtyFields[key] || false;
+  },
+
+  getSystemHealth: () => {
+    return get().systemHealth;
+  },
+
+  getSectionHealth: (sectionId: string) => {
+    return get().sectionHealth.find((s) => s.id === sectionId);
   },
 
   // Actions
@@ -586,7 +678,7 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       };
     }),
 
-  saveChanges: () => {
+  saveChanges: async () => {
     const state = get();
 
     // Don't save if there are validation errors
@@ -594,21 +686,22 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       return;
     }
 
-    const updatedSettings = state.settings.map((setting) => {
-      if (setting.key in state.pendingChanges) {
-        return { ...setting, value: state.pendingChanges[setting.key] };
+    // If there are pending changes, save to backend first
+    if (Object.keys(state.pendingChanges).length > 0) {
+      const success = await get().saveConfig();
+      if (!success) {
+        // saveConfig sets the error, just return
+        return;
       }
-      return setting;
-    });
-
-    set({
-      settings: updatedSettings,
-      originalValues: buildOriginalValues(updatedSettings),
-      pendingChanges: {},
-      dirtyFields: {},
-      validationErrors: {},
-      hasUnsavedChanges: false,
-    });
+    } else {
+      // No pending changes, just clear the UI state
+      set({
+        pendingChanges: {},
+        dirtyFields: {},
+        validationErrors: {},
+        hasUnsavedChanges: false,
+      });
+    }
   },
 
   discardChanges: () =>
@@ -745,6 +838,38 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       set({ saveError: errorMessage, isSaving: false });
       return false;
     }
+  },
+
+  updateConnectionStatus: (connection, status, latency) => {
+    set((state) => {
+      const newConnections = {
+        ...state.systemHealth.connections,
+        [connection]: status,
+      };
+      const newLatencies = {
+        ...state.systemHealth.latencies,
+        [connection]: latency,
+      };
+      const { status: overallStatus, percentage } = computeOverallHealth(newConnections);
+
+      return {
+        systemHealth: {
+          ...state.systemHealth,
+          overall: overallStatus,
+          percentage,
+          connections: newConnections,
+          latencies: newLatencies,
+        },
+      };
+    });
+  },
+
+  updateSectionHealth: (sectionId, health) => {
+    set((state) => ({
+      sectionHealth: state.sectionHealth.map((s) =>
+        s.id === sectionId ? { ...s, ...health } : s
+      ),
+    }));
   },
 }));
 
