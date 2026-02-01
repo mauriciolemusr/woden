@@ -104,6 +104,10 @@ export default function ConfigPage() {
     validationErrors,
     systemHealth,
     sectionHealth,
+    isLoading,
+    isSaving,
+    loadError,
+    saveError,
     setSelectedSection,
     setSections,
     setSettings,
@@ -112,14 +116,14 @@ export default function ConfigPage() {
     discardChanges,
     updateConnectionStatus,
     updateSectionHealth,
+    loadConfig,
+    clearErrors,
   } = useConfigStore();
 
   // Diagnostic logs state
   const [diagnosticLogs, setDiagnosticLogs] = useState<DiagnosticLog[]>([]);
   const [isTestRunning, setIsTestRunning] = useState(false);
-
-  // Load config from backend and initialize defaults
-  const { loadConfig, isLoading, loadError } = useConfigStore();
+  const [showErrorToast, setShowErrorToast] = useState(false);
 
   useEffect(() => {
     // Initialize sections with defaults
@@ -132,6 +136,19 @@ export default function ConfigPage() {
     // Load config from backend on mount
     loadConfig();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Show error toast when there's an error
+  useEffect(() => {
+    if (loadError || saveError) {
+      setShowErrorToast(true);
+      // Auto-dismiss after 5 seconds
+      const timer = setTimeout(() => {
+        setShowErrorToast(false);
+        clearErrors();
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [loadError, saveError, clearErrors]);
 
   // Initialize section health and system health on mount
   useEffect(() => {
@@ -266,6 +283,25 @@ export default function ConfigPage() {
 
   return (
     <div className="config-page">
+      {/* Loading Overlay */}
+      {isLoading && (
+        <div className="loading-overlay">
+          <div className="loading-spinner">
+            <div className="spinner-ring"></div>
+            <span className="spinner-text">LOADING CONFIG...</span>
+          </div>
+        </div>
+      )}
+
+      {/* Error Toast */}
+      {showErrorToast && (loadError || saveError) && (
+        <div className="error-toast" onClick={() => { setShowErrorToast(false); clearErrors(); }}>
+          <span className="error-icon">!</span>
+          <span className="error-message">{loadError || saveError}</span>
+          <span className="error-dismiss">×</span>
+        </div>
+      )}
+
       {/* Top Row: System Core + Diagnostics */}
       <div className="top-row">
         <div className="core-section">
@@ -343,11 +379,11 @@ export default function ConfigPage() {
             You have unsaved changes
           </TerminalText>
           <div className="action-buttons">
-            <TerminalButton variant="ghost" onClick={discardChanges}>
+            <TerminalButton variant="ghost" onClick={discardChanges} disabled={isSaving}>
               Discard
             </TerminalButton>
-            <TerminalButton variant="primary" onClick={saveChanges}>
-              Save Changes
+            <TerminalButton variant="primary" onClick={saveChanges} disabled={isSaving}>
+              {isSaving ? 'Saving...' : 'Save Changes'}
             </TerminalButton>
           </div>
         </div>
@@ -361,6 +397,7 @@ export default function ConfigPage() {
           gap: 1rem;
           padding: 1rem;
           overflow: auto;
+          position: relative;
 
           /* Custom CSS variables for config dashboard */
           --core-glow-healthy: rgba(0, 255, 65, 0.4);
@@ -368,6 +405,110 @@ export default function ConfigPage() {
           --core-glow-critical: rgba(255, 51, 51, 0.4);
           --satellite-orbit-duration: 20s;
           --card-lift-distance: -4px;
+        }
+
+        /* Loading Overlay */
+        .loading-overlay {
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          background: rgba(0, 0, 0, 0.85);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          z-index: 100;
+        }
+
+        .loading-spinner {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 1rem;
+        }
+
+        .spinner-ring {
+          width: 48px;
+          height: 48px;
+          border: 3px solid var(--text-dim, #666666);
+          border-top-color: var(--terminal-amber, #ffb000);
+          border-radius: 50%;
+          animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+          to {
+            transform: rotate(360deg);
+          }
+        }
+
+        .spinner-text {
+          font-family: var(--font-mono, 'Fira Code', monospace);
+          font-size: 0.875rem;
+          color: var(--terminal-amber, #ffb000);
+          letter-spacing: 0.1em;
+        }
+
+        /* Error Toast */
+        .error-toast {
+          position: fixed;
+          top: 1rem;
+          right: 1rem;
+          display: flex;
+          align-items: center;
+          gap: 0.75rem;
+          padding: 0.75rem 1rem;
+          background: rgba(255, 51, 51, 0.15);
+          border: 1px solid var(--terminal-red, #ff3333);
+          border-radius: 4px;
+          font-family: var(--font-mono, 'Fira Code', monospace);
+          font-size: 0.8125rem;
+          color: var(--terminal-red, #ff3333);
+          cursor: pointer;
+          z-index: 200;
+          animation: slideIn 0.3s ease-out;
+        }
+
+        @keyframes slideIn {
+          from {
+            transform: translateX(100%);
+            opacity: 0;
+          }
+          to {
+            transform: translateX(0);
+            opacity: 1;
+          }
+        }
+
+        .error-icon {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 20px;
+          height: 20px;
+          background: var(--terminal-red, #ff3333);
+          color: black;
+          border-radius: 50%;
+          font-weight: bold;
+          font-size: 0.75rem;
+        }
+
+        .error-message {
+          max-width: 300px;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .error-dismiss {
+          font-size: 1.25rem;
+          opacity: 0.7;
+          transition: opacity 0.2s;
+        }
+
+        .error-toast:hover .error-dismiss {
+          opacity: 1;
         }
 
         .top-row {
