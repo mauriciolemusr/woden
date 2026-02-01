@@ -11,16 +11,21 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backend.ai.client import ClaudeClient, ClaudeResponse
 from backend.ai.prompts import (
     MarketContext,
+    MemoryEntry,
     PersonaContext,
     StrategyConfidence,
     SystemPromptBuilder,
+    fetch_memories_for_analysis,
     get_prompt_builder,
 )
+
+if TYPE_CHECKING:
+    from backend.db.repositories.memory_repo import MemoryRepository
 
 logger = logging.getLogger(__name__)
 
@@ -458,3 +463,215 @@ Important:
             additional_context=context,
         )
         return await self.analyze(request, persona, strategies, market)
+
+    async def analyze_with_memory(
+        self,
+        request: AnalysisRequest,
+        memory_repo: "MemoryRepository",
+        persona: PersonaContext | None = None,
+        strategies: list[StrategyConfidence] | None = None,
+        market: MarketContext | None = None,
+    ) -> ClaudeResponse:
+        """
+        Perform market analysis with memory context injection.
+
+        This method fetches relevant memories from the database and
+        includes them in the system prompt for context-aware analysis.
+
+        Args:
+            request: Analysis request with market data.
+            memory_repo: MemoryRepository for fetching memories.
+            persona: Current persona context.
+            strategies: Strategy confidence scores.
+            market: Current market conditions.
+
+        Returns:
+            ClaudeResponse with the analysis result.
+        """
+        # Fetch relevant memories for the symbols being analyzed
+        memories = await fetch_memories_for_analysis(
+            memory_repo=memory_repo,
+            symbols=request.symbols,
+            include_general=True,
+            limit_per_category=5,
+        )
+
+        # Build system prompt with memories
+        system_prompt = self.prompt_builder.build(
+            persona=persona,
+            strategies=strategies,
+            market=market,
+            memories=memories,
+        )
+
+        # Build analysis prompt
+        user_message = self._build_analysis_prompt(request)
+
+        logger.info(
+            f"Starting {request.analysis_type.value} analysis for "
+            f"{len(request.symbols)} symbols with {len(memories)} memories"
+        )
+
+        # Get Claude's analysis
+        response = await self.client.complete(
+            system_prompt=system_prompt,
+            user_message=user_message,
+            temperature=0.7,
+        )
+
+        logger.info(
+            f"Analysis complete: {response.total_tokens} tokens, "
+            f"{response.latency_ms:.0f}ms"
+        )
+
+        return response
+
+
+async def write_analysis_insight_memory(
+    memory_repo: "MemoryRepository",
+    symbol: str,
+    analysis_type: AnalysisType,
+    insight: str,
+    confidence: float,
+    action: str | None = None,
+    importance: float = 0.5,
+) -> None:
+    """
+    Write a memory entry for an analysis insight.
+
+    Call this after an analysis produces notable insights that
+    should be remembered for future context.
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        symbol: The analyzed symbol.
+        analysis_type: Type of analysis performed.
+        insight: The key insight from the analysis.
+        confidence: Confidence score of the insight.
+        action: Optional recommended action (BUY/SELL/HOLD).
+        importance: Importance score (default 0.5).
+    """
+    category = "insight"
+    summary = f"{analysis_type.value}: {symbol}"
+
+    metadata = {
+        "analysis_type": analysis_type.value,
+        "confidence": confidence,
+    }
+    if action:
+        metadata["action"] = action
+
+    try:
+        await memory_repo.write(
+            category=category,
+            content=insight,
+            summary=summary,
+            symbol=symbol,
+            metadata=metadata,
+            importance=importance,
+        )
+        logger.info(f"Wrote analysis insight memory for {symbol}")
+    except Exception as e:
+        logger.warning(f"Failed to write analysis insight memory: {e}")
+
+
+async def write_pattern_memory(
+    memory_repo: "MemoryRepository",
+    symbol: str,
+    pattern_name: str,
+    description: str,
+    outcome: str | None = None,
+    importance: float = 0.6,
+) -> None:
+    """
+    Write a memory entry for a recognized pattern.
+
+    Call this when the analyst recognizes a significant
+    technical or behavioral pattern worth remembering.
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        symbol: The symbol where pattern was detected.
+        pattern_name: Name of the pattern (e.g., "double_bottom").
+        description: Description of the pattern and context.
+        outcome: Optional outcome if pattern has resolved.
+        importance: Importance score (default 0.6).
+    """
+    category = "pattern"
+    summary = f"Pattern: {pattern_name} on {symbol}"
+
+    content = description
+    if outcome:
+        content += f"\nOutcome: {outcome}"
+
+    metadata = {
+        "pattern_name": pattern_name,
+    }
+    if outcome:
+        metadata["outcome"] = outcome
+
+    try:
+        await memory_repo.write(
+            category=category,
+            content=content,
+            summary=summary,
+            symbol=symbol,
+            metadata=metadata,
+            importance=importance,
+        )
+        logger.info(f"Wrote pattern memory for {symbol}: {pattern_name}")
+    except Exception as e:
+        logger.warning(f"Failed to write pattern memory: {e}")
+
+
+async def write_lesson_memory(
+    memory_repo: "MemoryRepository",
+    symbol: str | None,
+    lesson: str,
+    context: str,
+    trade_id: str | None = None,
+    importance: float = 0.8,
+) -> None:
+    """
+    Write a memory entry for a lesson learned.
+
+    Call this when a trade outcome or analysis reveals
+    something worth remembering for future decisions.
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        symbol: Optional symbol the lesson relates to.
+        lesson: The lesson learned.
+        context: Context of how the lesson was learned.
+        trade_id: Optional related trade ID.
+        importance: Importance score (default 0.8 - lessons are important).
+    """
+    from uuid import UUID
+
+    category = "lesson"
+    summary = f"Lesson: {lesson[:50]}..."
+
+    content = f"{lesson}\n\nContext: {context}"
+
+    metadata = {"context": context}
+    trade_uuid = None
+    if trade_id:
+        try:
+            trade_uuid = UUID(trade_id)
+            metadata["trade_id"] = trade_id
+        except ValueError:
+            pass
+
+    try:
+        await memory_repo.write(
+            category=category,
+            content=content,
+            summary=summary,
+            symbol=symbol,
+            metadata=metadata,
+            importance=importance,
+            trade_id=trade_uuid,
+        )
+        logger.info(f"Wrote lesson memory: {lesson[:30]}...")
+    except Exception as e:
+        logger.warning(f"Failed to write lesson memory: {e}")

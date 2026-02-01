@@ -6,12 +6,18 @@ user response matching, and state transitions.
 """
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Optional, Callable, Awaitable
+from typing import TYPE_CHECKING, Optional, Callable, Awaitable
 from enum import Enum
 
 from backend.models.enums import OrderStatus, ConfirmationStatus
+
+if TYPE_CHECKING:
+    from backend.db.repositories.memory_repo import MemoryRepository
+
+logger = logging.getLogger(__name__)
 
 
 class ConfirmationAction(str, Enum):
@@ -431,3 +437,118 @@ class ConfirmationFlow:
                 task.cancel()
         self._timeout_tasks.clear()
         self._pending.clear()
+
+
+async def write_trade_decision_memory(
+    memory_repo: "MemoryRepository",
+    proposal_id: str,
+    symbol: str,
+    side: str,
+    quantity: int,
+    action: ConfirmationAction,
+    confidence: float,
+    reason: str | None = None,
+    response_time_seconds: float | None = None,
+) -> None:
+    """
+    Write a memory entry for a trade decision.
+
+    This captures the decision context for future reference,
+    allowing Woden to learn from past confirmations/rejections.
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        proposal_id: The proposal ID.
+        symbol: Trading symbol.
+        side: BUY or SELL.
+        quantity: Number of shares.
+        action: The confirmation action taken.
+        confidence: AI confidence score for the original proposal.
+        reason: Optional reason for rejection.
+        response_time_seconds: Time taken to respond.
+    """
+    if action == ConfirmationAction.CONFIRM:
+        category = "decision"
+        content = (
+            f"Trade confirmed: {side} {quantity} shares of {symbol} "
+            f"(confidence: {confidence:.0%})"
+        )
+        if response_time_seconds:
+            content += f". Response time: {response_time_seconds:.1f}s"
+        summary = f"Confirmed {side} {symbol}"
+        importance = 0.7
+    elif action == ConfirmationAction.REJECT:
+        category = "decision"
+        content = (
+            f"Trade rejected: {side} {quantity} shares of {symbol} "
+            f"(confidence: {confidence:.0%})"
+        )
+        if reason:
+            content += f". Reason: {reason}"
+        summary = f"Rejected {side} {symbol}"
+        importance = 0.6
+    else:
+        # Modification request - lower importance
+        category = "preference"
+        content = f"Modification requested for {side} {symbol}"
+        summary = f"Modification {symbol}"
+        importance = 0.4
+
+    metadata = {
+        "proposal_id": proposal_id,
+        "side": side,
+        "quantity": quantity,
+        "confidence": confidence,
+        "action": action.value,
+    }
+    if response_time_seconds:
+        metadata["response_time_seconds"] = response_time_seconds
+
+    try:
+        await memory_repo.write(
+            category=category,
+            content=content,
+            summary=summary,
+            symbol=symbol,
+            metadata=metadata,
+            importance=importance,
+        )
+        logger.info(f"Wrote trade decision memory for {symbol}: {action.value}")
+    except Exception as e:
+        logger.warning(f"Failed to write trade decision memory: {e}")
+
+
+async def write_user_preference_memory(
+    memory_repo: "MemoryRepository",
+    preference_type: str,
+    content: str,
+    symbol: str | None = None,
+    importance: float = 0.6,
+) -> None:
+    """
+    Write a memory entry for a user preference.
+
+    Use this when the user expresses preferences about trading,
+    such as risk tolerance, preferred sectors, or timing preferences.
+
+    Args:
+        memory_repo: MemoryRepository instance for database access.
+        preference_type: Type of preference (e.g., "risk", "sector", "timing").
+        content: The preference content.
+        symbol: Optional associated symbol.
+        importance: Importance score (default 0.6).
+    """
+    summary = f"User preference: {preference_type}"
+
+    try:
+        await memory_repo.write(
+            category="preference",
+            content=content,
+            summary=summary,
+            symbol=symbol,
+            metadata={"preference_type": preference_type},
+            importance=importance,
+        )
+        logger.info(f"Wrote user preference memory: {preference_type}")
+    except Exception as e:
+        logger.warning(f"Failed to write user preference memory: {e}")
