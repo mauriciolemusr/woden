@@ -3,12 +3,86 @@
 // Force dynamic rendering to prevent SSG issues with client-side stores
 export const dynamic = 'force-dynamic';
 
-import React from 'react';
+import React, { useState, useCallback } from 'react';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { TerminalButton } from '@/components/shared/TerminalButton';
 import { ConfigPanel } from '@/components/config/ConfigPanel';
+import { ConnectionTestPanel } from '@/components/config/ConnectionTestPanel';
+import { TradeFlowTestPanel } from '@/components/config/TradeFlowTestPanel';
+import { TestLogViewer, LogEntry } from '@/components/config/TestLogViewer';
 import { useConfigStore, defaultSections, defaultSettings } from '@/stores/configStore';
+
+/**
+ * SystemTestSection - Container for system test panels
+ * Shows connection tests, trade flow tests, and combined logs
+ */
+function SystemTestSection() {
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  const handleLog = useCallback((entry: LogEntry) => {
+    setLogs((prev) => [...prev, entry]);
+  }, []);
+
+  const clearLogs = useCallback(() => {
+    setLogs([]);
+  }, []);
+
+  return (
+    <div className="system-test-section">
+      <TerminalPanel
+        title="SYSTEM TEST"
+        headerActions={
+          <TerminalButton variant="ghost" size="sm" onClick={clearLogs}>
+            Clear Logs
+          </TerminalButton>
+        }
+      >
+        <div className="test-description">
+          <p>
+            Run diagnostics to verify system health and test the complete trade flow.
+            All trade tests run in <strong>PAPER MODE</strong> - no real trades will be executed.
+          </p>
+        </div>
+      </TerminalPanel>
+
+      <div className="test-panels">
+        <ConnectionTestPanel onLog={handleLog} />
+        <TradeFlowTestPanel onLog={handleLog} />
+      </div>
+
+      <TestLogViewer logs={logs} title="TEST OUTPUT" maxHeight="400px" />
+
+      <style jsx>{`
+        .system-test-section {
+          display: flex;
+          flex-direction: column;
+          gap: 1rem;
+        }
+
+        .test-description {
+          font-family: var(--font-mono, 'Fira Code', monospace);
+          font-size: 0.8125rem;
+          color: var(--text-dim, #666666);
+        }
+
+        .test-description p {
+          margin: 0;
+        }
+
+        .test-description strong {
+          color: var(--terminal-amber, #ffb000);
+        }
+
+        .test-panels {
+          display: flex;
+          flex-direction: column;
+          gap: 1rem;
+        }
+      `}</style>
+    </div>
+  );
+}
 
 /**
  * ConfigPage - System configuration view
@@ -43,6 +117,9 @@ export default function ConfigPage() {
   const sectionSettings = settings.filter((s) => s.category === selectedSection);
   const selectedSectionData = sections.find((s) => s.id === selectedSection);
 
+  // Check if we're in the system-test section
+  const isSystemTestSection = selectedSection === 'system-test';
+
   return (
     <div className="config-page">
         <div className="config-content">
@@ -67,21 +144,25 @@ export default function ConfigPage() {
             </TerminalPanel>
           </div>
 
-          {/* Settings Panel */}
+          {/* Settings Panel or System Test Section */}
           <div className="settings-panel">
-            {selectedSectionData && (
-              <ConfigPanel
-                title={`${selectedSectionData.name.toUpperCase()} SETTINGS`}
-                settings={sectionSettings}
-                pendingChanges={pendingChanges}
-                onUpdateSetting={updateSetting}
-              />
+            {isSystemTestSection ? (
+              <SystemTestSection />
+            ) : (
+              selectedSectionData && (
+                <ConfigPanel
+                  title={`${selectedSectionData.name.toUpperCase()} SETTINGS`}
+                  settings={sectionSettings}
+                  pendingChanges={pendingChanges}
+                  onUpdateSetting={updateSetting}
+                />
+              )
             )}
           </div>
         </div>
 
         {/* Actions Bar */}
-        {hasUnsavedChanges && (
+        {hasUnsavedChanges && !isSystemTestSection && (
           <div className="actions-bar">
             <TerminalText variant="warning">
               You have unsaved changes
