@@ -2642,13 +2642,13 @@ Creating trade in DB triggers WebSocket broadcast to subscribed clients
 ### Progress Tracker - Deliverable 27
 | Task | Status | Verified |
 |------|--------|----------|
-| 27.1 Verify PostgreSQL container starts and a | [ ] | [ ] |
-| 27.2 Run Alembic migrations and verify all 15 | [ ] | [ ] |
-| 27.3 Verify health endpoint includes database | [ ] | [ ] |
-| 27.4 Test WebSocket initial state: connect to | [ ] | [ ] |
-| 27.5 Test E*Trade quote flow with DB persiste | [ ] | [ ] |
-| 27.6 Run full test suite: WODEN_ENV=test pyte | [ ] | [ ] |
-| 27.7 Verify frontend pages load without mock  | [ ] | [ ] |
+| 27.1 Verify PostgreSQL container starts and a | [x] | [x] |
+| 27.2 Run Alembic migrations and verify all 15 | [x] | [x] |
+| 27.3 Verify health endpoint includes database | [x] | [x] |
+| 27.4 Test WebSocket initial state: connect to | [x] | [x] |
+| 27.5 Test E*Trade quote flow with DB persiste | [x] | [x] |
+| 27.6 Run full test suite: WODEN_ENV=test pyte | [x] | [x] |
+| 27.7 Verify frontend pages load without mock  | [x] | [x] |
 
 ---
 

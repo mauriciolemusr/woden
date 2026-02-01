@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
 
-router = APIRouter(prefix="/health", tags=["health"])
+router = APIRouter(tags=["health"])
 
 
 class HealthStatus(str, Enum):

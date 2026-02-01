@@ -31,7 +31,7 @@ from backend.models.enums import ScannerSignal
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/market", tags=["market"])
+router = APIRouter(tags=["market"])
 
 
 # Request/Response Models

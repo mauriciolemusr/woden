@@ -31,7 +31,7 @@ from backend.persona.traits import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/persona", tags=["persona"])
+router = APIRouter(tags=["persona"])
 
 
 # Response Models

@@ -15,7 +15,7 @@ from backend.config import ConfigManager
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/config", tags=["configuration"])
+router = APIRouter(tags=["configuration"])
 
 
 # Request/Response Models

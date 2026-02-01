@@ -5,6 +5,8 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: woden-postgres
+    ports:
+      - "5432:5432"
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-woden}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-woden_dev_password}

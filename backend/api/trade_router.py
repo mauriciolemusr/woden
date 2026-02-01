@@ -25,7 +25,7 @@ from backend.utils.deduplication import ProposalDeduplicator
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/trades", tags=["trades"])
+router = APIRouter(tags=["trades"])
 
 
 # Database dependencies

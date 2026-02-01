@@ -19,7 +19,7 @@ from backend.trading.position_manager import PositionManager, PositionError, Pos
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/positions", tags=["positions"])
+router = APIRouter(tags=["positions"])
 
 
 # Database dependencies
