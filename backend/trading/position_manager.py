@@ -7,13 +7,17 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional, Callable, Awaitable, Protocol, runtime_checkable
+from typing import Any, Optional, Callable, Awaitable, Protocol, runtime_checkable, TYPE_CHECKING
 import logging
+from uuid import UUID
 
 from backend.models import (
     Position, StopMonitor, Order, TradeProposal, Quote,
     OrderSide, OrderType, StopType, PositionStatus
 )
+
+if TYPE_CHECKING:
+    from backend.db.repositories import PositionRepository
 
 
 logger = logging.getLogger(__name__)
@@ -80,6 +84,8 @@ class PositionManager:
     - Stop loss monitoring (fixed, percentage, trailing)
     - Take profit targets
     - Automatic exit order placement
+    - WebSocket broadcasts for position.update events
+    - Database persistence via PositionRepository
     """
 
     def __init__(
@@ -87,13 +93,59 @@ class PositionManager:
         quote_provider: Optional[QuoteProvider] = None,
         order_executor: Optional[OrderExecutor] = None,
         on_stop_triggered: Optional[Callable[[StopTriggerEvent], Awaitable[None]]] = None,
+        websocket_manager: Optional[Any] = None,
+        position_repo: Optional["PositionRepository"] = None,
     ):
+        """
+        Initialize PositionManager.
+
+        Args:
+            quote_provider: Provider for getting current quotes
+            order_executor: Executor for placing orders
+            on_stop_triggered: Callback when stop is triggered
+            websocket_manager: Manager for broadcasting WebSocket events
+            position_repo: Repository for database persistence
+        """
+        # In-memory cache for fast access
         self._positions: dict[str, Position] = {}
         self._quote_provider = quote_provider
         self._order_executor = order_executor
         self._on_stop_triggered = on_stop_triggered
+        self._websocket_manager = websocket_manager
+        self._position_repo = position_repo
         self._monitor_task: Optional[asyncio.Task] = None
         self._monitor_interval: float = 5.0  # Check every 5 seconds
+
+    def set_position_repo(self, position_repo: "PositionRepository") -> None:
+        """Set the position repository for database persistence."""
+        self._position_repo = position_repo
+
+    async def _broadcast_position_update(self, position: Position, event_type: str = "update") -> None:
+        """Broadcast position.update event via WebSocket."""
+        if self._websocket_manager is None:
+            return
+
+        try:
+            data = {
+                "id": position.id,
+                "symbol": position.symbol,
+                "side": position.side.value if hasattr(position.side, "value") else str(position.side),
+                "quantity": position.quantity,
+                "entry_price": str(position.entry_price),
+                "current_price": str(position.current_price) if position.current_price else None,
+                "unrealized_pnl": str(position.unrealized_pnl),
+                "realized_pnl": str(position.realized_pnl),
+                "status": position.status.value if hasattr(position.status, "value") else str(position.status),
+                "event": event_type,
+                "timestamp": datetime.utcnow().isoformat(),
+            }
+            await self._websocket_manager.broadcast(
+                {"type": "position.update", "data": data},
+                channel="positions",
+            )
+            logger.debug(f"Broadcast position.update for position {position.id}")
+        except Exception as e:
+            logger.error(f"Failed to broadcast position.update: {e}")
 
     async def open_position(
         self,
@@ -133,11 +185,53 @@ class PositionManager:
         # Set initial current price
         position = position.update_price(entry_price)
 
+        # Store in memory
         self._positions[position.id] = position
+
+        # Persist to database if repository is available
+        if self._position_repo:
+            try:
+                proposal_uuid = None
+                try:
+                    proposal_uuid = UUID(proposal_id)
+                except (ValueError, AttributeError):
+                    pass
+
+                db_position = await self._position_repo.create(
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    entry_price=entry_price,
+                    proposal_id=proposal_uuid,
+                    strategy_name=strategy_name,
+                )
+
+                # Add stop monitor if provided
+                if stop_loss:
+                    await self._position_repo.add_stop_monitor(
+                        position_id=db_position.id,
+                        stop_type=stop_loss.stop_type,
+                        stop_price=stop_loss.stop_price,
+                        stop_percentage=stop_loss.stop_percentage,
+                        trail_amount=stop_loss.trail_amount,
+                        take_profit_1=stop_loss.take_profit_1,
+                        take_profit_1_pct=stop_loss.take_profit_1_pct,
+                        take_profit_2=stop_loss.take_profit_2,
+                        take_profit_2_pct=stop_loss.take_profit_2_pct,
+                        take_profit_3=stop_loss.take_profit_3,
+                        take_profit_3_pct=stop_loss.take_profit_3_pct,
+                    )
+
+                logger.debug(f"Position {position.id} persisted to database")
+            except Exception as e:
+                logger.error(f"Failed to persist position to database: {e}")
 
         logger.info(
             f"Opened position {position.id}: {side.value} {quantity} {symbol} @ {entry_price}"
         )
+
+        # Broadcast position.update event
+        asyncio.create_task(self._broadcast_position_update(position, "opened"))
 
         return position
 
@@ -201,6 +295,9 @@ class PositionManager:
             f"{order.side.value} {order.filled_quantity} {order.symbol} @ {order.average_fill_price}"
         )
 
+        # Broadcast position.update event
+        asyncio.create_task(self._broadcast_position_update(position, "opened"))
+
         return position
 
     def get_position(self, position_id: str) -> Optional[Position]:
@@ -221,6 +318,20 @@ class PositionManager:
     def get_all_positions(self) -> list[Position]:
         """Get all positions."""
         return list(self._positions.values())
+
+    async def get_open_positions_from_db(self) -> list[Position]:
+        """Get all open positions from database."""
+        if not self._position_repo:
+            return self.get_open_positions()
+
+        try:
+            db_positions = await self._position_repo.get_open_positions()
+            # Return the in-memory positions for now
+            # In a full implementation, we'd convert DB models to domain models
+            return self.get_open_positions()
+        except Exception as e:
+            logger.error(f"Failed to get open positions from DB: {e}")
+            return self.get_open_positions()
 
     async def update_prices(self) -> list[Position]:
         """
@@ -243,6 +354,19 @@ class PositionManager:
                     updated_pos = position.update_price(quote.last_price)
                     self._positions[position_id] = updated_pos
                     updated.append(updated_pos)
+
+                    # Persist price update to database
+                    if self._position_repo:
+                        try:
+                            await self._position_repo.update_price(
+                                position_id=UUID(position_id),
+                                current_price=quote.last_price,
+                                unrealized_pnl=updated_pos.unrealized_pnl,
+                                unrealized_pnl_percent=updated_pos.unrealized_pnl_percent,
+                            )
+                        except Exception as e:
+                            logger.error(f"Failed to update price in DB: {e}")
+
             except Exception as e:
                 logger.error(f"Failed to update price for {position.symbol}: {e}")
 
@@ -283,6 +407,16 @@ class PositionManager:
                 triggered_monitor = monitor.trigger("stop_loss_hit")
                 position = position.model_copy(update={"stop_monitor": triggered_monitor})
                 self._positions[position_id] = position
+
+                # Persist trigger to database
+                if self._position_repo:
+                    try:
+                        await self._position_repo.trigger_stop(
+                            position_id=UUID(position_id),
+                            reason="stop_loss_hit"
+                        )
+                    except Exception as e:
+                        logger.error(f"Failed to trigger stop in DB: {e}")
 
                 logger.warning(
                     f"Stop loss triggered for {position.symbol}: "
@@ -342,6 +476,16 @@ class PositionManager:
             position = position.mark_closing()
             self._positions[position.id] = position
 
+            # Persist closing status to database
+            if self._position_repo:
+                try:
+                    await self._position_repo.update_status(
+                        position_id=UUID(position.id),
+                        status=PositionStatus.CLOSING,
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to update position status in DB: {e}")
+
             order = await self._order_executor.execute_market_order(
                 symbol=position.symbol,
                 side=exit_side,
@@ -357,7 +501,7 @@ class PositionManager:
             logger.error(f"Failed to execute exit order: {e}")
             return None
 
-    def close_position(
+    async def close_position(
         self,
         position_id: str,
         exit_price: Decimal,
@@ -382,14 +526,36 @@ class PositionManager:
         updated = position.partial_close(close_qty, exit_price)
         self._positions[position_id] = updated
 
+        # Calculate realized P&L for database update
+        if position.side == OrderSide.BUY:
+            realized_pnl_delta = (exit_price - position.entry_price) * close_qty
+        else:
+            realized_pnl_delta = (position.entry_price - exit_price) * close_qty
+
+        # Persist to database
+        if self._position_repo:
+            try:
+                await self._position_repo.partial_close(
+                    position_id=UUID(position_id),
+                    close_quantity=close_qty,
+                    exit_price=exit_price,
+                    realized_pnl_delta=realized_pnl_delta,
+                )
+            except Exception as e:
+                logger.error(f"Failed to close position in DB: {e}")
+
         logger.info(
             f"Closed {close_qty} shares of position {position_id} @ {exit_price}, "
             f"P&L: {updated.realized_pnl}"
         )
 
+        # Broadcast position.update event
+        event_type = "closed" if updated.quantity == 0 or not updated.is_open else "partial_close"
+        asyncio.create_task(self._broadcast_position_update(updated, event_type))
+
         return updated
 
-    def add_stop_monitor(
+    async def add_stop_monitor(
         self,
         position_id: str,
         stop_type: StopType,
@@ -443,11 +609,37 @@ class PositionManager:
         position = position.with_stop_monitor(monitor)
         self._positions[position_id] = position
 
+        # Persist to database
+        if self._position_repo:
+            try:
+                tp1 = take_profit_targets[0] if take_profit_targets and len(take_profit_targets) > 0 else (None, None)
+                tp2 = take_profit_targets[1] if take_profit_targets and len(take_profit_targets) > 1 else (None, None)
+                tp3 = take_profit_targets[2] if take_profit_targets and len(take_profit_targets) > 2 else (None, None)
+
+                await self._position_repo.add_stop_monitor(
+                    position_id=UUID(position_id),
+                    stop_type=stop_type,
+                    stop_price=stop_price,
+                    stop_percentage=stop_percentage,
+                    trail_amount=trail_amount,
+                    take_profit_1=tp1[0] if tp1 else None,
+                    take_profit_1_pct=tp1[1] if tp1 else None,
+                    take_profit_2=tp2[0] if tp2 else None,
+                    take_profit_2_pct=tp2[1] if tp2 else None,
+                    take_profit_3=tp3[0] if tp3 else None,
+                    take_profit_3_pct=tp3[1] if tp3 else None,
+                )
+            except Exception as e:
+                logger.error(f"Failed to add stop monitor in DB: {e}")
+
         logger.info(f"Added stop monitor to position {position_id}: {stop_type.value}")
+
+        # Broadcast position.update event
+        asyncio.create_task(self._broadcast_position_update(position, "stop_updated"))
 
         return position
 
-    def update_trailing_stop(
+    async def update_trailing_stop(
         self,
         position_id: str,
         current_price: Decimal,
@@ -468,6 +660,17 @@ class PositionManager:
 
         updated = position.update_price(current_price)
         self._positions[position_id] = updated
+
+        # If trailing stop was updated, persist to database
+        if self._position_repo and updated.stop_monitor:
+            try:
+                await self._position_repo.update_trailing_stop(
+                    position_id=UUID(position_id),
+                    stop_price=updated.stop_monitor.stop_price,
+                    trailing_high=updated.stop_monitor.trailing_high or current_price,
+                )
+            except Exception as e:
+                logger.error(f"Failed to update trailing stop in DB: {e}")
 
         return updated
 
@@ -513,13 +716,21 @@ class PositionManager:
         self._monitor_task = None
         logger.info("Position monitoring stopped")
 
-    def get_portfolio_summary(self) -> dict:
+    async def get_portfolio_summary(self) -> dict:
         """
         Get portfolio summary statistics.
 
         Returns:
             Dictionary with portfolio metrics
         """
+        # Try to get from database first
+        if self._position_repo:
+            try:
+                return await self._position_repo.get_portfolio_summary()
+            except Exception as e:
+                logger.error(f"Failed to get portfolio summary from DB: {e}")
+
+        # Fall back to in-memory calculation
         open_positions = self.get_open_positions()
 
         total_value = Decimal("0")

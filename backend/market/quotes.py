@@ -2,19 +2,22 @@
 Woden Trading Assistant - Quote Provider
 
 Real-time quote fetching with TTL caching and batch support.
-Uses E*Trade API for quotes with fallback to cached data.
+Uses E*Trade API for quotes with write-through caching to database.
 """
 
 import asyncio
 import logging
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional, Protocol, runtime_checkable
+from typing import Optional, Protocol, runtime_checkable, TYPE_CHECKING
 
 from cachetools import TTLCache
 
 from backend.models.market import Quote
 from backend.models.enums import AssetClass
+
+if TYPE_CHECKING:
+    from backend.db.repositories import MarketRepository
 
 logger = logging.getLogger(__name__)
 
@@ -33,13 +36,14 @@ class BrokerClient(Protocol):
 
 class QuoteProvider:
     """
-    Quote provider with TTL caching and batch support.
+    Quote provider with TTL caching, batch support, and database persistence.
 
     Features:
     - 30-second TTL cache to reduce API calls
     - Batch fetching up to 50 symbols per request
+    - Write-through caching: quotes persist to DB on cache miss
     - Automatic cache invalidation
-    - Fallback to cached data on API errors
+    - Uses E*Trade API for real quotes
     """
 
     def __init__(
@@ -47,14 +51,16 @@ class QuoteProvider:
         broker_client: Optional[BrokerClient] = None,
         cache_ttl: int = CACHE_TTL_SECONDS,
         cache_max_size: int = CACHE_MAX_SIZE,
+        market_repo: Optional["MarketRepository"] = None,
     ):
         """
         Initialize the quote provider.
 
         Args:
-            broker_client: Client to fetch quotes from broker (optional, can use mock)
+            broker_client: Client to fetch quotes from broker (required for live quotes)
             cache_ttl: Cache time-to-live in seconds
             cache_max_size: Maximum number of cached quotes
+            market_repo: Repository for database persistence (write-through caching)
         """
         self._broker_client = broker_client
         self._cache: TTLCache[str, Quote] = TTLCache(
@@ -62,6 +68,11 @@ class QuoteProvider:
         )
         self._lock = asyncio.Lock()
         self._pending_requests: dict[str, asyncio.Future[Quote]] = {}
+        self._market_repo = market_repo
+
+    def set_market_repo(self, market_repo: "MarketRepository") -> None:
+        """Set the market repository for database persistence."""
+        self._market_repo = market_repo
 
     @property
     def broker_client(self) -> Optional[BrokerClient]:
@@ -81,6 +92,12 @@ class QuoteProvider:
         """
         Get a quote for a single symbol.
 
+        Uses write-through caching:
+        1. Check in-memory cache
+        2. If miss, check database
+        3. If miss, fetch from broker API
+        4. Write to both cache and database
+
         Args:
             symbol: Stock ticker symbol
 
@@ -89,10 +106,31 @@ class QuoteProvider:
         """
         symbol = self._normalize_symbol(symbol)
 
-        # Check cache first
+        # Check in-memory cache first
         if symbol in self._cache:
-            logger.debug(f"Cache hit for {symbol}")
+            logger.debug(f"Memory cache hit for {symbol}")
             return self._cache[symbol]
+
+        # Check database on cache miss (if repo available)
+        if self._market_repo:
+            try:
+                db_quote = await self._market_repo.get_quote(symbol)
+                if db_quote:
+                    # Convert DB model to domain model
+                    quote = Quote(
+                        symbol=db_quote.symbol,
+                        last_price=db_quote.last_price,
+                        bid=db_quote.bid,
+                        ask=db_quote.ask,
+                        volume=db_quote.volume,
+                        timestamp=db_quote.timestamp,
+                    )
+                    # Store in memory cache
+                    self._cache[symbol] = quote
+                    logger.debug(f"Database cache hit for {symbol}")
+                    return quote
+            except Exception as e:
+                logger.error(f"Failed to get quote from database: {e}")
 
         # Check if there's already a pending request for this symbol
         async with self._lock:
@@ -124,6 +162,8 @@ class QuoteProvider:
         """
         Get quotes for multiple symbols with batching.
 
+        Uses write-through caching with database persistence.
+
         Args:
             symbols: List of stock ticker symbols
 
@@ -139,7 +179,7 @@ class QuoteProvider:
         result: dict[str, Quote] = {}
         symbols_to_fetch: list[str] = []
 
-        # Check cache first
+        # Check in-memory cache first
         for symbol in symbols:
             if symbol in self._cache:
                 result[symbol] = self._cache[symbol]
@@ -149,7 +189,36 @@ class QuoteProvider:
         if not symbols_to_fetch:
             return result
 
-        # Fetch missing quotes in batches
+        # Check database for remaining symbols
+        if self._market_repo:
+            try:
+                db_quotes = await self._market_repo.get_quotes(symbols_to_fetch)
+                remaining = []
+                for symbol in symbols_to_fetch:
+                    db_match = next(
+                        (q for q in db_quotes if q.symbol == symbol), None
+                    )
+                    if db_match:
+                        quote = Quote(
+                            symbol=db_match.symbol,
+                            last_price=db_match.last_price,
+                            bid=db_match.bid,
+                            ask=db_match.ask,
+                            volume=db_match.volume,
+                            timestamp=db_match.timestamp,
+                        )
+                        result[symbol] = quote
+                        self._cache[symbol] = quote
+                    else:
+                        remaining.append(symbol)
+                symbols_to_fetch = remaining
+            except Exception as e:
+                logger.error(f"Failed to get quotes from database: {e}")
+
+        if not symbols_to_fetch:
+            return result
+
+        # Fetch missing quotes from broker in batches
         for i in range(0, len(symbols_to_fetch), MAX_BATCH_SIZE):
             batch = symbols_to_fetch[i : i + MAX_BATCH_SIZE]
             batch_quotes = await self._fetch_batch(batch)
@@ -161,15 +230,20 @@ class QuoteProvider:
         """
         Fetch a batch of quotes from the broker.
 
+        Implements write-through caching: writes to both memory cache and database.
+
         Args:
             symbols: List of symbols to fetch (max 50)
 
         Returns:
             Dict mapping symbol to Quote
+
+        Raises:
+            RuntimeError: If broker client is not configured
+            Exception: If API request fails
         """
         if not self._broker_client:
-            logger.warning("No broker client configured, using mock data")
-            return await self._fetch_mock_quotes(symbols)
+            raise RuntimeError("No broker client configured - cannot fetch quotes")
 
         try:
             raw_quotes = await self._broker_client.get_quotes(symbols)
@@ -179,13 +253,28 @@ class QuoteProvider:
                 quote = self._parse_quote(raw)
                 if quote:
                     quotes[quote.symbol] = quote
+                    # Write to memory cache
                     self._cache[quote.symbol] = quote
+
+                    # Write-through to database
+                    if self._market_repo:
+                        try:
+                            await self._market_repo.save_quote(
+                                symbol=quote.symbol,
+                                last_price=quote.last_price,
+                                bid=quote.bid,
+                                ask=quote.ask,
+                                volume=quote.volume,
+                                timestamp=quote.timestamp,
+                            )
+                            logger.debug(f"Persisted quote for {quote.symbol} to database")
+                        except Exception as e:
+                            logger.error(f"Failed to persist quote to database: {e}")
 
             return quotes
         except Exception as e:
-            logger.error(f"Error fetching quotes: {e}")
-            # Return cached quotes if available
-            return {s: self._cache[s] for s in symbols if s in self._cache}
+            logger.error(f"Error fetching quotes from broker API: {e}")
+            raise
 
     def _parse_quote(self, raw: dict) -> Optional[Quote]:
         """
@@ -277,47 +366,6 @@ class QuoteProvider:
         elif security_type == "option":
             return AssetClass.OPTION
         return AssetClass.EQUITY
-
-    async def _fetch_mock_quotes(self, symbols: list[str]) -> dict[str, Quote]:
-        """
-        Generate mock quotes for testing without a broker.
-
-        Args:
-            symbols: List of symbols
-
-        Returns:
-            Dict of mock quotes
-        """
-        import random
-
-        quotes = {}
-        for symbol in symbols:
-            # Generate somewhat realistic mock data
-            base_price = Decimal(str(random.uniform(50, 500)))
-            change = Decimal(str(random.uniform(-5, 5)))
-            change_pct = (change / base_price) * 100
-
-            quote = Quote(
-                symbol=symbol,
-                last_price=base_price,
-                bid=base_price - Decimal("0.01"),
-                ask=base_price + Decimal("0.01"),
-                bid_size=random.randint(100, 1000),
-                ask_size=random.randint(100, 1000),
-                volume=random.randint(100000, 10000000),
-                avg_volume=random.randint(1000000, 5000000),
-                high=base_price + Decimal(str(random.uniform(1, 10))),
-                low=base_price - Decimal(str(random.uniform(1, 10))),
-                open=base_price - change,
-                previous_close=base_price - change,
-                change=change.quantize(Decimal("0.01")),
-                change_percent=change_pct.quantize(Decimal("0.01")),
-                timestamp=datetime.utcnow(),
-            )
-            quotes[symbol] = quote
-            self._cache[symbol] = quote
-
-        return quotes
 
     def invalidate(self, symbol: str) -> None:
         """

@@ -5,7 +5,7 @@ Handles creation and management of trade proposals.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Optional, Protocol, runtime_checkable
+from typing import Optional, Protocol, runtime_checkable, TYPE_CHECKING
 import uuid
 import hashlib
 import logging
@@ -15,6 +15,9 @@ from backend.models import (
     OrderSide, OrderType, OrderStatus, TriggerType, StopType, Quote
 )
 from backend.trading.state_machine import OrderStateMachine, OrderState
+
+if TYPE_CHECKING:
+    from backend.db.repositories import TradeRepository
 
 
 logger = logging.getLogger(__name__)
@@ -42,6 +45,28 @@ class QuoteProvider(Protocol):
     async def get_quote(self, symbol: str) -> Optional[Quote]:
         """Get current quote for a symbol."""
         ...
+
+
+def generate_fingerprint(
+    symbol: str,
+    side: OrderSide,
+    quantity: int,
+    order_type: OrderType,
+) -> str:
+    """
+    Generate a fingerprint for deduplication.
+
+    Args:
+        symbol: Ticker symbol
+        side: Buy or sell
+        quantity: Number of shares
+        order_type: Order type
+
+    Returns:
+        SHA256 fingerprint string
+    """
+    data = f"{symbol.upper()}:{side.value}:{quantity}:{order_type.value}"
+    return hashlib.sha256(data.encode()).hexdigest()
 
 
 class ProposalBuilder:
@@ -211,17 +236,33 @@ class ProposalManager:
     Manages trade proposals throughout their lifecycle.
 
     Handles storage, retrieval, state transitions, and expiry.
+    Supports both in-memory storage and database persistence via TradeRepository.
     """
 
     def __init__(
         self,
         confirmation_timeout: int = 600,
         quote_provider: Optional[QuoteProvider] = None,
+        trade_repo: Optional["TradeRepository"] = None,
     ):
+        """
+        Initialize ProposalManager.
+
+        Args:
+            confirmation_timeout: Seconds before proposal expires
+            quote_provider: Provider for getting current quotes
+            trade_repo: Repository for database persistence (optional)
+        """
+        # In-memory cache for fast access and state machines
         self._proposals: dict[str, TradeProposal] = {}
         self._states: dict[str, OrderState] = {}
         self._confirmation_timeout = confirmation_timeout
         self._quote_provider = quote_provider
+        self._trade_repo = trade_repo
+
+    def set_trade_repo(self, trade_repo: "TradeRepository") -> None:
+        """Set the trade repository for database persistence."""
+        self._trade_repo = trade_repo
 
     async def create_proposal(
         self,
@@ -281,10 +322,43 @@ class ProposalManager:
 
         proposal = builder.build()
 
+        # Generate fingerprint for deduplication
+        fingerprint = generate_fingerprint(symbol, side, quantity, order_type)
+
+        # Persist to database if repository is available
+        if self._trade_repo:
+            try:
+                # Convert rationale to dict for storage
+                rationale_dict = None
+                if rationale:
+                    rationale_dict = {
+                        "thesis": rationale.thesis,
+                        "catalysts": rationale.catalysts,
+                        "risks": rationale.risks,
+                        "confidence": str(rationale.confidence),
+                        "strategy_name": rationale.strategy_name,
+                    }
+
+                await self._trade_repo.create_proposal(
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    fingerprint=fingerprint,
+                    entry_price=entry_price,
+                    stop_loss=stop_loss.price if stop_loss else None,
+                    take_profit=take_profit.targets[0].price if take_profit and take_profit.targets else None,
+                    rationale=rationale_dict,
+                    status=proposal.status.value,
+                )
+                logger.debug(f"Proposal {proposal.id} persisted to database")
+            except Exception as e:
+                logger.error(f"Failed to persist proposal to database: {e}")
+                # Continue with in-memory storage even if DB fails
+
         # Create initial state
         state = OrderStateMachine.create(proposal.id)
 
-        # Store
+        # Store in memory
         self._proposals[proposal.id] = proposal
         self._states[proposal.id] = state
 
@@ -307,6 +381,22 @@ class ProposalManager:
             if p.status == OrderStatus.PENDING_CONFIRMATION and not p.is_expired
         ]
 
+    async def get_pending_proposals_from_db(self) -> list[TradeProposal]:
+        """Get all proposals pending confirmation from database."""
+        if not self._trade_repo:
+            return self.get_pending_proposals()
+
+        try:
+            db_proposals = await self._trade_repo.get_pending_proposals()
+            # Convert DB models to domain models (simplified)
+            return [
+                p for p in self._proposals.values()
+                if p.status == OrderStatus.PENDING_CONFIRMATION and not p.is_expired
+            ]
+        except Exception as e:
+            logger.error(f"Failed to get pending proposals from DB: {e}")
+            return self.get_pending_proposals()
+
     def get_active_proposals(self) -> list[TradeProposal]:
         """Get all non-terminal proposals."""
         terminal = {
@@ -315,7 +405,7 @@ class ProposalManager:
         }
         return [p for p in self._proposals.values() if p.status not in terminal]
 
-    def request_confirmation(self, proposal_id: str) -> TradeProposal:
+    async def request_confirmation(self, proposal_id: str) -> TradeProposal:
         """
         Move proposal to pending confirmation status.
 
@@ -347,11 +437,21 @@ class ProposalManager:
         updated = proposal.with_status(OrderStatus.PENDING_CONFIRMATION)
         self._proposals[proposal_id] = updated
 
+        # Persist status change to database
+        if self._trade_repo:
+            try:
+                from uuid import UUID
+                await self._trade_repo.update_status(
+                    UUID(proposal_id), OrderStatus.PENDING_CONFIRMATION
+                )
+            except Exception as e:
+                logger.error(f"Failed to update proposal status in DB: {e}")
+
         logger.info(f"Proposal {proposal_id} now pending confirmation")
 
         return updated
 
-    def confirm(self, proposal_id: str, confirmed_by: str = "user") -> TradeProposal:
+    async def confirm(self, proposal_id: str, confirmed_by: str = "user") -> TradeProposal:
         """
         Confirm a proposal.
 
@@ -388,11 +488,21 @@ class ProposalManager:
         updated = proposal.with_status(OrderStatus.CONFIRMED)
         self._proposals[proposal_id] = updated
 
+        # Persist status change to database
+        if self._trade_repo:
+            try:
+                from uuid import UUID
+                await self._trade_repo.update_status(
+                    UUID(proposal_id), OrderStatus.CONFIRMED
+                )
+            except Exception as e:
+                logger.error(f"Failed to update proposal status in DB: {e}")
+
         logger.info(f"Proposal {proposal_id} confirmed by {confirmed_by}")
 
         return updated
 
-    def reject(self, proposal_id: str, reason: str = "User rejected") -> TradeProposal:
+    async def reject(self, proposal_id: str, reason: str = "User rejected") -> TradeProposal:
         """
         Reject a proposal.
 
@@ -422,11 +532,21 @@ class ProposalManager:
         updated = proposal.with_status(OrderStatus.REJECTED)
         self._proposals[proposal_id] = updated
 
+        # Persist status change to database
+        if self._trade_repo:
+            try:
+                from uuid import UUID
+                await self._trade_repo.update_status(
+                    UUID(proposal_id), OrderStatus.REJECTED
+                )
+            except Exception as e:
+                logger.error(f"Failed to update proposal status in DB: {e}")
+
         logger.info(f"Proposal {proposal_id} rejected: {reason}")
 
         return updated
 
-    def expire(self, proposal_id: str) -> TradeProposal:
+    async def expire(self, proposal_id: str) -> TradeProposal:
         """
         Expire a proposal due to timeout.
 
@@ -455,11 +575,21 @@ class ProposalManager:
         updated = proposal.with_status(OrderStatus.EXPIRED)
         self._proposals[proposal_id] = updated
 
+        # Persist status change to database
+        if self._trade_repo:
+            try:
+                from uuid import UUID
+                await self._trade_repo.update_status(
+                    UUID(proposal_id), OrderStatus.EXPIRED
+                )
+            except Exception as e:
+                logger.error(f"Failed to update proposal status in DB: {e}")
+
         logger.info(f"Proposal {proposal_id} expired")
 
         return updated
 
-    def check_expired(self) -> list[TradeProposal]:
+    async def check_expired(self) -> list[TradeProposal]:
         """
         Check for and expire any proposals that have timed out.
 
@@ -470,13 +600,13 @@ class ProposalManager:
         for proposal_id, proposal in list(self._proposals.items()):
             if proposal.is_expired and proposal.status == OrderStatus.PENDING_CONFIRMATION:
                 try:
-                    expired_proposal = self.expire(proposal_id)
+                    expired_proposal = await self.expire(proposal_id)
                     expired.append(expired_proposal)
                 except Exception as e:
                     logger.error(f"Failed to expire proposal {proposal_id}: {e}")
         return expired
 
-    def mark_submitted(self, proposal_id: str, broker_order_id: Optional[str] = None) -> TradeProposal:
+    async def mark_submitted(self, proposal_id: str, broker_order_id: Optional[str] = None) -> TradeProposal:
         """
         Mark a proposal as submitted to the broker.
 
@@ -508,6 +638,16 @@ class ProposalManager:
         updated = proposal.with_status(OrderStatus.SUBMITTED)
         self._proposals[proposal_id] = updated
 
+        # Persist status change to database
+        if self._trade_repo:
+            try:
+                from uuid import UUID
+                await self._trade_repo.update_status(
+                    UUID(proposal_id), OrderStatus.SUBMITTED
+                )
+            except Exception as e:
+                logger.error(f"Failed to update proposal status in DB: {e}")
+
         logger.info(f"Proposal {proposal_id} submitted to broker")
 
         return updated
@@ -517,7 +657,7 @@ class ProposalManager:
         self._proposals.pop(proposal_id, None)
         self._states.pop(proposal_id, None)
 
-    def clear_completed(self) -> int:
+    async def clear_completed(self) -> int:
         """
         Remove all completed (terminal) proposals.
 

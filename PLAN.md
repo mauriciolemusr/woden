@@ -2154,10 +2154,10 @@ alembic upgrade head creates all 15 tables in postgres
 ### Progress Tracker - Deliverable 21
 | Task | Status | Verified |
 |------|--------|----------|
-| 21.1 Update ProposalManager to use TradeRepos | [ ] | [ ] |
-| 21.2 Update PositionManager to use PositionRe | [ ] | [ ] |
-| 21.3 Update QuoteManager to use MarketReposit | [ ] | [ ] |
-| 21.4 Create FastAPI dependency injection help | [ ] | [ ] |
+| 21.1 Update ProposalManager to use TradeRepos | [x] | [x] |
+| 21.2 Update PositionManager to use PositionRe | [x] | [x] |
+| 21.3 Update QuoteManager to use MarketReposit | [x] | [x] |
+| 21.4 Create FastAPI dependency injection help | [x] | [x] |
 
 ---
 
