@@ -2748,7 +2748,7 @@ No hardcoded mock data visible, pages respond to WebSocket events
 | 28.4 Create Database section | [x] | [x] |
 | 28.5 Create Messaging section | [x] | [x] |
 | 28.6 Create Server section | [x] | [x] |
-| 28.7 Wire save functionality to backend | [ ] | [ ] |
+| 28.7 Wire save functionality to backend | [x] | [x] |
 | 28.8 Add config validation and dirty state | [x] | [x] |
 
 ---
@@ -3049,11 +3049,11 @@ Can disconnect and re-authenticate
 ### Progress Tracker - Deliverable 31
 | Task | Status | Verified |
 |------|--------|----------|
-| 31.1 Add System Test section/tab to config page | [ ] | [ ] |
-| 31.2 Create ConnectionTestPanel for health checks | [ ] | [ ] |
-| 31.3 Create TradeFlowTestPanel for full trade cycle | [ ] | [ ] |
-| 31.4 Add TestResultsDisplay with pass/fail badges | [ ] | [ ] |
-| 31.5 Add TestLogViewer for scrollable logs | [ ] | [ ] |
+| 31.1 Add System Test section/tab to config page | [x] | [x] |
+| 31.2 Create ConnectionTestPanel for health checks | [x] | [x] |
+| 31.3 Create TradeFlowTestPanel for full trade cycle | [x] | [x] |
+| 31.4 Add TestResultsDisplay with pass/fail badges | [x] | [x] |
+| 31.5 Add TestLogViewer for scrollable logs | [x] | [x] |
 
 ---
 
