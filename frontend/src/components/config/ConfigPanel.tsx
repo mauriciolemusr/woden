@@ -139,11 +139,17 @@ export function ConfigPanel({
 
       case 'status': {
         const statusValue = String(value);
-        const statusClass = statusValue === 'connected' ? 'status-connected'
-          : statusValue === 'error' ? 'status-error'
+        // Support both database statuses (connected/disconnected/error) and server statuses (online/offline/connecting)
+        const isOnline = statusValue === 'connected' || statusValue === 'online';
+        const isError = statusValue === 'error' || statusValue === 'offline';
+        const isConnecting = statusValue === 'connecting';
+        const statusClass = isOnline ? 'status-connected'
+          : isError ? 'status-error'
+          : isConnecting ? 'status-connecting'
           : 'status-disconnected';
-        const statusIcon = statusValue === 'connected' ? '●'
-          : statusValue === 'error' ? '✕'
+        const statusIcon = isOnline ? '●'
+          : isError ? '✕'
+          : isConnecting ? '◐'
           : '○';
         return (
           <div key={setting.key} className="setting-item">
@@ -362,6 +368,12 @@ export function ConfigPanel({
           background-color: rgba(255, 51, 51, 0.1);
         }
 
+        .status-indicator.status-connecting {
+          border-color: var(--terminal-amber, #ffb000);
+          color: var(--terminal-amber, #ffb000);
+          background-color: rgba(255, 176, 0, 0.1);
+        }
+
         .status-icon {
           font-size: 0.625rem;
         }
@@ -370,9 +382,18 @@ export function ConfigPanel({
           animation: pulse 2s infinite;
         }
 
+        .status-indicator.status-connecting .status-icon {
+          animation: spin 1s linear infinite;
+        }
+
         @keyframes pulse {
           0%, 100% { opacity: 1; }
           50% { opacity: 0.5; }
+        }
+
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
         }
       `}</style>
     </TerminalPanel>

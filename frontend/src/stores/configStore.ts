@@ -1,6 +1,19 @@
 import { create } from 'zustand';
 
 // ==========================================
+// Validation Types
+// ==========================================
+
+export interface ValidationError {
+  message: string;
+  type: 'error' | 'warning';
+}
+
+export type ValidationErrors = Record<string, ValidationError | null>;
+
+export type DirtyFields = Record<string, boolean>;
+
+// ==========================================
 // Settings Section Interfaces
 // ==========================================
 
@@ -33,6 +46,10 @@ export interface MessagingSettings {
 export interface ServerSettings {
   backendPort: number; // Read-only
   gatewayPort: number; // Read-only
+  frontendPort: number; // Read-only
+  backendStatus: 'online' | 'offline' | 'connecting';
+  gatewayStatus: 'online' | 'offline' | 'connecting';
+  frontendStatus: 'online' | 'offline' | 'connecting';
 }
 
 // Combined settings type
@@ -52,7 +69,7 @@ export interface ConfigSetting {
   key: string;
   label: string;
   description: string;
-  type: 'text' | 'number' | 'boolean' | 'select' | 'password';
+  type: 'text' | 'number' | 'boolean' | 'select' | 'password' | 'status';
   value: string | number | boolean;
   options?: string[];
   readonly?: boolean;
@@ -177,6 +194,15 @@ export const defaultSettings: ConfigSetting[] = [
     value: 30,
     category: 'database',
   },
+  {
+    key: 'database.connectionStatus',
+    label: 'Connection Status',
+    description: 'Current database connection status',
+    type: 'status',
+    value: 'connected',
+    readonly: true,
+    category: 'database',
+  },
   // Messaging Settings
   {
     key: 'messaging.enableDiscord',
@@ -208,7 +234,16 @@ export const defaultSettings: ConfigSetting[] = [
     label: 'Backend Port',
     description: 'Port for the backend API server',
     type: 'number',
-    value: 8000,
+    value: 8765,
+    readonly: true,
+    category: 'server',
+  },
+  {
+    key: 'server.backendStatus',
+    label: 'Backend Status',
+    description: 'Current backend server status',
+    type: 'status',
+    value: 'online',
     readonly: true,
     category: 'server',
   },
@@ -217,7 +252,34 @@ export const defaultSettings: ConfigSetting[] = [
     label: 'Gateway Port',
     description: 'Port for the WebSocket gateway',
     type: 'number',
-    value: 8001,
+    value: 18789,
+    readonly: true,
+    category: 'server',
+  },
+  {
+    key: 'server.gatewayStatus',
+    label: 'Gateway Status',
+    description: 'Current gateway server status',
+    type: 'status',
+    value: 'online',
+    readonly: true,
+    category: 'server',
+  },
+  {
+    key: 'server.frontendPort',
+    label: 'Frontend Port',
+    description: 'Port for the Next.js frontend server',
+    type: 'number',
+    value: 3000,
+    readonly: true,
+    category: 'server',
+  },
+  {
+    key: 'server.frontendStatus',
+    label: 'Frontend Status',
+    description: 'Current frontend server status',
+    type: 'status',
+    value: 'online',
     readonly: true,
     category: 'server',
   },
@@ -233,12 +295,23 @@ interface ConfigState {
   selectedSection: string;
   hasUnsavedChanges: boolean;
   pendingChanges: Record<string, string | number | boolean>;
+  dirtyFields: DirtyFields;
+  validationErrors: ValidationErrors;
+  originalValues: Record<string, string | number | boolean>;
+
+  // Computed getters
+  isDirty: () => boolean;
+  isValid: () => boolean;
+  getFieldError: (key: string) => ValidationError | null;
+  isFieldDirty: (key: string) => boolean;
 
   // Actions
   setSections: (sections: ConfigSection[]) => void;
   setSettings: (settings: ConfigSetting[]) => void;
   setSelectedSection: (id: string) => void;
   updateSetting: (key: string, value: string | number | boolean) => void;
+  validateField: (key: string, value: string | number | boolean) => ValidationError | null;
+  validateAll: () => boolean;
   saveChanges: () => void;
   discardChanges: () => void;
   reset: () => void;
