@@ -4,10 +4,10 @@
  * Navigation - Terminal-style tab navigation with keyboard shortcut indicators
  *
  * Layout:
- * [1]DASH │ [2]POS │ [3]HIST │ [4]PROP │ [5]STRAT │ [6]CONF │ [7]LOGS │ [?]HELP
+ * [1]CMD │ [2]INTEL │ [3]SYS │ [4]CONF │ [?]HELP
  *
  * Features:
- * - Number key shortcuts (1-7) for direct tab access
+ * - Number key shortcuts (1-4) for direct tab access
  * - Visual pipe separators between tabs
  * - Active tab highlighting in terminal green
  * - Help hint with ? shortcut on the right
