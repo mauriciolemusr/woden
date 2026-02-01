@@ -4,6 +4,8 @@ import React from 'react';
 import { Header } from './Header';
 import { Navigation } from './Navigation';
 import { StatusBar } from './StatusBar';
+import { Sidebar } from './Sidebar';
+import { useUIStore } from '@/stores/uiStore';
 
 interface TerminalFrameProps {
   children: React.ReactNode;
@@ -32,6 +34,8 @@ interface TerminalFrameProps {
  * ╚══════════════════════════════════════════════════════════════════════════════════════╝
  */
 export function TerminalFrame({ children, className = '' }: TerminalFrameProps) {
+  const isSidebarCollapsed = useUIStore((state) => state.isSidebarCollapsed);
+
   return (
     <div
       className={`
@@ -85,9 +89,21 @@ export function TerminalFrame({ children, className = '' }: TerminalFrameProps) 
           <span className="text-terminal-green">╣</span>
         </div>
 
-        {/* Main content area */}
+        {/* Main content area with sidebar */}
         <div className="flex flex-1 min-h-0">
           <span className="text-terminal-border select-none" aria-hidden="true">║</span>
+
+          {/* Sidebar */}
+          <Sidebar />
+
+          {/* Vertical divider between sidebar and content */}
+          {!isSidebarCollapsed && (
+            <div className="flex items-stretch text-terminal-border select-none" aria-hidden="true">
+              <span className="border-l border-terminal-border"></span>
+            </div>
+          )}
+
+          {/* Main content */}
           <main className="flex-1 overflow-auto bg-terminal-bg">
             {children}
           </main>
