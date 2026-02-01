@@ -1241,14 +1241,14 @@ dev = [
 ### Progress Tracker - Deliverable 6
 | Task | Status | Verified |
 |------|--------|----------|
-| 6.1 Define persona traits schema in `backend/persona/traits.py` | [ ] | [ ] |
-| 6.2 Implement persona manager in `backend/persona/manager.py` | [ ] | [ ] |
-| 6.3 Implement persona snapshotting in `backend/persona/snapshot.... | [ ] | [ ] |
-| 6.4 Implement confidence scoring in `backend/evolution/confidenc... | [ ] | [ ] |
-| 6.5 Implement rule management in `backend/evolution/rules.py` | [ ] | [ ] |
-| 6.6 Implement reflection prompts in `backend/evolution/reflectio... | [ ] | [ ] |
-| 6.7 Implement evolution guardrails in `backend/evolution/guardra... | [ ] | [ ] |
-| 6.8 Implement evolution engine in `backend/evolution/engine.py` | [ ] | [ ] |
+| 6.1 Define persona traits schema in `backend/persona/traits.py` | [x] | [x] |
+| 6.2 Implement persona manager in `backend/persona/manager.py` | [x] | [x] |
+| 6.3 Implement persona snapshotting in `backend/persona/snapshot.... | [x] | [x] |
+| 6.4 Implement confidence scoring in `backend/evolution/confidenc... | [x] | [x] |
+| 6.5 Implement rule management in `backend/evolution/rules.py` | [x] | [x] |
+| 6.6 Implement reflection prompts in `backend/evolution/reflectio... | [x] | [x] |
+| 6.7 Implement evolution guardrails in `backend/evolution/guardra... | [x] | [x] |
+| 6.8 Implement evolution engine in `backend/evolution/engine.py` | [x] | [x] |
 
 ---
 
@@ -1606,9 +1606,9 @@ dev = [
 | 13.1 Implement Proposals page with ProposalCard list | [x] | [x] |
 | 13.2 Implement ProposalDetail with reasoning display | [x] | [x] |
 | 13.3 Implement Confirm/Reject actions with countdown | [x] | [x] |
-| 13.4 Implement Strategy page with rules editor | [ ] | [ ] |
-| 13.5 Implement confidence score bars | [ ] | [ ] |
-| 13.6 Implement evolution timeline | [ ] | [ ] |
+| 13.4 Implement Strategy page with rules editor | [x] | [x] |
+| 13.5 Implement confidence score bars | [x] | [x] |
+| 13.6 Implement evolution timeline | [x] | [x] |
 | 13.7 Implement Configuration page | [ ] | [ ] |
 | 13.8 Implement Logs page with real-time stream | [ ] | [ ] |
 | 13.9 Implement log filtering and export | [ ] | [ ] |
