@@ -10,7 +10,9 @@ from .order import OrderFillModel, OrderModel
 from .pattern import MistakeModel, PatternModel
 from .persona import EvolutionEventModel, PersonaModel, TradingRuleModel
 from .position import PositionModel, StopMonitorModel
+from .settings import SystemSettingModel
 from .trade import TradeEntryModel, TradeProposalModel
+from .whatsapp_session import WhatsAppSessionModel
 
 __all__ = [
     # Trade models
@@ -35,4 +37,8 @@ __all__ = [
     "EvolutionEventModel",
     # Log models
     "LogEntryModel",
+    # Settings models
+    "SystemSettingModel",
+    # WhatsApp models
+    "WhatsAppSessionModel",
 ]
