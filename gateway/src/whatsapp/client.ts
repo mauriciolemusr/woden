@@ -6,6 +6,7 @@
  * - Message sending/receiving
  * - Connection management with reconnection
  * - Sender allowlist for security
+ * - Session persistence to backend API
  */
 
 import {
@@ -17,10 +18,16 @@ import {
   BaileysEventMap,
   ConnectionState,
   MessageUpsertType,
-  WAMessage
+  WAMessage,
+  AuthenticationCreds,
+  AuthenticationState,
+  SignalDataTypeMap,
+  initAuthCreds,
+  BufferJSON
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
-import { mkdir } from 'fs/promises';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { existsSync } from 'fs';
 import { join } from 'path';
 import { logger } from '../index.js';
 import { WebSocketServer } from '../server.js';
@@ -31,6 +38,9 @@ import {
   parseConfirmationResponse,
   OutboundMessage
 } from '../types/messages.js';
+
+// Backend API configuration for session persistence
+const BACKEND_API_URL = process.env.BACKEND_API_URL || 'http://localhost:8000';
 
 // Reconnection configuration
 const MAX_RECONNECT_ATTEMPTS = 10;
@@ -43,11 +53,147 @@ const MESSAGE_COOLDOWN_MS = 1000;
 export interface WhatsAppClientConfig {
   sessionPath: string;
   allowlist: string[];
+  backendApiUrl?: string;
+}
+
+/**
+ * Session data structure for backend persistence
+ */
+interface SessionData {
+  creds: AuthenticationCreds;
+  keys: Record<string, any>;
+}
+
+/**
+ * Create a custom auth state that persists to backend API
+ * with local file fallback for reliability
+ */
+async function useBackendAuthState(
+  sessionPath: string,
+  backendUrl: string,
+  phoneNumber?: string
+): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> {
+  // In-memory storage for keys
+  const keys: Record<string, any> = {};
+  let creds: AuthenticationCreds;
+  let currentPhoneNumber = phoneNumber;
+
+  // Try to load from backend first
+  let loadedFromBackend = false;
+  if (currentPhoneNumber) {
+    try {
+      const response = await fetch(`${backendUrl}/api/whatsapp/session/${currentPhoneNumber}`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.session_data) {
+          const parsed = JSON.parse(data.session_data, BufferJSON.reviver);
+          creds = parsed.creds;
+          Object.assign(keys, parsed.keys || {});
+          loadedFromBackend = true;
+          logger.info('Loaded WhatsApp session from backend', { phone: currentPhoneNumber });
+        }
+      }
+    } catch (error) {
+      logger.warn('Failed to load session from backend, trying local', { error: (error as Error).message });
+    }
+  }
+
+  // Fallback to local file if backend failed
+  if (!loadedFromBackend) {
+    const credsPath = join(sessionPath, 'creds.json');
+    if (existsSync(credsPath)) {
+      try {
+        const fileData = await readFile(credsPath, 'utf-8');
+        creds = JSON.parse(fileData, BufferJSON.reviver);
+        logger.info('Loaded WhatsApp session from local file');
+      } catch (error) {
+        logger.warn('Failed to load local session, starting fresh', { error: (error as Error).message });
+        creds = initAuthCreds();
+      }
+    } else {
+      creds = initAuthCreds();
+    }
+  }
+
+  // Save credentials to both backend and local file
+  const saveCreds = async (): Promise<void> => {
+    // Save to local file first (immediate fallback)
+    const credsPath = join(sessionPath, 'creds.json');
+    try {
+      await mkdir(sessionPath, { recursive: true });
+      await writeFile(credsPath, JSON.stringify(creds, BufferJSON.replacer, 2));
+    } catch (error) {
+      logger.error('Failed to save local session', { error: (error as Error).message });
+    }
+
+    // Extract phone number from creds if available
+    if (creds.me?.id) {
+      const [phone] = creds.me.id.split('@');
+      currentPhoneNumber = phone.replace(/[^\d]/g, '');
+    }
+
+    // Save to backend if we have a phone number
+    if (currentPhoneNumber) {
+      try {
+        const sessionData: SessionData = { creds, keys };
+        const response = await fetch(`${backendUrl}/api/whatsapp/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone_number: currentPhoneNumber,
+            session_data: JSON.stringify(sessionData, BufferJSON.replacer)
+          })
+        });
+
+        if (response.ok) {
+          logger.debug('Saved WhatsApp session to backend', { phone: currentPhoneNumber });
+        } else {
+          logger.warn('Backend session save failed', { status: response.status });
+        }
+      } catch (error) {
+        logger.warn('Failed to save session to backend', { error: (error as Error).message });
+      }
+    }
+  };
+
+  return {
+    state: {
+      creds,
+      keys: {
+        get: (type: keyof SignalDataTypeMap, ids: string[]) => {
+          const data: Record<string, SignalDataTypeMap[keyof SignalDataTypeMap]> = {};
+          for (const id of ids) {
+            const key = `${type}-${id}`;
+            if (keys[key]) {
+              data[id] = keys[key];
+            }
+          }
+          return data;
+        },
+        set: async (data: Record<string, Record<string, any>>) => {
+          for (const category in data) {
+            for (const id in data[category]) {
+              const key = `${category}-${id}`;
+              if (data[category][id]) {
+                keys[key] = data[category][id];
+              } else {
+                delete keys[key];
+              }
+            }
+          }
+          // Trigger save when keys change
+          await saveCreds();
+        }
+      }
+    },
+    saveCreds
+  };
 }
 
 export class WhatsAppClient {
   private socket: WASocket | null = null;
   private sessionPath: string;
+  private backendApiUrl: string;
   private allowlist: Set<string>;
   private wsServer: WebSocketServer;
   private qrHandler: QRAuthHandler;
@@ -57,12 +203,19 @@ export class WhatsAppClient {
   private lastMessageTime: Map<string, number> = new Map();
   private pendingProposals: Map<string, { proposalId: string; chatId: string }> = new Map();
   private connectionTimeout: NodeJS.Timeout | null = null;
+  private currentPhoneNumber: string | undefined;
 
   constructor(sessionPath: string, allowlist: string[], wsServer: WebSocketServer) {
     this.sessionPath = sessionPath;
+    this.backendApiUrl = BACKEND_API_URL;
     this.allowlist = new Set(allowlist.map(id => this.normalizePhoneNumber(id)));
     this.wsServer = wsServer;
     this.qrHandler = new QRAuthHandler();
+
+    // Use first allowlisted number as default phone for session lookup
+    if (allowlist.length > 0) {
+      this.currentPhoneNumber = this.normalizePhoneNumber(allowlist[0]);
+    }
 
     // Register with WebSocket server
     this.wsServer.registerPlatform('whatsapp', 'disconnected');
@@ -119,8 +272,12 @@ export class WhatsAppClient {
       // Ensure session directory exists
       await mkdir(this.sessionPath, { recursive: true });
 
-      // Load auth state
-      const { state, saveCreds } = await useMultiFileAuthState(this.sessionPath);
+      // Load auth state from backend with local fallback
+      const { state, saveCreds } = await useBackendAuthState(
+        this.sessionPath,
+        this.backendApiUrl,
+        this.currentPhoneNumber
+      );
 
       // Create socket
       this.socket = makeWASocket({
@@ -208,7 +365,14 @@ export class WhatsAppClient {
     }
 
     if (connection === 'open') {
-      logger.info('WhatsApp connected successfully');
+      // Extract phone number from connected user
+      if (this.socket?.user?.id) {
+        const [phone] = this.socket.user.id.split('@');
+        this.currentPhoneNumber = phone.replace(/[^\d]/g, '');
+        logger.info('WhatsApp connected successfully', { phone: this.currentPhoneNumber });
+      } else {
+        logger.info('WhatsApp connected successfully');
+      }
       this.clearConnectionTimeout();
       this.isConnecting = false;
       this.reconnectAttempts = 0;
