@@ -998,7 +998,7 @@ dev = [
 | 1.5 Implement Order, OrderFill models in `backend/models/order.p... | [x] | [x] |
 | 1.6 Implement Position, StopMonitor models in `backend/models/po... | [x] | [x] |
 | 1.7 Implement Quote, Watchlist models in `backend/models/market.... | [x] | [x] |
-| 1.8 Implement error types and catalog in `backend/models/errors.... | [ ] | [ ] |
+| 1.8 Implement error types and catalog in `backend/models/errors.... | [x] | [x] |
 
 ---
 
@@ -1345,8 +1345,8 @@ dev = [
 | 8.2 Implement WebSocket server in `gateway/src/server.ts` | [x] | [ ] |
 | 8.3 Implement WhatsApp client (Baileys) in `gateway/src/whatsapp... | [x] | [ ] |
 | 8.4 Implement WhatsApp QR auth in `gateway/src/whatsapp/qr.ts` | [x] | [ ] |
-| 8.5 Implement Discord bot in `gateway/src/discord/bot.ts` | [ ] | [ ] |
-| 8.6 Implement Telegram bot in `gateway/src/telegram/bot.ts` | [ ] | [ ] |
+| 8.5 Implement Discord bot in `gateway/src/discord/bot.ts` | [x] | [ ] |
+| 8.6 Implement Telegram bot in `gateway/src/telegram/bot.ts` | [x] | [ ] |
 | 8.7 Define message types in `gateway/src/types/messages.ts` | [x] | [ ] |
 | 8.8 Implement message routing in `backend/messaging/router.py` | [ ] | [ ] |
 | 8.9 Implement session management in `backend/messaging/session.p... | [ ] | [ ] |
@@ -1670,7 +1670,7 @@ dev = [
 | 14.3 Add vim movement keys (j/k/h/l) | [x] | [x] |
 | 14.4 Add action shortcuts (y/n for confirm/reject) | [x] | [x] |
 | 14.5 Implement help overlay (?key) | [x] | [x] |
-| 14.6 Implement command mode (:commands) | [ ] | [ ] |
+| 14.6 Implement command mode (:commands) | [x] | [x] |
 
 ---
 
