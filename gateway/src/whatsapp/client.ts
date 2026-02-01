@@ -1,0 +1,539 @@
+/**
+ * WhatsApp Client using Baileys
+ *
+ * Handles WhatsApp integration with:
+ * - QR code authentication
+ * - Message sending/receiving
+ * - Connection management with reconnection
+ * - Sender allowlist for security
+ */
+
+import {
+  makeWASocket,
+  DisconnectReason,
+  useMultiFileAuthState,
+  WASocket,
+  proto,
+  BaileysEventMap,
+  ConnectionState,
+  MessageUpsertType,
+  WAMessage
+} from '@whiskeysockets/baileys';
+import { Boom } from '@hapi/boom';
+import { mkdir } from 'fs/promises';
+import { join } from 'path';
+import { logger } from '../index.js';
+import { WebSocketServer } from '../server.js';
+import { QRAuthHandler } from './qr.js';
+import {
+  Platform,
+  createInboundMessage,
+  parseConfirmationResponse,
+  OutboundMessage
+} from '../types/messages.js';
+
+// Reconnection configuration
+const MAX_RECONNECT_ATTEMPTS = 10;
+const RECONNECT_INTERVAL_MS = 5000;
+const CONNECTION_TIMEOUT_MS = 60000;
+
+// Message throttling
+const MESSAGE_COOLDOWN_MS = 1000;
+
+export interface WhatsAppClientConfig {
+  sessionPath: string;
+  allowlist: string[];
+}
+
+export class WhatsAppClient {
+  private socket: WASocket | null = null;
+  private sessionPath: string;
+  private allowlist: Set<string>;
+  private wsServer: WebSocketServer;
+  private qrHandler: QRAuthHandler;
+  private reconnectAttempts: number = 0;
+  private isConnecting: boolean = false;
+  private isShuttingDown: boolean = false;
+  private lastMessageTime: Map<string, number> = new Map();
+  private pendingProposals: Map<string, { proposalId: string; chatId: string }> = new Map();
+  private connectionTimeout: NodeJS.Timeout | null = null;
+
+  constructor(sessionPath: string, allowlist: string[], wsServer: WebSocketServer) {
+    this.sessionPath = sessionPath;
+    this.allowlist = new Set(allowlist.map(id => this.normalizePhoneNumber(id)));
+    this.wsServer = wsServer;
+    this.qrHandler = new QRAuthHandler();
+
+    // Register with WebSocket server
+    this.wsServer.registerPlatform('whatsapp', 'disconnected');
+    this.wsServer.registerOutboundHandler('whatsapp', this.handleOutboundMessage.bind(this));
+  }
+
+  /**
+   * Normalize phone number to consistent format
+   */
+  private normalizePhoneNumber(phone: string): string {
+    // Remove any non-digit characters except + at start
+    let normalized = phone.replace(/[^\d+]/g, '');
+    // Remove leading + if present
+    if (normalized.startsWith('+')) {
+      normalized = normalized.substring(1);
+    }
+    return normalized;
+  }
+
+  /**
+   * Extract phone number from JID
+   */
+  private extractPhoneFromJid(jid: string): string {
+    // JID format: 1234567890@s.whatsapp.net
+    const [phone] = jid.split('@');
+    return this.normalizePhoneNumber(phone);
+  }
+
+  /**
+   * Check if sender is in allowlist
+   */
+  private isAllowedSender(jid: string): boolean {
+    if (this.allowlist.size === 0) {
+      logger.warn('WhatsApp allowlist is empty - allowing all senders');
+      return true;
+    }
+    const phone = this.extractPhoneFromJid(jid);
+    return this.allowlist.has(phone);
+  }
+
+  /**
+   * Connect to WhatsApp
+   */
+  async connect(): Promise<void> {
+    if (this.isConnecting) {
+      logger.warn('WhatsApp connection already in progress');
+      return;
+    }
+
+    this.isConnecting = true;
+    this.isShuttingDown = false;
+
+    try {
+      // Ensure session directory exists
+      await mkdir(this.sessionPath, { recursive: true });
+
+      // Load auth state
+      const { state, saveCreds } = await useMultiFileAuthState(this.sessionPath);
+
+      // Create socket
+      this.socket = makeWASocket({
+        auth: state,
+        printQRInTerminal: false, // We handle QR display ourselves
+        logger: logger as any,
+        browser: ['Woden', 'Chrome', '120.0.0'],
+        connectTimeoutMs: CONNECTION_TIMEOUT_MS,
+        defaultQueryTimeoutMs: 60000,
+        keepAliveIntervalMs: 30000,
+        markOnlineOnConnect: false, // Don't show as online
+        retryRequestDelayMs: 250,
+        generateHighQualityLinkPreview: false
+      });
+
+      // Set up event handlers
+      this.setupEventHandlers(saveCreds);
+
+      // Set connection timeout
+      this.connectionTimeout = setTimeout(() => {
+        if (!this.socket || !this.socket.user) {
+          logger.error('WhatsApp connection timeout');
+          this.handleDisconnect('Connection timeout');
+        }
+      }, CONNECTION_TIMEOUT_MS);
+
+    } catch (error) {
+      this.isConnecting = false;
+      logger.error('Failed to connect to WhatsApp', { error });
+      throw error;
+    }
+  }
+
+  /**
+   * Set up Baileys event handlers
+   */
+  private setupEventHandlers(saveCreds: () => Promise<void>): void {
+    if (!this.socket) return;
+
+    // Connection state updates
+    this.socket.ev.on('connection.update', (update: Partial<ConnectionState>) => {
+      this.handleConnectionUpdate(update);
+    });
+
+    // Credentials update
+    this.socket.ev.on('creds.update', saveCreds);
+
+    // Message received
+    this.socket.ev.on('messages.upsert', ({ messages, type }: { messages: WAMessage[]; type: MessageUpsertType }) => {
+      this.handleMessagesUpsert(messages, type);
+    });
+  }
+
+  /**
+   * Handle connection state updates
+   */
+  private handleConnectionUpdate(update: Partial<ConnectionState>): void {
+    const { connection, lastDisconnect, qr } = update;
+
+    // Handle QR code
+    if (qr) {
+      logger.info('QR code received, displaying in terminal');
+      this.qrHandler.displayQR(qr);
+      this.wsServer.updatePlatformStatus('whatsapp', 'connecting');
+    }
+
+    // Handle connection state
+    if (connection === 'close') {
+      const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
+      const reason = DisconnectReason[statusCode] || 'Unknown';
+
+      logger.warn('WhatsApp connection closed', { statusCode, reason });
+      this.clearConnectionTimeout();
+
+      // Determine if we should reconnect
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+
+      if (shouldReconnect && !this.isShuttingDown) {
+        this.handleDisconnect(reason);
+      } else if (statusCode === DisconnectReason.loggedOut) {
+        logger.info('Logged out from WhatsApp, need to re-authenticate');
+        this.wsServer.updatePlatformStatus('whatsapp', 'disconnected', 'Logged out');
+        this.qrHandler.clear();
+      }
+    }
+
+    if (connection === 'open') {
+      logger.info('WhatsApp connected successfully');
+      this.clearConnectionTimeout();
+      this.isConnecting = false;
+      this.reconnectAttempts = 0;
+      this.qrHandler.clear();
+      this.wsServer.updatePlatformStatus('whatsapp', 'connected');
+    }
+
+    if (connection === 'connecting') {
+      this.wsServer.updatePlatformStatus('whatsapp', 'connecting');
+    }
+  }
+
+  /**
+   * Clear connection timeout
+   */
+  private clearConnectionTimeout(): void {
+    if (this.connectionTimeout) {
+      clearTimeout(this.connectionTimeout);
+      this.connectionTimeout = null;
+    }
+  }
+
+  /**
+   * Handle disconnection and reconnection
+   */
+  private handleDisconnect(reason: string): void {
+    this.isConnecting = false;
+    this.wsServer.updatePlatformStatus('whatsapp', 'disconnected', reason);
+
+    if (this.isShuttingDown) {
+      logger.info('Shutdown in progress, not reconnecting');
+      return;
+    }
+
+    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      logger.error('Max reconnection attempts reached', {
+        attempts: this.reconnectAttempts,
+        maxAttempts: MAX_RECONNECT_ATTEMPTS
+      });
+      this.wsServer.updatePlatformStatus('whatsapp', 'error', 'Max reconnection attempts reached');
+      return;
+    }
+
+    this.reconnectAttempts++;
+    const delay = RECONNECT_INTERVAL_MS * Math.min(this.reconnectAttempts, 5);
+
+    logger.info('Scheduling WhatsApp reconnection', {
+      attempt: this.reconnectAttempts,
+      delayMs: delay
+    });
+
+    setTimeout(() => {
+      if (!this.isShuttingDown) {
+        this.connect().catch((error) => {
+          logger.error('Reconnection failed', { error });
+        });
+      }
+    }, delay);
+  }
+
+  /**
+   * Handle incoming messages
+   */
+  private handleMessagesUpsert(messages: WAMessage[], type: MessageUpsertType): void {
+    if (type !== 'notify') return;
+
+    for (const msg of messages) {
+      this.processIncomingMessage(msg);
+    }
+  }
+
+  /**
+   * Process a single incoming message
+   */
+  private processIncomingMessage(msg: WAMessage): void {
+    // Skip messages from self
+    if (msg.key.fromMe) return;
+
+    // Get sender JID
+    const senderJid = msg.key.remoteJid;
+    if (!senderJid) return;
+
+    // Check allowlist
+    if (!this.isAllowedSender(senderJid)) {
+      logger.debug('Message from non-allowlisted sender ignored', {
+        sender: this.extractPhoneFromJid(senderJid)
+      });
+      return;
+    }
+
+    // Extract message content
+    const content = this.extractMessageContent(msg);
+    if (!content) return;
+
+    // Apply rate limiting per sender
+    const now = Date.now();
+    const lastTime = this.lastMessageTime.get(senderJid) || 0;
+    if (now - lastTime < MESSAGE_COOLDOWN_MS) {
+      logger.debug('Message rate limited', { sender: senderJid });
+      return;
+    }
+    this.lastMessageTime.set(senderJid, now);
+
+    // Get sender info
+    const senderId = this.extractPhoneFromJid(senderJid);
+    const senderName = msg.pushName || undefined;
+
+    logger.info('WhatsApp message received', {
+      sender: senderId,
+      senderName,
+      contentPreview: content.substring(0, 50)
+    });
+
+    // Check if this is a confirmation response
+    const confirmResponse = parseConfirmationResponse(content);
+    if (confirmResponse.isConfirmation) {
+      this.handleConfirmationResponse(
+        senderJid,
+        senderId,
+        confirmResponse.confirmed,
+        confirmResponse.modifiedQuantity
+      );
+      return;
+    }
+
+    // Create and send inbound message
+    const inboundMessage = createInboundMessage(
+      'whatsapp',
+      senderId,
+      senderJid,
+      content,
+      {
+        senderName,
+        metadata: {
+          messageId: msg.key.id,
+          timestamp: msg.messageTimestamp
+        }
+      }
+    );
+
+    this.wsServer.sendInboundMessage(inboundMessage);
+  }
+
+  /**
+   * Extract text content from message
+   */
+  private extractMessageContent(msg: WAMessage): string | null {
+    const message = msg.message;
+    if (!message) return null;
+
+    // Handle different message types
+    if (message.conversation) {
+      return message.conversation;
+    }
+    if (message.extendedTextMessage?.text) {
+      return message.extendedTextMessage.text;
+    }
+    if (message.imageMessage?.caption) {
+      return message.imageMessage.caption;
+    }
+    if (message.videoMessage?.caption) {
+      return message.videoMessage.caption;
+    }
+    if (message.documentMessage?.caption) {
+      return message.documentMessage.caption;
+    }
+
+    return null;
+  }
+
+  /**
+   * Handle confirmation response for a trade proposal
+   */
+  private handleConfirmationResponse(
+    chatId: string,
+    senderId: string,
+    confirmed: boolean,
+    modifiedQuantity?: number
+  ): void {
+    // Find the most recent pending proposal for this chat
+    // In a more sophisticated implementation, we'd track proposal per chat
+    const proposals = Array.from(this.pendingProposals.entries());
+    const latestProposal = proposals.find(([_, p]) => p.chatId === chatId);
+
+    if (latestProposal) {
+      const [proposalKey, proposal] = latestProposal;
+      logger.info('Trade confirmation received', {
+        proposalId: proposal.proposalId,
+        confirmed,
+        modifiedQuantity
+      });
+
+      this.wsServer.sendConfirmationResponse(
+        proposal.proposalId,
+        confirmed,
+        senderId,
+        'whatsapp',
+        modifiedQuantity
+      );
+
+      // Remove from pending
+      this.pendingProposals.delete(proposalKey);
+
+      // Send acknowledgment
+      const ackMessage = confirmed
+        ? `Trade ${proposal.proposalId} confirmed${modifiedQuantity ? ` with quantity ${modifiedQuantity}` : ''}`
+        : `Trade ${proposal.proposalId} rejected`;
+
+      this.sendMessage(chatId, ackMessage).catch((error) => {
+        logger.error('Failed to send confirmation acknowledgment', { error });
+      });
+    } else {
+      // No pending proposal, but still forward to backend
+      logger.info('Confirmation received without pending proposal', { confirmed });
+      this.wsServer.sendConfirmationResponse(
+        'unknown',
+        confirmed,
+        senderId,
+        'whatsapp',
+        modifiedQuantity
+      );
+    }
+  }
+
+  /**
+   * Handle outbound message from backend
+   */
+  private handleOutboundMessage(message: OutboundMessage): void {
+    // Track if this is a proposal notification
+    if (message.content.includes('TRADE PROPOSAL')) {
+      const proposalMatch = message.content.match(/\[([^\]]+)\]/);
+      if (proposalMatch) {
+        this.pendingProposals.set(proposalMatch[1], {
+          proposalId: proposalMatch[1],
+          chatId: message.chatId
+        });
+      }
+    }
+
+    this.sendMessage(message.chatId, message.content).catch((error) => {
+      logger.error('Failed to send WhatsApp message', { error, chatId: message.chatId });
+    });
+  }
+
+  /**
+   * Send a message to a chat
+   */
+  async sendMessage(jid: string, content: string): Promise<void> {
+    if (!this.socket) {
+      throw new Error('WhatsApp not connected');
+    }
+
+    try {
+      await this.socket.sendMessage(jid, { text: content });
+      logger.debug('WhatsApp message sent', { recipient: this.extractPhoneFromJid(jid) });
+    } catch (error) {
+      logger.error('Failed to send WhatsApp message', { error });
+      throw error;
+    }
+  }
+
+  /**
+   * Send a message to a phone number
+   */
+  async sendToPhone(phone: string, content: string): Promise<void> {
+    const normalized = this.normalizePhoneNumber(phone);
+    const jid = `${normalized}@s.whatsapp.net`;
+    await this.sendMessage(jid, content);
+  }
+
+  /**
+   * Add phone number to allowlist
+   */
+  addToAllowlist(phone: string): void {
+    const normalized = this.normalizePhoneNumber(phone);
+    this.allowlist.add(normalized);
+    logger.info('Added to WhatsApp allowlist', { phone: normalized });
+  }
+
+  /**
+   * Remove phone number from allowlist
+   */
+  removeFromAllowlist(phone: string): void {
+    const normalized = this.normalizePhoneNumber(phone);
+    this.allowlist.delete(normalized);
+    logger.info('Removed from WhatsApp allowlist', { phone: normalized });
+  }
+
+  /**
+   * Check if connected
+   */
+  isConnected(): boolean {
+    return this.socket?.user !== undefined;
+  }
+
+  /**
+   * Get connection state
+   */
+  getState(): string {
+    if (!this.socket) return 'disconnected';
+    if (this.isConnecting) return 'connecting';
+    return this.socket.user !== undefined ? 'connected' : 'disconnected';
+  }
+
+  /**
+   * Disconnect from WhatsApp
+   */
+  async disconnect(): Promise<void> {
+    this.isShuttingDown = true;
+    this.clearConnectionTimeout();
+    this.qrHandler.clear();
+
+    if (this.socket) {
+      try {
+        await this.socket.logout();
+        logger.info('Logged out from WhatsApp');
+      } catch (error) {
+        // Ignore logout errors during shutdown
+        logger.debug('Error during WhatsApp logout', { error });
+      }
+
+      this.socket.end(undefined);
+      this.socket = null;
+    }
+
+    this.wsServer.updatePlatformStatus('whatsapp', 'disconnected');
+  }
+}

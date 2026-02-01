@@ -1,0 +1,248 @@
+/**
+ * Woden Messaging Gateway
+ *
+ * Entry point for the TypeScript messaging gateway that handles
+ * WhatsApp, Discord, and Telegram integrations.
+ */
+
+import { config } from 'dotenv';
+import { createLogger, format, transports } from 'winston';
+import { WebSocketServer } from './server.js';
+import { WhatsAppClient } from './whatsapp/client.js';
+import { DiscordBot } from './discord/bot.js';
+import { TelegramBot } from './telegram/bot.js';
+
+// Load environment variables
+config();
+
+// Configure logger
+export const logger = createLogger({
+  level: process.env.LOG_LEVEL || 'info',
+  format: format.combine(
+    format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
+    format.errors({ stack: true }),
+    format.printf(({ level, message, timestamp, ...meta }) => {
+      const metaStr = Object.keys(meta).length ? ` ${JSON.stringify(meta)}` : '';
+      return `${timestamp} [${level.toUpperCase()}] ${message}${metaStr}`;
+    })
+  ),
+  transports: [
+    new transports.Console({
+      format: format.combine(
+        format.colorize(),
+        format.printf(({ level, message, timestamp, ...meta }) => {
+          const metaStr = Object.keys(meta).length ? ` ${JSON.stringify(meta)}` : '';
+          return `${timestamp} [${level}] ${message}${metaStr}`;
+        })
+      )
+    })
+  ]
+});
+
+// Environment configuration
+interface GatewayConfig {
+  wsPort: number;
+  backendUrl: string;
+  whatsapp: {
+    enabled: boolean;
+    allowlist: string[];
+    sessionPath: string;
+  };
+  discord: {
+    enabled: boolean;
+    token: string;
+    allowedChannels: string[];
+    allowedUsers: string[];
+  };
+  telegram: {
+    enabled: boolean;
+    token: string;
+    allowedUsers: string[];
+  };
+}
+
+function loadConfig(): GatewayConfig {
+  return {
+    wsPort: parseInt(process.env.GATEWAY_WS_PORT || '18789', 10),
+    backendUrl: process.env.BACKEND_URL || 'ws://localhost:8765',
+    whatsapp: {
+      enabled: process.env.WHATSAPP_ENABLED === 'true',
+      allowlist: (process.env.WHATSAPP_ALLOWLIST || '').split(',').filter(Boolean),
+      sessionPath: process.env.WHATSAPP_SESSION_PATH || './data/whatsapp-session'
+    },
+    discord: {
+      enabled: process.env.DISCORD_ENABLED === 'true',
+      token: process.env.DISCORD_TOKEN || '',
+      allowedChannels: (process.env.DISCORD_CHANNELS || '').split(',').filter(Boolean),
+      allowedUsers: (process.env.DISCORD_USERS || '').split(',').filter(Boolean)
+    },
+    telegram: {
+      enabled: process.env.TELEGRAM_ENABLED === 'true',
+      token: process.env.TELEGRAM_TOKEN || '',
+      allowedUsers: (process.env.TELEGRAM_USERS || '').split(',').filter(Boolean)
+    }
+  };
+}
+
+class Gateway {
+  private config: GatewayConfig;
+  private wsServer: WebSocketServer | null = null;
+  private whatsappClient: WhatsAppClient | null = null;
+  private discordBot: DiscordBot | null = null;
+  private telegramBot: TelegramBot | null = null;
+  private shutdownInProgress = false;
+
+  constructor(config: GatewayConfig) {
+    this.config = config;
+  }
+
+  async start(): Promise<void> {
+    logger.info('Starting Woden Messaging Gateway...');
+
+    try {
+      // Start WebSocket server first
+      this.wsServer = new WebSocketServer(this.config.wsPort, this.config.backendUrl);
+      await this.wsServer.start();
+      logger.info(`WebSocket server started on port ${this.config.wsPort}`);
+
+      // Start WhatsApp client if enabled
+      if (this.config.whatsapp.enabled) {
+        this.whatsappClient = new WhatsAppClient(
+          this.config.whatsapp.sessionPath,
+          this.config.whatsapp.allowlist,
+          this.wsServer
+        );
+        await this.whatsappClient.connect();
+        logger.info('WhatsApp client initialized');
+      }
+
+      // Start Discord bot if enabled
+      if (this.config.discord.enabled) {
+        if (!this.config.discord.token) {
+          logger.warn('Discord enabled but no token provided');
+        } else {
+          this.discordBot = new DiscordBot(
+            this.config.discord.token,
+            this.config.discord.allowedChannels,
+            this.config.discord.allowedUsers,
+            this.wsServer
+          );
+          await this.discordBot.connect();
+          logger.info('Discord bot connected');
+        }
+      }
+
+      // Start Telegram bot if enabled
+      if (this.config.telegram.enabled) {
+        if (!this.config.telegram.token) {
+          logger.warn('Telegram enabled but no token provided');
+        } else {
+          this.telegramBot = new TelegramBot(
+            this.config.telegram.token,
+            this.config.telegram.allowedUsers,
+            this.wsServer
+          );
+          await this.telegramBot.start();
+          logger.info('Telegram bot started');
+        }
+      }
+
+      logger.info('Gateway started successfully');
+      this.logStatus();
+
+    } catch (error) {
+      logger.error('Failed to start gateway', { error });
+      await this.shutdown();
+      process.exit(1);
+    }
+  }
+
+  private logStatus(): void {
+    const status = {
+      wsServer: this.wsServer ? 'running' : 'stopped',
+      whatsapp: this.whatsappClient ? 'connected' : 'disabled',
+      discord: this.discordBot ? 'connected' : 'disabled',
+      telegram: this.telegramBot ? 'running' : 'disabled'
+    };
+    logger.info('Gateway status', status);
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.shutdownInProgress) return;
+    this.shutdownInProgress = true;
+
+    logger.info('Shutting down gateway...');
+
+    // Shutdown in reverse order
+    if (this.telegramBot) {
+      try {
+        await this.telegramBot.stop();
+        logger.info('Telegram bot stopped');
+      } catch (error) {
+        logger.error('Error stopping Telegram bot', { error });
+      }
+    }
+
+    if (this.discordBot) {
+      try {
+        await this.discordBot.disconnect();
+        logger.info('Discord bot disconnected');
+      } catch (error) {
+        logger.error('Error disconnecting Discord bot', { error });
+      }
+    }
+
+    if (this.whatsappClient) {
+      try {
+        await this.whatsappClient.disconnect();
+        logger.info('WhatsApp client disconnected');
+      } catch (error) {
+        logger.error('Error disconnecting WhatsApp client', { error });
+      }
+    }
+
+    if (this.wsServer) {
+      try {
+        await this.wsServer.stop();
+        logger.info('WebSocket server stopped');
+      } catch (error) {
+        logger.error('Error stopping WebSocket server', { error });
+      }
+    }
+
+    logger.info('Gateway shutdown complete');
+  }
+}
+
+// Main entry point
+async function main(): Promise<void> {
+  const gatewayConfig = loadConfig();
+  const gateway = new Gateway(gatewayConfig);
+
+  // Handle shutdown signals
+  const handleShutdown = async (signal: string): Promise<void> => {
+    logger.info(`Received ${signal}, initiating shutdown...`);
+    await gateway.shutdown();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => handleShutdown('SIGINT'));
+  process.on('SIGTERM', () => handleShutdown('SIGTERM'));
+
+  // Handle uncaught errors
+  process.on('uncaughtException', (error) => {
+    logger.error('Uncaught exception', { error });
+    handleShutdown('uncaughtException');
+  });
+
+  process.on('unhandledRejection', (reason, promise) => {
+    logger.error('Unhandled rejection', { reason, promise });
+  });
+
+  await gateway.start();
+}
+
+main().catch((error) => {
+  logger.error('Fatal error', { error });
+  process.exit(1);
+});
