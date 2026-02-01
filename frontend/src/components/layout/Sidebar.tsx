@@ -1,8 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useUIStore } from '@/stores/uiStore';
 import { ChatWindow } from '@/components/chat/ChatWindow';
+
+const MOBILE_BREAKPOINT = 768;
 
 /**
  * ASCII WODEN logo with Norse runes
@@ -22,6 +24,30 @@ interface SidebarProps {
 
 export function Sidebar({ children }: SidebarProps) {
   const { isSidebarCollapsed, sidebarWidth, toggleSidebar } = useUIStore();
+  const [isMobile, setIsMobile] = useState(false);
+
+  // Auto-collapse on mobile screens
+  useEffect(() => {
+    const checkMobile = () => {
+      const mobile = window.innerWidth < MOBILE_BREAKPOINT;
+      setIsMobile(mobile);
+
+      // Auto-collapse when entering mobile view
+      if (mobile && !isSidebarCollapsed) {
+        toggleSidebar();
+      }
+    };
+
+    // Check on mount
+    checkMobile();
+
+    // Listen for resize
+    window.addEventListener('resize', checkMobile);
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []); // Only run on mount
+
+  // Determine if sidebar should be hidden
+  const isCollapsed = isSidebarCollapsed || isMobile;
 
   return (
     <aside
@@ -30,11 +56,11 @@ export function Sidebar({ children }: SidebarProps) {
         bg-terminal-bg
         border-r border-terminal-border
         sidebar-container
-        ${isSidebarCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}
+        ${isCollapsed ? 'sidebar-collapsed' : 'sidebar-expanded'}
       `}
       style={{
         '--sidebar-width': `${sidebarWidth}px`,
-        width: isSidebarCollapsed ? 0 : sidebarWidth,
+        width: isCollapsed ? 0 : sidebarWidth,
       } as React.CSSProperties}
     >
       {/* ASCII Logo Section */}
@@ -72,10 +98,10 @@ export function Sidebar({ children }: SidebarProps) {
           transition-colors
           sidebar-toggle-btn
         "
-        title={isSidebarCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
-        aria-label={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        title={isCollapsed ? 'Expand sidebar (Ctrl+B)' : 'Collapse sidebar (Ctrl+B)'}
+        aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
       >
-        {isSidebarCollapsed ? '»' : '« COLLAPSE'}
+        {isCollapsed ? '»' : '« COLLAPSE'}
       </button>
 
       <style jsx>{`

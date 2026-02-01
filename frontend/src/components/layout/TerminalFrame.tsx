@@ -1,11 +1,13 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Header } from './Header';
 import { Navigation } from './Navigation';
 import { StatusBar } from './StatusBar';
 import { Sidebar } from './Sidebar';
 import { useUIStore } from '@/stores/uiStore';
+
+const MOBILE_BREAKPOINT = 768;
 
 interface TerminalFrameProps {
   children: React.ReactNode;
@@ -35,6 +37,19 @@ interface TerminalFrameProps {
  */
 export function TerminalFrame({ children, className = '' }: TerminalFrameProps) {
   const isSidebarCollapsed = useUIStore((state) => state.isSidebarCollapsed);
+  const [isMobile, setIsMobile] = useState(false);
+
+  // Track mobile state for responsive divider
+  useEffect(() => {
+    const checkMobile = () => {
+      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
+    };
+    checkMobile();
+    window.addEventListener('resize', checkMobile);
+    return () => window.removeEventListener('resize', checkMobile);
+  }, []);
+
+  const showDivider = !isSidebarCollapsed && !isMobile;
 
   return (
     <div
@@ -97,7 +112,7 @@ export function TerminalFrame({ children, className = '' }: TerminalFrameProps) 
           <Sidebar />
 
           {/* Vertical divider between sidebar and content */}
-          {!isSidebarCollapsed && (
+          {showDivider && (
             <div className="flex items-stretch text-terminal-border select-none" aria-hidden="true">
               <span className="border-l border-terminal-border"></span>
             </div>
