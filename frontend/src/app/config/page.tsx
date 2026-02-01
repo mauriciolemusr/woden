@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import React, { useEffect } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { TerminalButton } from '@/components/shared/TerminalButton';
@@ -265,11 +264,7 @@ export default function ConfigPage() {
   const selectedSectionData = sections.find((s) => s.id === selectedSection);
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="config-page">
+    <div className="config-page">
         <div className="config-content">
           {/* Section Navigation */}
           <div className="section-nav">
@@ -321,11 +316,8 @@ export default function ConfigPage() {
             </div>
           </div>
         )}
-      </div>
 
-      <StatusBar />
-
-      <style jsx>{`
+        <style jsx>{`
         .config-page {
           flex: 1;
           display: flex;
@@ -424,7 +416,7 @@ export default function ConfigPage() {
           display: flex;
           gap: 0.75rem;
         }
-      `}</style>
-    </TerminalFrame>
+        `}</style>
+    </div>
   );
 }

@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import { useState, useEffect } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { PositionsTable } from '@/components/positions/PositionsTable';
 import { PositionAlerts } from '@/components/positions/PositionAlerts';
 import { useWebSocket } from '@/hooks/useWebSocket';
@@ -116,20 +115,13 @@ export default function PositionsPage() {
   }, [isConnected, subscribe]);
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="positions-content">
-        <div className="positions-main">
-          <PositionsTable onSelectPosition={setSelectedPosition} />
-        </div>
-        <div className="positions-sidebar">
-          <PositionAlerts selectedPosition={selectedPosition} />
-        </div>
+    <div className="positions-content">
+      <div className="positions-main">
+        <PositionsTable onSelectPosition={setSelectedPosition} />
       </div>
-
-      <StatusBar />
+      <div className="positions-sidebar">
+        <PositionAlerts selectedPosition={selectedPosition} />
+      </div>
 
       <style jsx>{`
         .positions-content {
@@ -150,6 +142,6 @@ export default function PositionsPage() {
           max-width: 350px;
         }
       `}</style>
-    </TerminalFrame>
+    </div>
   );
 }

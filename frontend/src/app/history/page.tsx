@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import { useState, useEffect } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { TradeHistoryTable } from '@/components/history/TradeHistoryTable';
 import { HistoryStatsPanel } from '@/components/history/HistoryStats';
 import { CumulativePnLChart } from '@/components/history/CumulativePnLChart';
@@ -150,27 +149,20 @@ export default function HistoryPage() {
   }, [isConnected, subscribe]);
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="history-content">
-        <div className="history-main">
-          <TradeHistoryTable
-            trades={allTrades}
-            filter={filter}
-            onFilterChange={setFilter}
-          />
-        </div>
-        <div className="history-sidebar">
-          <HistoryStatsPanel trades={allTrades} />
-          <div className="chart-section">
-            <CumulativePnLChart trades={allTrades} />
-          </div>
+    <div className="history-content">
+      <div className="history-main">
+        <TradeHistoryTable
+          trades={allTrades}
+          filter={filter}
+          onFilterChange={setFilter}
+        />
+      </div>
+      <div className="history-sidebar">
+        <HistoryStatsPanel trades={allTrades} />
+        <div className="chart-section">
+          <CumulativePnLChart trades={allTrades} />
         </div>
       </div>
-
-      <StatusBar />
 
       <style jsx>{`
         .history-content {
@@ -200,6 +192,6 @@ export default function HistoryPage() {
           min-height: 0;
         }
       `}</style>
-    </TerminalFrame>
+    </div>
   );
 }

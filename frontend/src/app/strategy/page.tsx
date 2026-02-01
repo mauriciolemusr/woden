@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import React, { useEffect, useCallback } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { ConfidenceBar } from '@/components/shared/ConfidenceBar';
@@ -189,11 +188,7 @@ export default function StrategyPage() {
   }, [addRule]);
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="strategy-page">
+    <div className="strategy-page">
         <div className="strategy-content">
           {/* Left Column: Rules and Persona */}
           <div className="left-column">
@@ -260,12 +255,9 @@ export default function StrategyPage() {
             <EvolutionTimeline events={evolutionHistory} maxEvents={10} />
           </div>
         </div>
-      </div>
 
-      <StatusBar />
-
-      <style jsx>{`
-        .strategy-page {
+        <style jsx>{`
+          .strategy-page {
           flex: 1;
           display: flex;
           flex-direction: column;
@@ -322,8 +314,8 @@ export default function StrategyPage() {
           display: flex;
           justify-content: space-between;
           font-size: 0.8125rem;
-        }
-      `}</style>
-    </TerminalFrame>
+          }
+        `}</style>
+    </div>
   );
 }

@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import React, { useEffect, useCallback } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { LogViewer } from '@/components/logs/LogViewer';
@@ -157,11 +156,7 @@ export default function LogsPage() {
   const filteredLogs = getFilteredLogs();
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="logs-page">
+    <div className="logs-page">
         <div className="logs-content">
           {/* Filter Panel */}
           <div className="filter-panel">
@@ -234,12 +229,9 @@ export default function LogsPage() {
             <kbd>e</kbd> Export
           </span>
         </div>
-      </div>
 
-      <StatusBar />
-
-      <style jsx>{`
-        .logs-page {
+        <style jsx>{`
+          .logs-page {
           flex: 1;
           display: flex;
           flex-direction: column;
@@ -324,8 +316,8 @@ export default function LogsPage() {
           border: 1px solid var(--border-color, #333333);
           border-radius: 2px;
           color: var(--terminal-green, #00ff41);
-        }
-      `}</style>
-    </TerminalFrame>
+          }
+        `}</style>
+    </div>
   );
 }

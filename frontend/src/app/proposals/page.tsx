@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import React, { useState, useEffect, useCallback } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { TerminalPanel } from '@/components/shared/TerminalPanel';
 import { TerminalText } from '@/components/shared/TerminalText';
 import { ProposalCard } from '@/components/proposals/ProposalCard';
@@ -149,11 +148,7 @@ export default function ProposalsPage() {
   }, [state.selectedIndex, filteredProposals, selectProposal]);
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="proposals-page">
+    <div className="proposals-page">
         <div className="proposals-content">
           {/* Proposals List */}
           <div className="proposals-list-section">
@@ -244,12 +239,9 @@ export default function ProposalsPage() {
             <kbd>?</kbd> Help
           </span>
         </div>
-      </div>
 
-      <StatusBar />
-
-      <style jsx>{`
-        .proposals-page {
+        <style jsx>{`
+          .proposals-page {
           flex: 1;
           display: flex;
           flex-direction: column;
@@ -381,8 +373,8 @@ export default function ProposalsPage() {
           display: flex;
           align-items: center;
           gap: 0.25rem;
-        }
-      `}</style>
-    </TerminalFrame>
+          }
+        `}</style>
+    </div>
   );
 }

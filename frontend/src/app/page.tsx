@@ -1,10 +1,9 @@
 'use client';
 
+// Force dynamic rendering to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
 import { useEffect } from 'react';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
-import { Header } from '@/components/layout/Header';
-import { Navigation } from '@/components/layout/Navigation';
-import { StatusBar } from '@/components/layout/StatusBar';
 import { PortfolioSummary } from '@/components/dashboard/PortfolioSummary';
 import { ActiveProposals } from '@/components/dashboard/ActiveProposals';
 import { RecentTrades } from '@/components/dashboard/RecentTrades';
@@ -123,36 +122,29 @@ export default function DashboardPage() {
   }, [isConnected, subscribe]);
 
   return (
-    <TerminalFrame>
-      <Header />
-      <Navigation />
-
-      <div className="dashboard-content">
-        {/* Top row: Portfolio, Proposals, System Status */}
-        <div className="dashboard-row top-row">
-          <div className="dashboard-col">
-            <PortfolioSummary />
-          </div>
-          <div className="dashboard-col">
-            <ActiveProposals />
-          </div>
-          <div className="dashboard-col">
-            <SystemStatus />
-          </div>
+    <div className="dashboard-content">
+      {/* Top row: Portfolio, Proposals, System Status */}
+      <div className="dashboard-row top-row">
+        <div className="dashboard-col">
+          <PortfolioSummary />
         </div>
-
-        {/* Middle row: P&L Sparkline */}
-        <div className="dashboard-row sparkline-row">
-          <PnLSparkline />
+        <div className="dashboard-col">
+          <ActiveProposals />
         </div>
-
-        {/* Bottom row: Recent Trades */}
-        <div className="dashboard-row trades-row">
-          <RecentTrades />
+        <div className="dashboard-col">
+          <SystemStatus />
         </div>
       </div>
 
-      <StatusBar />
+      {/* Middle row: P&L Sparkline */}
+      <div className="dashboard-row sparkline-row">
+        <PnLSparkline />
+      </div>
+
+      {/* Bottom row: Recent Trades */}
+      <div className="dashboard-row trades-row">
+        <RecentTrades />
+      </div>
 
       <style jsx>{`
         .dashboard-content {
@@ -182,6 +174,6 @@ export default function DashboardPage() {
           min-height: 0;
         }
       `}</style>
-    </TerminalFrame>
+    </div>
   );
 }

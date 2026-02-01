@@ -1,24 +1,20 @@
-'use client';
+import type { Metadata } from 'next';
+import { ClientLayout } from './ClientLayout';
 
-import '@fontsource/fira-code/400.css';
-import '@fontsource/fira-code/500.css';
-import '@fontsource/fira-code/600.css';
-import '@fontsource/jetbrains-mono/400.css';
-import '@fontsource/jetbrains-mono/500.css';
-import '@/styles/globals.css';
-import { KeyboardNavProvider } from '@/hooks/KeyboardNavProvider';
-import { HelpOverlay } from '@/components/shared/HelpOverlay';
-import { CommandLine } from '@/components/shared/CommandLine';
-import { TerminalFrame } from '@/components/layout/TerminalFrame';
+// Force dynamic rendering for all pages to prevent SSG issues with client-side stores
+export const dynamic = 'force-dynamic';
+
+export const metadata: Metadata = {
+  title: 'WODEN Trading Terminal',
+  description: 'AI-powered trading assistant terminal',
+};
 
 /**
- * RootLayout - Main application layout with terminal frame
+ * RootLayout - Server-side layout component
  *
- * Provides:
- * - Font loading (Fira Code, JetBrains Mono)
- * - Global styles
+ * Wraps all pages with the ClientLayout which provides:
  * - Keyboard navigation context
- * - Terminal frame with Header, Navigation, StatusBar
+ * - Terminal frame (Header, Navigation, StatusBar)
  * - Help overlay and command line overlays
  */
 export default function RootLayout({
@@ -28,20 +24,10 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark">
-      <head>
-        <title>WODEN Trading Terminal</title>
-        <meta name="description" content="AI-powered trading assistant terminal" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="theme-color" content="#0a0a0a" />
-      </head>
       <body className="bg-terminal-bg text-terminal-text font-mono antialiased overflow-hidden">
-        <KeyboardNavProvider>
-          <TerminalFrame>
-            {children}
-          </TerminalFrame>
-          <HelpOverlay />
-          <CommandLine />
-        </KeyboardNavProvider>
+        <ClientLayout>
+          {children}
+        </ClientLayout>
       </body>
     </html>
   );
