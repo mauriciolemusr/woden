@@ -289,6 +289,23 @@ export const defaultSettings: ConfigSetting[] = [
 // Store State Interface
 // ==========================================
 
+// ==========================================
+// API Response Types
+// ==========================================
+
+interface SystemConfigResponse {
+  environment: string;
+  trading_mode: string;
+  is_sandbox: boolean;
+  server: Record<string, unknown>;
+  trading: Record<string, unknown>;
+  evolution: Record<string, unknown>;
+  persona: Record<string, unknown>;
+  market: Record<string, unknown>;
+  logging: Record<string, unknown>;
+  broker_status: string;
+}
+
 interface ConfigState {
   sections: ConfigSection[];
   settings: ConfigSetting[];
@@ -298,6 +315,10 @@ interface ConfigState {
   dirtyFields: DirtyFields;
   validationErrors: ValidationErrors;
   originalValues: Record<string, string | number | boolean>;
+  isLoading: boolean;
+  isSaving: boolean;
+  saveError: string | null;
+  loadError: string | null;
 
   // Computed getters
   isDirty: () => boolean;
@@ -315,33 +336,258 @@ interface ConfigState {
   saveChanges: () => void;
   discardChanges: () => void;
   reset: () => void;
+  loadConfig: () => Promise<void>;
+  saveConfig: () => Promise<boolean>;
+  clearErrors: () => void;
 }
+
+// Build original values from default settings
+const buildOriginalValues = (
+  settings: ConfigSetting[]
+): Record<string, string | number | boolean> => {
+  return settings.reduce(
+    (acc, setting) => {
+      acc[setting.key] = setting.value;
+      return acc;
+    },
+    {} as Record<string, string | number | boolean>
+  );
+};
 
 const initialState = {
   sections: defaultSections,
   settings: defaultSettings,
   selectedSection: 'trading',
   hasUnsavedChanges: false,
-  pendingChanges: {},
+  pendingChanges: {} as Record<string, string | number | boolean>,
+  dirtyFields: {} as DirtyFields,
+  validationErrors: {} as ValidationErrors,
+  originalValues: buildOriginalValues(defaultSettings),
+  isLoading: false,
+  isSaving: false,
+  saveError: null as string | null,
+  loadError: null as string | null,
+};
+
+// API base URL - uses relative path for same-origin requests
+const API_BASE = '/api/config';
+
+// Helper to map frontend config keys to backend keys
+function mapFrontendKeyToBackend(frontendKey: string): string {
+  const keyMap: Record<string, string> = {
+    'trading.mode': 'trading.mode',
+    'trading.maxPositionSize': 'trading.max_position_size_pct',
+    'trading.maxDailyLoss': 'trading.max_daily_loss',
+    'api.claudeModel': 'claude.model',
+    'database.poolSize': 'database.pool_size',
+    'database.poolTimeout': 'database.pool_timeout',
+  };
+
+  return keyMap[frontendKey] || frontendKey;
+}
+
+// ==========================================
+// Validation Logic
+// ==========================================
+
+const validateFieldValue = (
+  key: string,
+  value: string | number | boolean,
+  allSettings: ConfigSetting[],
+  pendingChanges: Record<string, string | number | boolean>
+): ValidationError | null => {
+  // Get the current value for checking related fields
+  const getCurrentValue = (k: string) => {
+    if (k in pendingChanges) return pendingChanges[k];
+    const setting = allSettings.find((s) => s.key === k);
+    return setting?.value;
+  };
+
+  switch (key) {
+    case 'trading.maxPositionSize': {
+      const numValue = typeof value === 'number' ? value : Number(value);
+      if (isNaN(numValue)) {
+        return { message: 'Must be a valid number', type: 'error' };
+      }
+      if (numValue < 0 || numValue > 100) {
+        return { message: 'Must be between 0 and 100', type: 'error' };
+      }
+      return null;
+    }
+
+    case 'trading.maxDailyLoss': {
+      const numValue = typeof value === 'number' ? value : Number(value);
+      if (isNaN(numValue)) {
+        return { message: 'Must be a valid number', type: 'error' };
+      }
+      if (numValue <= 0) {
+        return { message: 'Must be a positive number', type: 'error' };
+      }
+      return null;
+    }
+
+    case 'api.anthropicApiKey': {
+      // Check if any AI-related features are enabled that would require an API key
+      // For now, we consider the API key required if the model is set
+      const model = getCurrentValue('api.claudeModel');
+      if (model && (!value || String(value).trim() === '')) {
+        return { message: 'API key is required when AI features are enabled', type: 'error' };
+      }
+      return null;
+    }
+
+    case 'api.claudeModel': {
+      if (!value || String(value).trim() === '') {
+        return { message: 'A model must be selected', type: 'error' };
+      }
+      return null;
+    }
+
+    case 'database.poolSize': {
+      const numValue = typeof value === 'number' ? value : Number(value);
+      if (isNaN(numValue) || numValue < 1) {
+        return { message: 'Pool size must be at least 1', type: 'error' };
+      }
+      if (numValue > 100) {
+        return { message: 'Pool size should not exceed 100', type: 'warning' };
+      }
+      return null;
+    }
+
+    case 'database.poolTimeout': {
+      const numValue = typeof value === 'number' ? value : Number(value);
+      if (isNaN(numValue) || numValue < 1) {
+        return { message: 'Timeout must be at least 1 second', type: 'error' };
+      }
+      return null;
+    }
+
+    default:
+      return null;
+  }
 };
 
 export const useConfigStore = create<ConfigState>((set, get) => ({
   ...initialState,
 
+  // Computed getters
+  isDirty: () => {
+    const state = get();
+    return Object.keys(state.dirtyFields).some((key) => state.dirtyFields[key]);
+  },
+
+  isValid: () => {
+    const state = get();
+    return !Object.values(state.validationErrors).some(
+      (error) => error !== null && error.type === 'error'
+    );
+  },
+
+  getFieldError: (key: string) => {
+    return get().validationErrors[key] || null;
+  },
+
+  isFieldDirty: (key: string) => {
+    return get().dirtyFields[key] || false;
+  },
+
+  // Actions
   setSections: (sections) => set({ sections }),
 
-  setSettings: (settings) => set({ settings }),
+  setSettings: (settings) =>
+    set({
+      settings,
+      originalValues: buildOriginalValues(settings),
+    }),
 
   setSelectedSection: (id) => set({ selectedSection: id }),
 
+  validateField: (key, value) => {
+    const state = get();
+    return validateFieldValue(key, value, state.settings, state.pendingChanges);
+  },
+
+  validateAll: () => {
+    const state = get();
+    const errors: ValidationErrors = {};
+    let isValid = true;
+
+    // Validate all settings with pending changes
+    for (const [key, value] of Object.entries(state.pendingChanges)) {
+      const error = validateFieldValue(key, value, state.settings, state.pendingChanges);
+      errors[key] = error;
+      if (error && error.type === 'error') {
+        isValid = false;
+      }
+    }
+
+    // Also validate current settings that might have cross-field dependencies
+    for (const setting of state.settings) {
+      if (!(setting.key in errors)) {
+        const currentValue =
+          setting.key in state.pendingChanges
+            ? state.pendingChanges[setting.key]
+            : setting.value;
+        const error = validateFieldValue(
+          setting.key,
+          currentValue,
+          state.settings,
+          state.pendingChanges
+        );
+        if (error) {
+          errors[setting.key] = error;
+          if (error.type === 'error') {
+            isValid = false;
+          }
+        }
+      }
+    }
+
+    set({ validationErrors: errors });
+    return isValid;
+  },
+
   updateSetting: (key, value) =>
-    set((state) => ({
-      pendingChanges: { ...state.pendingChanges, [key]: value },
-      hasUnsavedChanges: true,
-    })),
+    set((state) => {
+      const originalValue = state.originalValues[key];
+      const isDirty = originalValue !== value;
+      const error = validateFieldValue(key, value, state.settings, {
+        ...state.pendingChanges,
+        [key]: value,
+      });
+
+      // Also re-validate API key if model changes (cross-field dependency)
+      const updatedErrors = { ...state.validationErrors, [key]: error };
+      if (key === 'api.claudeModel') {
+        const apiKeyValue =
+          'api.anthropicApiKey' in state.pendingChanges
+            ? state.pendingChanges['api.anthropicApiKey']
+            : state.settings.find((s) => s.key === 'api.anthropicApiKey')?.value || '';
+        const apiKeyError = validateFieldValue(
+          'api.anthropicApiKey',
+          apiKeyValue,
+          state.settings,
+          { ...state.pendingChanges, [key]: value }
+        );
+        updatedErrors['api.anthropicApiKey'] = apiKeyError;
+      }
+
+      return {
+        pendingChanges: { ...state.pendingChanges, [key]: value },
+        dirtyFields: { ...state.dirtyFields, [key]: isDirty },
+        validationErrors: updatedErrors,
+        hasUnsavedChanges: true,
+      };
+    }),
 
   saveChanges: () => {
     const state = get();
+
+    // Don't save if there are validation errors
+    if (!state.isValid()) {
+      return;
+    }
+
     const updatedSettings = state.settings.map((setting) => {
       if (setting.key in state.pendingChanges) {
         return { ...setting, value: state.pendingChanges[setting.key] };
@@ -351,7 +597,10 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
 
     set({
       settings: updatedSettings,
+      originalValues: buildOriginalValues(updatedSettings),
       pendingChanges: {},
+      dirtyFields: {},
+      validationErrors: {},
       hasUnsavedChanges: false,
     });
   },
@@ -359,6 +608,8 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   discardChanges: () =>
     set({
       pendingChanges: {},
+      dirtyFields: {},
+      validationErrors: {},
       hasUnsavedChanges: false,
     }),
 
