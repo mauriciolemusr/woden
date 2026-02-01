@@ -3,6 +3,11 @@ Woden Trading Assistant - Memory Manager
 
 Central manager for all memory operations including trade journal,
 patterns, mistakes, and decisions. Handles persistence to .woden-memory/
+and coordinates with database-backed memory for long-term storage.
+
+The manager supports two storage layers:
+1. File-based (fast, append-only JSONL for immediate writes)
+2. Database-backed (PostgreSQL with optional pgvector for semantic search)
 """
 
 from __future__ import annotations
@@ -10,16 +15,171 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, AsyncGenerator
 
 if TYPE_CHECKING:
+    from backend.db.repositories.memory_repo import DailyLogRepository, MemoryRepository
     from backend.memory.journal import TradeJournal
     from backend.memory.patterns import PatternRecognizer
     from backend.memory.mistakes import MistakeTracker
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SessionMemoryContext:
+    """
+    Session-scoped memory context for accumulating entries.
+
+    Use this as a context manager to accumulate memory entries
+    during a trading session. On exit, entries are flushed to
+    the daily log and important items promoted to long-term memory.
+
+    Usage:
+        async with SessionMemoryContext(daily_repo, memory_repo) as session:
+            session.add_note("Started trading session")
+            session.add_trade_event("Proposed BUY AAPL", {"symbol": "AAPL"})
+            # ... trading activity ...
+        # On exit: entries flushed to daily log
+    """
+
+    daily_log_repo: "DailyLogRepository"
+    memory_repo: "MemoryRepository"
+    trading_mode: str = "supervised"
+    session_date: date = field(default_factory=date.today)
+
+    # Accumulated entries for the session
+    _entries: list[dict] = field(default_factory=list)
+    _important_memories: list[dict] = field(default_factory=list)
+
+    def add_note(self, content: str, metadata: dict | None = None) -> None:
+        """Add a general note to the session."""
+        self._entries.append({
+            "timestamp": datetime.utcnow().isoformat(),
+            "type": "note",
+            "content": content,
+            "metadata": metadata or {},
+        })
+
+    def add_trade_event(self, content: str, metadata: dict | None = None) -> None:
+        """Add a trade-related event to the session."""
+        self._entries.append({
+            "timestamp": datetime.utcnow().isoformat(),
+            "type": "trade",
+            "content": content,
+            "metadata": metadata or {},
+        })
+
+    def add_alert(self, content: str, metadata: dict | None = None) -> None:
+        """Add an alert to the session."""
+        self._entries.append({
+            "timestamp": datetime.utcnow().isoformat(),
+            "type": "alert",
+            "content": content,
+            "metadata": metadata or {},
+        })
+
+    def add_observation(self, content: str, metadata: dict | None = None) -> None:
+        """Add a market observation to the session."""
+        self._entries.append({
+            "timestamp": datetime.utcnow().isoformat(),
+            "type": "observation",
+            "content": content,
+            "metadata": metadata or {},
+        })
+
+    def mark_for_long_term(
+        self,
+        category: str,
+        content: str,
+        summary: str | None = None,
+        symbol: str | None = None,
+        importance: float = 0.6,
+    ) -> None:
+        """
+        Mark an insight for promotion to long-term memory.
+
+        These will be written to the TradingMemory table on flush.
+        """
+        self._important_memories.append({
+            "category": category,
+            "content": content,
+            "summary": summary,
+            "symbol": symbol,
+            "importance": importance,
+        })
+
+    async def flush(
+        self,
+        summary: str | None = None,
+        key_insights: list[str] | None = None,
+        stats: dict | None = None,
+        market_conditions: dict | None = None,
+        finalize: bool = False,
+    ) -> None:
+        """
+        Flush accumulated entries to the daily log.
+
+        Args:
+            summary: AI-generated summary of the session.
+            key_insights: Key insights from the session.
+            stats: Trading statistics for the session.
+            market_conditions: Market conditions observed.
+            finalize: If True, mark the daily log as finalized.
+        """
+        # Write all accumulated entries to daily log
+        for entry in self._entries:
+            await self.daily_log_repo.add_entry(
+                entry_type=entry["type"],
+                content=entry["content"],
+                metadata=entry["metadata"],
+                log_date=self.session_date,
+            )
+
+        # Write important memories to long-term storage
+        for memory in self._important_memories:
+            await self.memory_repo.write(
+                category=memory["category"],
+                content=memory["content"],
+                summary=memory["summary"],
+                symbol=memory["symbol"],
+                importance=memory["importance"],
+            )
+
+        # Clear accumulated data
+        self._entries.clear()
+        self._important_memories.clear()
+
+        # Finalize if requested
+        if finalize:
+            await self.daily_log_repo.finalize(
+                log_date=self.session_date,
+                summary=summary,
+                key_insights=key_insights,
+                stats=stats,
+                market_conditions=market_conditions,
+            )
+            logger.info(f"Finalized daily log for {self.session_date}")
+
+    async def __aenter__(self) -> "SessionMemoryContext":
+        """Enter the session context."""
+        self.add_note(f"Session started in {self.trading_mode} mode")
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        """Exit the session context, flushing entries."""
+        if exc_type is not None:
+            self.add_alert(f"Session ended with error: {exc_type.__name__}")
+        else:
+            self.add_note("Session ended normally")
+
+        # Flush entries but don't finalize (allow explicit finalization)
+        await self.flush(finalize=False)
+        logger.debug(f"Flushed session entries for {self.session_date}")
 
 
 class MemoryManager:
@@ -438,6 +598,149 @@ class MemoryManager:
                 stats["mistakes_count"] += sum(1 for line in f if line.strip())
 
         return stats
+
+
+async def flush_daily_log_on_session_end(
+    daily_log_repo: "DailyLogRepository",
+    memory_repo: "MemoryRepository",
+    log_date: date | None = None,
+    summary: str | None = None,
+    key_insights: list[str] | None = None,
+    stats: dict | None = None,
+    market_conditions: dict | None = None,
+    promote_to_long_term: bool = True,
+) -> None:
+    """
+    Flush and finalize the daily log at session end.
+
+    This implements the pre-compaction pattern where daily entries
+    accumulate during the session and are summarized + finalized
+    when the session ends.
+
+    Args:
+        daily_log_repo: Repository for daily log operations.
+        memory_repo: Repository for long-term memory writes.
+        log_date: Date of the log to finalize (defaults to today).
+        summary: AI-generated summary of the day.
+        key_insights: Key insights to extract.
+        stats: Trading statistics for the day.
+        market_conditions: Market conditions observed.
+        promote_to_long_term: If True, promote important entries to memory.
+    """
+    target_date = log_date or date.today()
+
+    # Get the daily log
+    daily_log = await daily_log_repo.get_daily(target_date)
+    if not daily_log:
+        logger.info(f"No daily log found for {target_date}, nothing to flush")
+        return
+
+    if daily_log.is_finalized:
+        logger.info(f"Daily log for {target_date} already finalized")
+        return
+
+    # Promote important entries to long-term memory
+    if promote_to_long_term and daily_log.entries:
+        await _promote_entries_to_memory(
+            daily_log.entries,
+            memory_repo,
+            target_date,
+        )
+
+    # Finalize the daily log
+    await daily_log_repo.finalize(
+        log_date=target_date,
+        summary=summary,
+        key_insights=key_insights,
+        stats=stats,
+        market_conditions=market_conditions,
+    )
+
+    logger.info(f"Flushed and finalized daily log for {target_date}")
+
+
+async def _promote_entries_to_memory(
+    entries: list[dict],
+    memory_repo: "MemoryRepository",
+    log_date: date,
+) -> None:
+    """
+    Promote important daily log entries to long-term memory.
+
+    Analyzes entries and promotes:
+    - Trade decisions (category: decision)
+    - Market observations (category: insight)
+    - Lessons from the day (category: lesson)
+    """
+    for entry in entries:
+        entry_type = entry.get("type", "note")
+        content = entry.get("content", "")
+        metadata = entry.get("metadata", {})
+
+        # Determine if entry should be promoted
+        should_promote = False
+        category = "insight"
+        importance = 0.5
+
+        if entry_type == "trade":
+            # Trade events are important decisions
+            should_promote = True
+            category = "decision"
+            importance = 0.7
+        elif entry_type == "alert":
+            # Alerts may be important observations
+            should_promote = True
+            category = "insight"
+            importance = 0.6
+        elif entry_type == "observation" and len(content) > 50:
+            # Substantial observations worth remembering
+            should_promote = True
+            category = "insight"
+            importance = 0.5
+
+        if should_promote:
+            try:
+                symbol = metadata.get("symbol")
+                await memory_repo.write(
+                    category=category,
+                    content=content,
+                    summary=f"{entry_type.title()} from {log_date}",
+                    symbol=symbol,
+                    metadata={
+                        "source": "daily_log",
+                        "log_date": str(log_date),
+                        "entry_type": entry_type,
+                        **metadata,
+                    },
+                    importance=importance,
+                )
+            except Exception as e:
+                logger.warning(f"Failed to promote entry to memory: {e}")
+
+
+@asynccontextmanager
+async def session_memory_context(
+    daily_log_repo: "DailyLogRepository",
+    memory_repo: "MemoryRepository",
+    trading_mode: str = "supervised",
+) -> AsyncGenerator[SessionMemoryContext, None]:
+    """
+    Context manager for session-scoped memory accumulation.
+
+    Usage:
+        async with session_memory_context(daily_repo, memory_repo) as session:
+            session.add_trade_event("Proposed BUY AAPL", {"symbol": "AAPL"})
+            # ... more trading activity ...
+        # Entries automatically flushed on exit
+    """
+    context = SessionMemoryContext(
+        daily_log_repo=daily_log_repo,
+        memory_repo=memory_repo,
+        trading_mode=trading_mode,
+    )
+
+    async with context:
+        yield context
 
 
 # Singleton instance
