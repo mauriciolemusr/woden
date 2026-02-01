@@ -1,0 +1,63 @@
+# Woden Backend Dockerfile
+# Multi-stage build for production deployment
+
+# =============================================================================
+# Stage 1: Builder
+# =============================================================================
+FROM python:3.11-slim as builder
+
+WORKDIR /build
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies
+COPY pyproject.toml ./
+RUN pip install --no-cache-dir build hatchling
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -e .
+
+# =============================================================================
+# Stage 2: Production
+# =============================================================================
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /bin/bash woden
+
+# Copy wheels from builder
+COPY --from=builder /wheels /wheels
+RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
+
+# Copy application code
+COPY backend/ /app/backend/
+COPY config/ /app/config/
+
+# Create data directories
+RUN mkdir -p /app/data /app/.woden-memory \
+    && chown -R woden:woden /app
+
+# Switch to non-root user
+USER woden
+
+# Environment
+ENV PYTHONPATH=/app \
+    PYTHONUNBUFFERED=1 \
+    WODEN_ENV=production
+
+# Expose port
+EXPOSE 8765
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:8765/api/status || exit 1
+
+# Run the application
+CMD ["python", "-m", "backend.main"]
