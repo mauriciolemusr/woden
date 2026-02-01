@@ -830,11 +830,11 @@ PUT /api/config/value persists to database
 ### Progress Tracker - Deliverable 38
 | Task | Status | Verified |
 |------|--------|----------|
-| 38.1 Add loadConfig() call on config page mou | [ ] | [ ] |
-| 38.2 Update saveChanges() to call saveConfig( | [ ] | [ ] |
-| 38.3 Add localStorage caching as fallback for | [ ] | [ ] |
-| 38.4 Add loading states and error handling fo | [ ] | [ ] |
-| 38.5 Add API key validation before save (test | [ ] | [ ] |
+| 38.1 Add loadConfig() call on config page mou | [x] | [x] |
+| 38.2 Update saveChanges() to call saveConfig( | [x] | [x] |
+| 38.3 Add localStorage caching as fallback for | [x] | [x] |
+| 38.4 Add loading states and error handling fo | [x] | [x] |
+| 38.5 Add API key validation before save (test | [x] | [x] |
 
 ---
 
