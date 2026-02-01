@@ -518,15 +518,15 @@ Reduce from 7 tabs to 4 tabs with consolidated content.
 
 | Task | Description | Status | Verified |
 |------|-------------|--------|----------|
-| 33.1 | Update TAB_ROUTES to 4 tabs | [ ] | [ ] |
-| 33.2 | Update COMMANDS aliases | [ ] | [ ] |
-| 33.3 | Update TAB_MAP in uiStore | [ ] | [ ] |
-| 33.4 | Update Navigation component | [ ] | [ ] |
-| 33.5 | Create COMMAND page | [ ] | [ ] |
-| 33.6 | Create INTEL page | [ ] | [ ] |
-| 33.7 | Create SYSTEM page | [ ] | [ ] |
-| 33.8 | Update root page to be COMMAND | [ ] | [ ] |
-| 33.9 | Convert old routes to redirects | [ ] | [ ] |
+| 33.1 | Update TAB_ROUTES to 4 tabs | [x] | [x] |
+| 33.2 | Update COMMANDS aliases | [x] | [x] |
+| 33.3 | Update TAB_MAP in uiStore | [x] | [x] |
+| 33.4 | Update Navigation component | [x] | [x] |
+| 33.5 | Create COMMAND page | [x] | [x] |
+| 33.6 | Create INTEL page | [x] | [x] |
+| 33.7 | Create SYSTEM page | [x] | [x] |
+| 33.8 | Update root page to be COMMAND | [x] | [x] |
+| 33.9 | Convert old routes to redirects | [x] | [x] |
 
 #### Task 33.1: Update TAB_ROUTES to 4 tabs
 **Files:** `frontend/src/hooks/useKeyboardNav.ts`
