@@ -38,6 +38,7 @@ export const KEYBOARD_SHORTCUTS = {
     { key: 'n', description: 'Reject proposal' },
     { key: 'Esc', description: 'Close modal / cancel' },
     { key: 'q', description: 'Close modal / quit view' },
+    { key: 'Ctrl+B', description: 'Toggle sidebar' },
   ],
   modes: [
     { key: '?', description: 'Show help overlay' },
@@ -463,6 +464,14 @@ export function useKeyboardNav(options: UseKeyboardNavOptions = {}): UseKeyboard
         case 'q':
           event.preventDefault();
           handlers.onEscape?.();
+          break;
+
+        // Sidebar toggle (Ctrl+B)
+        case 'b':
+          if (event.ctrlKey || event.metaKey) {
+            event.preventDefault();
+            handlers.onToggleSidebar?.();
+          }
           break;
       }
     };
