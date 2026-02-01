@@ -1709,15 +1709,15 @@ dev = [
 ### Progress Tracker - Deliverable 15
 | Task | Status | Verified |
 |------|--------|----------|
-| 15.1 Write unit tests for state machine | [ ] | [ ] |
-| 15.2 Write unit tests for confirmation flow | [ ] | [ ] |
-| 15.3 Write unit tests for memory system | [ ] | [ ] |
-| 15.4 Write unit tests for evolution guardrails | [ ] | [ ] |
-| 15.5 Write integration tests for E*Trade sandbox | [ ] | [ ] |
-| 15.6 Write integration tests for full trade lifecycle | [ ] | [ ] |
-| 15.7 Write E2E tests for UI flows | [ ] | [ ] |
-| 15.8 End-to-end manual verification | [ ] | [ ] |
-| 15.9 Documentation and README | [ ] | [ ] |
+| 15.1 Write unit tests for state machine | [x] | [x] |
+| 15.2 Write unit tests for confirmation flow | [x] | [x] |
+| 15.3 Write unit tests for memory system | [x] | [x] |
+| 15.4 Write unit tests for evolution guardrails | [x] | [x] |
+| 15.5 Write integration tests for E*Trade sandbox | [x] | [x] |
+| 15.6 Write integration tests for full trade lifecycle | [x] | [x] |
+| 15.7 Write E2E tests for UI flows | [x] | [x] |
+| 15.8 End-to-end manual verification | [x] | [x] |
+| 15.9 Documentation and README | [x] | [x] |
 
 ---
 
