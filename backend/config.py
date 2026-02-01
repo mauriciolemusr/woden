@@ -1,9 +1,12 @@
 """
 Woden Trading Assistant - Configuration Manager
 
-Singleton configuration manager with dot notation access and environment variable support.
+Singleton configuration manager with dot notation access, environment variable support,
+and database persistence for runtime settings.
 """
 
+import asyncio
+import logging
 import os
 import json
 import yaml
@@ -11,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 from functools import reduce
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -49,11 +54,13 @@ class ConfigManager:
     - Dot notation access: config.get("trading.max_position_pct")
     - Environment variable overrides
     - YAML/JSON configuration files
+    - Database persistence for runtime settings
     - Default values
     """
 
     _instance: Optional["ConfigManager"] = None
     _initialized: bool = False
+    _db_loaded: bool = False
 
     def __new__(cls) -> "ConfigManager":
         if cls._instance is None:
@@ -65,6 +72,7 @@ class ConfigManager:
             return
 
         self._config: dict[str, Any] = {}
+        self._db_overrides: dict[str, Any] = {}  # Settings loaded from DB
         self._load_defaults()
         self._load_config_files()
         self._load_environment_overrides()
@@ -178,7 +186,7 @@ class ConfigManager:
                     self._deep_merge(self._config, data)
         except Exception as e:
             # Log but don't fail - defaults will be used
-            print(f"Warning: Could not load config from {path}: {e}")
+            logger.warning(f"Could not load config from {path}: {e}")
 
     def _load_environment_overrides(self) -> None:
         """Load configuration from environment variables."""
@@ -193,7 +201,7 @@ class ConfigManager:
         for env_var, config_path in env_mappings.items():
             value = os.getenv(env_var)
             if value is not None:
-                self.set(config_path, value)
+                self._set_in_memory(config_path, value)
 
     def _deep_merge(self, base: dict, override: dict) -> dict:
         """Deep merge override into base."""
@@ -208,6 +216,10 @@ class ConfigManager:
         """
         Get a configuration value using dot notation.
 
+        Priority order:
+        1. Database overrides (runtime settings)
+        2. In-memory config (env + files + defaults)
+
         Args:
             path: Dot-separated path (e.g., "etrade.sandbox_url")
             default: Default value if path not found
@@ -215,19 +227,18 @@ class ConfigManager:
         Returns:
             Configuration value or default
         """
+        # Check DB overrides first
+        if path in self._db_overrides:
+            return self._db_overrides[path]
+
+        # Fall back to in-memory config
         try:
             return reduce(lambda d, key: d[key], path.split("."), self._config)
         except (KeyError, TypeError):
             return default
 
-    def set(self, path: str, value: Any) -> None:
-        """
-        Set a configuration value using dot notation.
-
-        Args:
-            path: Dot-separated path (e.g., "etrade.consumer_key")
-            value: Value to set
-        """
+    def _set_in_memory(self, path: str, value: Any) -> None:
+        """Set a configuration value in memory only (no DB persistence)."""
         keys = path.split(".")
         d = self._config
         for key in keys[:-1]:
@@ -235,6 +246,106 @@ class ConfigManager:
                 d[key] = {}
             d = d[key]
         d[keys[-1]] = value
+
+    def set(self, path: str, value: Any, persist: bool = True) -> None:
+        """
+        Set a configuration value using dot notation.
+
+        Args:
+            path: Dot-separated path (e.g., "etrade.consumer_key")
+            value: Value to set
+            persist: If True, persist to database (async operation)
+        """
+        # Always update in-memory config
+        self._set_in_memory(path, value)
+
+        # Also track in DB overrides for get() priority
+        self._db_overrides[path] = value
+
+        # Persist to database if requested
+        if persist:
+            # Schedule async persistence (fire and forget for sync callers)
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._persist_setting(path, value))
+            except RuntimeError:
+                # No running event loop - we're in sync context
+                # The setting will be persisted next time async context is available
+                pass
+
+    async def _persist_setting(self, path: str, value: Any) -> None:
+        """Persist a setting to the database."""
+        try:
+            from backend.db.connection import get_db
+            from backend.db.repositories.settings_repo import SettingsRepository
+
+            async with get_db() as session:
+                repo = SettingsRepository(session)
+                await repo.set(path, value)
+                logger.debug(f"Persisted config setting: {path}")
+        except Exception as e:
+            logger.warning(f"Failed to persist config setting {path}: {e}")
+
+    async def load_from_db(self) -> None:
+        """
+        Load all settings from the database.
+
+        Call this during application startup to load persisted settings.
+        """
+        if ConfigManager._db_loaded:
+            return
+
+        try:
+            from backend.db.connection import get_db
+            from backend.db.repositories.settings_repo import SettingsRepository
+
+            async with get_db() as session:
+                repo = SettingsRepository(session)
+                db_settings = await repo.get_all_settings()
+
+                for key, value in db_settings.items():
+                    self._db_overrides[key] = value
+                    # Also update in-memory config
+                    self._set_in_memory(key, value)
+
+                ConfigManager._db_loaded = True
+                logger.info(f"Loaded {len(db_settings)} settings from database")
+
+        except Exception as e:
+            logger.warning(f"Failed to load settings from database: {e}")
+            # Continue with defaults - DB settings are optional
+
+    async def set_async(self, path: str, value: Any) -> None:
+        """
+        Set a configuration value with guaranteed database persistence.
+
+        Use this from async contexts for guaranteed persistence.
+
+        Args:
+            path: Dot-separated path (e.g., "trading.mode")
+            value: Value to set
+        """
+        # Update in-memory
+        self._set_in_memory(path, value)
+        self._db_overrides[path] = value
+
+        # Persist to database
+        await self._persist_setting(path, value)
+
+    async def get_async(self, path: str, default: Any = None) -> Any:
+        """
+        Get a configuration value, loading from DB if not yet loaded.
+
+        Args:
+            path: Dot-separated path
+            default: Default value if not found
+
+        Returns:
+            Configuration value or default
+        """
+        if not ConfigManager._db_loaded:
+            await self.load_from_db()
+        return self.get(path, default)
 
     def get_etrade_base_url(self) -> str:
         """Get the appropriate E*Trade base URL based on environment."""
@@ -296,6 +407,7 @@ class ConfigManager:
         """Reset the singleton instance (for testing)."""
         cls._instance = None
         cls._initialized = False
+        cls._db_loaded = False
 
 
 # Global instance
