@@ -2103,9 +2103,9 @@ get_recent(limit=100) returns logs ordered by timestamp desc
 ### Progress Tracker - Deliverable 20
 | Task | Status | Verified |
 |------|--------|----------|
-| 20.1 Create backend/migrations/alembic.ini wi | [ ] | [ ] |
-| 20.2 Create backend/migrations/env.py with as | [ ] | [ ] |
-| 20.3 Create backend/migrations/versions/001_i | [ ] | [ ] |
+| 20.1 Create backend/migrations/alembic.ini wi | [x] | [ ] |
+| 20.2 Create backend/migrations/env.py with as | [x] | [ ] |
+| 20.3 Create backend/migrations/versions/001_i | [x] | [ ] |
 
 ---
 
