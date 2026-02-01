@@ -152,6 +152,37 @@ export interface PersonaEvolution {
   };
 }
 
+// Chat messages (for Woden AI assistant chat)
+export interface ChatMessage {
+  type: 'chat.message';
+  data: {
+    id: string;
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    timestamp: string;
+    metadata?: {
+      tokens?: number;
+      model?: string;
+      context?: string[];
+    };
+  };
+}
+
+export interface ChatTyping {
+  type: 'chat.typing';
+  data: {
+    isTyping: boolean;
+  };
+}
+
+export interface ChatError {
+  type: 'chat.error';
+  data: {
+    error: string;
+    code?: string;
+  };
+}
+
 // Union type for all incoming messages
 export type WSMessage =
   | PortfolioUpdate
@@ -167,7 +198,10 @@ export type WSMessage =
   | SystemAlert
   | LogEntry
   | StrategyUpdate
-  | PersonaEvolution;
+  | PersonaEvolution
+  | ChatMessage
+  | ChatTyping
+  | ChatError;
 
 // Outgoing message types
 export interface SubscribeMessage {
@@ -221,6 +255,18 @@ export interface TriggerReflectionMessage {
   type: 'trigger_reflection';
 }
 
+// Chat request (outgoing message to send chat to Woden AI)
+export interface ChatRequest {
+  type: 'chat.request';
+  message: string;
+  context?: {
+    includePortfolio?: boolean;
+    includePositions?: boolean;
+    includeHistory?: boolean;
+    symbol?: string;
+  };
+}
+
 export type WSOutgoingMessage =
   | SubscribeMessage
   | UnsubscribeMessage
@@ -230,4 +276,5 @@ export type WSOutgoingMessage =
   | ClosePositionMessage
   | UpdateStopMessage
   | RequestAnalysisMessage
-  | TriggerReflectionMessage;
+  | TriggerReflectionMessage
+  | ChatRequest;
