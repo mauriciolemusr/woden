@@ -1481,8 +1481,8 @@ dev = [
 |------|--------|----------|
 | 11.1 Set up Next.js 14 project with TypeScript | [x] | [x] |
 | 11.2 Configure terminal CSS theme (colors, fonts) in `frontend/sr... | [x] | [x] |
-| 11.3 Implement TerminalFrame layout component | [ ] | [ ] |
-| 11.4 Implement Header, Navigation, StatusBar components | [ ] | [ ] |
+| 11.3 Implement TerminalFrame layout component | [x] | [x] |
+| 11.4 Implement Header, Navigation, StatusBar components | [x] | [x] |
 | 11.5 Implement shared terminal components (TerminalText, Terminal... | [x] | [x] |
 | 11.6 Implement WebSocket client hook in `frontend/src/hooks/useWe... | [x] | [x] |
 | 11.7 Define WebSocket message types in `frontend/src/types/websoc... | [x] | [x] |

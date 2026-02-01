@@ -3,8 +3,15 @@
 /**
  * StatusBar - Terminal-style status bar with mode indicator and keyboard hints
  *
- * Shows current mode (normal, command, search), command buffer,
- * and helpful keyboard hints.
+ * Layout:
+ * > READY │ Press [?] for help │ vim keys enabled
+ *
+ * Shows different displays based on mode:
+ * - normal: > READY │ Press [?] for help │ vim keys enabled
+ * - command: :commandBuffer|
+ * - search: /searchQuery|
+ * - help: HELP │ Press ? or Esc to close
+ * - input: INPUT │ Esc to exit input mode
  */
 
 import React from 'react';
@@ -18,121 +25,89 @@ export function StatusBar() {
     switch (mode) {
       case 'command':
         return (
-          <span className="status-command">
-            <span className="status-prefix">:</span>
-            <span className="status-buffer">{commandBuffer}</span>
-            <span className="status-cursor">|</span>
-          </span>
+          <div className="flex items-center">
+            <span className="text-terminal-amber font-bold">:</span>
+            <span className="text-terminal-text ml-0.5">{commandBuffer}</span>
+            <span className="text-terminal-green animate-blink">█</span>
+          </div>
         );
+
       case 'search':
         return (
-          <span className="status-search">
-            <span className="status-prefix">/</span>
-            <span className="status-buffer">{searchQuery}</span>
-            <span className="status-cursor">|</span>
-          </span>
+          <div className="flex items-center">
+            <span className="text-terminal-amber font-bold">/</span>
+            <span className="text-terminal-text ml-0.5">{searchQuery}</span>
+            <span className="text-terminal-green animate-blink">█</span>
+          </div>
         );
+
       case 'help':
         return (
-          <span className="status-help">
-            <span className="status-mode-indicator">HELP</span>
-            <span className="status-hint">Press ? or Esc to close</span>
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="px-2 py-0.5 bg-terminal-amber/20 text-terminal-amber font-bold text-xs">
+              HELP
+            </span>
+            <span className="text-terminal-border">│</span>
+            <span className="text-terminal-text-dim text-sm">
+              Press <kbd className="kbd">?</kbd> or <kbd className="kbd">Esc</kbd> to close
+            </span>
+          </div>
         );
+
       case 'input':
         return (
-          <span className="status-input">
-            <span className="status-mode-indicator">INPUT</span>
-            <span className="status-hint">Esc to exit input mode</span>
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="px-2 py-0.5 bg-terminal-green/20 text-terminal-green font-bold text-xs">
+              INPUT
+            </span>
+            <span className="text-terminal-border">│</span>
+            <span className="text-terminal-text-dim text-sm">
+              Press <kbd className="kbd">Esc</kbd> to exit input mode
+            </span>
+          </div>
         );
+
       case 'normal':
       default:
         return (
-          <span className="status-normal">
-            <span className="status-ready">&gt; READY</span>
-            <span className="status-hint">Press [?] for help | vim keys enabled</span>
-          </span>
+          <div className="flex items-center gap-3">
+            {/* Ready indicator */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-terminal-green font-bold">&gt;</span>
+              <span className="text-terminal-green font-bold">READY</span>
+            </div>
+
+            <span className="text-terminal-border">│</span>
+
+            {/* Help hint */}
+            <span className="text-terminal-text-dim text-sm">
+              Press <kbd className="kbd">[?]</kbd> for help
+            </span>
+
+            <span className="text-terminal-border">│</span>
+
+            {/* Vim mode indicator */}
+            <span className="text-terminal-text-dim text-sm">
+              vim keys enabled
+            </span>
+          </div>
         );
     }
   };
 
   return (
-    <footer className="terminal-statusbar">
-      <div className="status-content">
-        {getModeDisplay()}
+    <footer className="bg-terminal-bg-secondary px-4 py-1.5">
+      <div className="flex items-center justify-between">
+        {/* Left side: Mode display */}
+        <div className="flex items-center">
+          {getModeDisplay()}
+        </div>
+
+        {/* Right side: Optional status indicators */}
+        <div className="flex items-center gap-3 text-terminal-text-dim text-xs">
+          {/* Could add connection status, etc. here */}
+        </div>
       </div>
-      <style jsx>{`
-        .terminal-statusbar {
-          background-color: var(--bg-secondary, #111111);
-          border-top: 1px solid var(--border-color, #333333);
-          padding: 0.375rem 1rem;
-          font-family: var(--font-mono, 'Fira Code', monospace);
-          font-size: 0.8125rem;
-        }
-
-        .status-content {
-          display: flex;
-          align-items: center;
-        }
-
-        .status-normal,
-        .status-help,
-        .status-input {
-          display: flex;
-          align-items: center;
-          gap: 1rem;
-        }
-
-        .status-ready {
-          color: var(--terminal-green, #00ff41);
-          font-weight: 600;
-        }
-
-        .status-hint {
-          color: var(--text-primary, #e0e0e0);
-          opacity: 0.7;
-        }
-
-        .status-mode-indicator {
-          color: var(--terminal-amber, #ffb000);
-          font-weight: 600;
-          padding: 0.125rem 0.5rem;
-          background-color: rgba(255, 176, 0, 0.1);
-          border-radius: 2px;
-        }
-
-        .status-command,
-        .status-search {
-          display: flex;
-          align-items: center;
-          color: var(--terminal-green, #00ff41);
-        }
-
-        .status-prefix {
-          color: var(--terminal-amber, #ffb000);
-          font-weight: 600;
-          margin-right: 0.25rem;
-        }
-
-        .status-buffer {
-          color: var(--text-primary, #e0e0e0);
-        }
-
-        .status-cursor {
-          color: var(--terminal-green, #00ff41);
-          animation: blink 1s step-end infinite;
-        }
-
-        @keyframes blink {
-          0%, 50% {
-            opacity: 1;
-          }
-          51%, 100% {
-            opacity: 0;
-          }
-        }
-      `}</style>
     </footer>
   );
 }
