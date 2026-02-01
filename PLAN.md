@@ -2742,7 +2742,7 @@ No hardcoded mock data visible, pages respond to WebSocket events
 ### Progress Tracker - Deliverable 28
 | Task | Status | Verified |
 |------|--------|----------|
-| 28.1 Define settings schema in ConfigStore | [ ] | [ ] |
+| 28.1 Define settings schema in ConfigStore | [x] | [x] |
 | 28.2 Create Trading Settings section | [ ] | [ ] |
 | 28.3 Create API Keys section | [ ] | [ ] |
 | 28.4 Create Database section | [ ] | [ ] |
@@ -2863,12 +2863,12 @@ Invalid inputs show errors, unsaved indicator works
 ### Progress Tracker - Deliverable 29
 | Task | Status | Verified |
 |------|--------|----------|
-| 29.1 Add OAuth connection status component | [ ] | [ ] |
-| 29.2 Implement Connect ETrade button | [ ] | [ ] |
-| 29.3 Display authorize URL and verifier input | [ ] | [ ] |
-| 29.4 Implement Complete Authentication | [ ] | [ ] |
-| 29.5 Add token refresh with expiry display | [ ] | [ ] |
-| 29.6 Implement Disconnect functionality | [ ] | [ ] |
+| 29.1 Add OAuth connection status component | [x] | [x] |
+| 29.2 Implement Connect ETrade button | [x] | [x] |
+| 29.3 Display authorize URL and verifier input | [x] | [x] |
+| 29.4 Implement Complete Authentication | [x] | [x] |
+| 29.5 Add token refresh with expiry display | [x] | [x] |
+| 29.6 Implement Disconnect functionality | [x] | [x] |
 
 ---
 
