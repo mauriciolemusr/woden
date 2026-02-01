@@ -21,6 +21,14 @@ from backend.utils.deduplication import (
     get_deduplicator,
     is_duplicate,
 )
+from backend.utils.encryption import (
+    encrypt,
+    decrypt,
+    encrypt_if_sensitive,
+    decrypt_if_sensitive,
+    is_encryption_configured,
+    EncryptionError,
+)
 
 __all__ = [
     # Fuzzy Match
@@ -36,4 +44,11 @@ __all__ = [
     "DeduplicationResult",
     "get_deduplicator",
     "is_duplicate",
+    # Encryption
+    "encrypt",
+    "decrypt",
+    "encrypt_if_sensitive",
+    "decrypt_if_sensitive",
+    "is_encryption_configured",
+    "EncryptionError",
 ]
