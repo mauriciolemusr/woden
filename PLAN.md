@@ -577,12 +577,12 @@ Build WodenStatus, SourcesPanel, and enhance ChatWindow.
 
 | Task | Description | Status | Verified |
 |------|-------------|--------|----------|
-| 34.1 | Create WodenStatus component | [ ] | [ ] |
-| 34.2 | Integrate WodenStatus into SYSTEM page | [ ] | [ ] |
-| 34.3 | Create SourcesPanel component (MVP mockup) | [ ] | [ ] |
-| 34.4 | Integrate SourcesPanel into INTEL page | [ ] | [ ] |
-| 34.5 | Add chat message types to WebSocket types | [ ] | [ ] |
-| 34.6 | Create composite data hooks | [ ] | [ ] |
+| 34.1 | Create WodenStatus component | [x] | [x] |
+| 34.2 | Integrate WodenStatus into SYSTEM page | [x] | [x] |
+| 34.3 | Create SourcesPanel component (MVP mockup) | [x] | [x] |
+| 34.4 | Integrate SourcesPanel into INTEL page | [x] | [x] |
+| 34.5 | Add chat message types to WebSocket types | [x] | [x] |
+| 34.6 | Create composite data hooks | [x] | [x] |
 
 #### Task 34.1: Create WodenStatus component
 **Files:** `frontend/src/components/status/WodenStatus.tsx`
