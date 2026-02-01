@@ -737,12 +737,12 @@ Fix WhatsApp QR code not displaying (503 error) when connecting via the Config p
 ### Progress Tracker - Deliverable 37
 | Task | Status | Verified |
 |------|--------|----------|
-| 37.1 Create SystemSetting SQLAlchemy model wi | [ ] | [ ] |
-| 37.2 Create Alembic migration 003 for system_ | [ ] | [ ] |
-| 37.3 Create SettingsRepository with get, set, | [ ] | [ ] |
-| 37.4 Add encryption utilities for sensitive c | [ ] | [ ] |
-| 37.5 Update ConfigManager to load from DB on  | [ ] | [ ] |
-| 37.6 Update config_router PUT endpoint to use | [ ] | [ ] |
+| 37.1 Create SystemSetting SQLAlchemy model wi | [x] | [x] |
+| 37.2 Create Alembic migration 003 for system_ | [x] | [x] |
+| 37.3 Create SettingsRepository with get, set, | [x] | [x] |
+| 37.4 Add encryption utilities for sensitive c | [x] | [x] |
+| 37.5 Update ConfigManager to load from DB on  | [x] | [x] |
+| 37.6 Update config_router PUT endpoint to use | [x] | [x] |
 
 ---
 
