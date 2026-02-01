@@ -1341,16 +1341,16 @@ dev = [
 ### Progress Tracker - Deliverable 8
 | Task | Status | Verified |
 |------|--------|----------|
-| 8.1 Set up TypeScript project structure for gateway | [x] | [ ] |
-| 8.2 Implement WebSocket server in `gateway/src/server.ts` | [x] | [ ] |
-| 8.3 Implement WhatsApp client (Baileys) in `gateway/src/whatsapp... | [x] | [ ] |
-| 8.4 Implement WhatsApp QR auth in `gateway/src/whatsapp/qr.ts` | [x] | [ ] |
-| 8.5 Implement Discord bot in `gateway/src/discord/bot.ts` | [x] | [ ] |
-| 8.6 Implement Telegram bot in `gateway/src/telegram/bot.ts` | [x] | [ ] |
-| 8.7 Define message types in `gateway/src/types/messages.ts` | [x] | [ ] |
-| 8.8 Implement message routing in `backend/messaging/router.py` | [x] | [ ] |
-| 8.9 Implement session management in `backend/messaging/session.p... | [x] | [ ] |
-| 8.10 Implement message formatters in `backend/messaging/formatter... | [x] | [ ] |
+| 8.1 Set up TypeScript project structure for gateway | [x] | [x] |
+| 8.2 Implement WebSocket server in `gateway/src/server.ts` | [x] | [x] |
+| 8.3 Implement WhatsApp client (Baileys) in `gateway/src/whatsapp... | [x] | [x] |
+| 8.4 Implement WhatsApp QR auth in `gateway/src/whatsapp/qr.ts` | [x] | [x] |
+| 8.5 Implement Discord bot in `gateway/src/discord/bot.ts` | [x] | [x] |
+| 8.6 Implement Telegram bot in `gateway/src/telegram/bot.ts` | [x] | [x] |
+| 8.7 Define message types in `gateway/src/types/messages.ts` | [x] | [x] |
+| 8.8 Implement message routing in `backend/messaging/router.py` | [x] | [x] |
+| 8.9 Implement session management in `backend/messaging/session.p... | [x] | [x] |
+| 8.10 Implement message formatters in `backend/messaging/formatter... | [x] | [x] |
 
 ---
 
