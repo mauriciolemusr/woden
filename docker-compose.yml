@@ -37,6 +37,8 @@ services:
       - WODEN_ENV=development
       - WODEN_LOG_LEVEL=INFO
       - PYTHONUNBUFFERED=1
+      - DB_HOST=postgres
+      - DB_PASSWORD=${POSTGRES_PASSWORD:-woden_dev_password}
     env_file:
       - .env
     volumes:
@@ -70,10 +72,12 @@ services:
     container_name: woden-gateway
     ports:
       - "18789:18789"
+      - "18790:18790"
     environment:
       - NODE_ENV=development
       - GATEWAY_PORT=18789
-      - BACKEND_URL=http://backend:8765
+      - BACKEND_URL=ws://backend:8765/ws
+      - WHATSAPP_ENABLED=true
     env_file:
       - .env
     volumes:
