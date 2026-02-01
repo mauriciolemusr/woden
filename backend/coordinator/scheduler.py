@@ -5,12 +5,15 @@ This module implements the task scheduler using APScheduler for:
 - 9:25 AM ET: Market preparation (pre-market analysis)
 - 4:00 PM ET: Daily summary generation
 - Friday 5:00 PM ET: Weekly reflection and persona evolution
+
+Integrates with TradingSession model to track session lifecycle and statistics.
 """
 
 import asyncio
 import logging
 from datetime import datetime, time
 from typing import Any, Callable, Coroutine, Optional
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -53,6 +56,8 @@ class WodenScheduler:
     - Market Prep: 9:25 AM ET on trading days
     - Daily Summary: 4:00 PM ET on trading days
     - Weekly Reflection: 5:00 PM ET on Fridays
+
+    Integrates with TradingSession model to track session lifecycle.
     """
 
     def __init__(self):
@@ -66,9 +71,19 @@ class WodenScheduler:
         self._on_daily_summary: Optional[Callable[..., Coroutine[Any, Any, Any]]] = None
         self._on_weekly_reflection: Optional[Callable[..., Coroutine[Any, Any, Any]]] = None
 
+        # Current trading session ID
+        self._current_session_id: Optional[UUID] = None
+
+        # Database session factory (set by caller)
+        self._db_session_factory: Optional[Callable] = None
+
         # Register event listeners
         self._scheduler.add_listener(self._on_job_executed, EVENT_JOB_EXECUTED)
         self._scheduler.add_listener(self._on_job_error, EVENT_JOB_ERROR)
+
+    def set_db_session_factory(self, factory: Callable) -> None:
+        """Set the database session factory for session persistence."""
+        self._db_session_factory = factory
 
     def set_market_calendar(self, calendar: Any) -> None:
         """Set the market calendar for trading day checks."""
@@ -327,7 +342,7 @@ class WodenScheduler:
             return False
 
     async def start(self) -> None:
-        """Start the scheduler."""
+        """Start the scheduler and create a new trading session."""
         if self._started:
             logger.warning("Scheduler already started")
             return
@@ -337,6 +352,9 @@ class WodenScheduler:
         self._started = True
         logger.info("Woden scheduler started")
 
+        # Create a new trading session
+        await self._start_trading_session()
+
         # Log next run times for all tasks
         for name, task in self._tasks.items():
             job = self._scheduler.get_job(name)
@@ -344,14 +362,165 @@ class WodenScheduler:
                 logger.info(f"  {name}: next run at {job.next_run_time}")
 
     async def stop(self) -> None:
-        """Stop the scheduler gracefully."""
+        """Stop the scheduler gracefully and end the trading session."""
         if not self._started:
             return
 
         logger.info("Stopping Woden scheduler...")
+
+        # End the current trading session
+        await self._end_trading_session()
+
         self._scheduler.shutdown(wait=True)
         self._started = False
         logger.info("Woden scheduler stopped")
+
+    async def _start_trading_session(self) -> None:
+        """Create a new trading session in the database."""
+        if self._db_session_factory is None:
+            logger.warning("No database session factory set, skipping session creation")
+            return
+
+        try:
+            from backend.db.models import TradingSessionModel
+            from backend.config import ConfigManager
+
+            config = ConfigManager()
+            mode = config.get_trading_mode()
+
+            async with self._db_session_factory() as db:
+                session = TradingSessionModel(
+                    mode=mode,
+                    stats={
+                        "proposals_generated": 0,
+                        "proposals_confirmed": 0,
+                        "proposals_rejected": 0,
+                        "proposals_expired": 0,
+                        "trades_executed": 0,
+                        "total_pnl": 0.0,
+                        "win_count": 0,
+                        "loss_count": 0,
+                    },
+                    tasks_executed=[],
+                )
+                db.add(session)
+                await db.commit()
+                await db.refresh(session)
+                self._current_session_id = session.id
+                logger.info(f"Started trading session: {session.id}")
+
+        except Exception as e:
+            logger.error(f"Failed to create trading session: {e}")
+
+    async def _end_trading_session(self) -> None:
+        """End the current trading session in the database."""
+        if self._db_session_factory is None or self._current_session_id is None:
+            return
+
+        try:
+            from sqlalchemy import select
+            from backend.db.models import TradingSessionModel
+
+            async with self._db_session_factory() as db:
+                result = await db.execute(
+                    select(TradingSessionModel).where(
+                        TradingSessionModel.id == self._current_session_id
+                    )
+                )
+                session = result.scalar_one_or_none()
+
+                if session:
+                    session.end_time = datetime.now(ET)
+                    await db.commit()
+                    logger.info(f"Ended trading session: {session.id}")
+
+            self._current_session_id = None
+
+        except Exception as e:
+            logger.error(f"Failed to end trading session: {e}")
+
+    async def record_task_execution(
+        self,
+        task_name: str,
+        result: str,
+        duration_ms: Optional[int] = None,
+    ) -> None:
+        """Record a task execution in the current trading session."""
+        if self._db_session_factory is None or self._current_session_id is None:
+            return
+
+        try:
+            from sqlalchemy import select
+            from backend.db.models import TradingSessionModel
+
+            async with self._db_session_factory() as db:
+                result_row = await db.execute(
+                    select(TradingSessionModel).where(
+                        TradingSessionModel.id == self._current_session_id
+                    )
+                )
+                session = result_row.scalar_one_or_none()
+
+                if session:
+                    session.add_task_execution(task_name, result, duration_ms)
+                    await db.commit()
+
+        except Exception as e:
+            logger.error(f"Failed to record task execution: {e}")
+
+    async def update_session_stats(self, stat_updates: dict[str, Any]) -> None:
+        """Update statistics in the current trading session."""
+        if self._db_session_factory is None or self._current_session_id is None:
+            return
+
+        try:
+            from sqlalchemy import select
+            from backend.db.models import TradingSessionModel
+
+            async with self._db_session_factory() as db:
+                result = await db.execute(
+                    select(TradingSessionModel).where(
+                        TradingSessionModel.id == self._current_session_id
+                    )
+                )
+                session = result.scalar_one_or_none()
+
+                if session:
+                    for key, value in stat_updates.items():
+                        session.update_stat(key, value)
+                    await db.commit()
+
+        except Exception as e:
+            logger.error(f"Failed to update session stats: {e}")
+
+    async def increment_session_stat(self, stat_name: str, amount: int = 1) -> None:
+        """Increment a statistic in the current trading session."""
+        if self._db_session_factory is None or self._current_session_id is None:
+            return
+
+        try:
+            from sqlalchemy import select
+            from backend.db.models import TradingSessionModel
+
+            async with self._db_session_factory() as db:
+                result = await db.execute(
+                    select(TradingSessionModel).where(
+                        TradingSessionModel.id == self._current_session_id
+                    )
+                )
+                session = result.scalar_one_or_none()
+
+                if session:
+                    session.increment_stat(stat_name, amount)
+                    await db.commit()
+
+        except Exception as e:
+            logger.error(f"Failed to increment session stat: {e}")
+
+    @property
+    def current_session_id(self) -> Optional[UUID]:
+        """Get the current trading session ID."""
+        return self._current_session_id
 
     @property
     def is_running(self) -> bool:

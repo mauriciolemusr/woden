@@ -3,14 +3,19 @@ Woden Trading Assistant - Configuration Router API
 
 REST API endpoints for system configuration management.
 """
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any, Optional
+from uuid import UUID
 import logging
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import ConfigManager
+from backend.db.connection import get_db_session
+from backend.db.models import NotificationPreferencesModel
+from backend.db.repositories.settings_repo import SettingsRepository
 
 
 logger = logging.getLogger(__name__)
@@ -71,6 +76,45 @@ class SyncTriggerResponse(BaseModel):
     triggered_at: datetime
     message: str
     details: Optional[dict[str, Any]] = None
+
+
+class NotificationPreferencesRequest(BaseModel):
+    """Request to update notification preferences."""
+    whatsapp_enabled: Optional[bool] = None
+    discord_enabled: Optional[bool] = None
+    telegram_enabled: Optional[bool] = None
+    quiet_hours_enabled: Optional[bool] = None
+    quiet_hours_start: Optional[str] = Field(None, description="Time in HH:MM format")
+    quiet_hours_end: Optional[str] = Field(None, description="Time in HH:MM format")
+    whatsapp_settings: Optional[dict[str, Any]] = None
+    discord_settings: Optional[dict[str, Any]] = None
+    telegram_settings: Optional[dict[str, Any]] = None
+    notify_proposals: Optional[bool] = None
+    notify_fills: Optional[bool] = None
+    notify_stop_triggers: Optional[bool] = None
+    notify_daily_summary: Optional[bool] = None
+
+
+class NotificationPreferencesResponse(BaseModel):
+    """Response containing notification preferences."""
+    id: UUID
+    whatsapp_enabled: bool
+    discord_enabled: bool
+    telegram_enabled: bool
+    quiet_hours_enabled: bool
+    quiet_hours_start: Optional[str] = None
+    quiet_hours_end: Optional[str] = None
+    whatsapp_settings: dict[str, Any]
+    discord_settings: dict[str, Any]
+    telegram_settings: dict[str, Any]
+    notify_proposals: bool
+    notify_fills: bool
+    notify_stop_triggers: bool
+    notify_daily_summary: bool
+    enabled_channels: list[str]
+
+    class Config:
+        from_attributes = True
 
 
 # Dependency injection
@@ -274,3 +318,128 @@ async def get_environment_info(
         "is_live_trading": config.is_live_trading(),
         "trading_mode": config.get_trading_mode(),
     }
+
+
+# =========================================================================
+# Notification Preferences Endpoints
+# =========================================================================
+
+def _model_to_response(prefs: NotificationPreferencesModel) -> NotificationPreferencesResponse:
+    """Convert NotificationPreferencesModel to response."""
+    return NotificationPreferencesResponse(
+        id=prefs.id,
+        whatsapp_enabled=prefs.whatsapp_enabled,
+        discord_enabled=prefs.discord_enabled,
+        telegram_enabled=prefs.telegram_enabled,
+        quiet_hours_enabled=prefs.quiet_hours_enabled,
+        quiet_hours_start=prefs.quiet_hours_start.strftime("%H:%M") if prefs.quiet_hours_start else None,
+        quiet_hours_end=prefs.quiet_hours_end.strftime("%H:%M") if prefs.quiet_hours_end else None,
+        whatsapp_settings=prefs.whatsapp_settings or {},
+        discord_settings=prefs.discord_settings or {},
+        telegram_settings=prefs.telegram_settings or {},
+        notify_proposals=prefs.notify_proposals,
+        notify_fills=prefs.notify_fills,
+        notify_stop_triggers=prefs.notify_stop_triggers,
+        notify_daily_summary=prefs.notify_daily_summary,
+        enabled_channels=prefs.get_enabled_channels(),
+    )
+
+
+@router.get("/notifications", response_model=NotificationPreferencesResponse)
+async def get_notification_preferences(
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Get notification preferences.
+
+    Returns the current notification channel settings.
+    Creates default preferences if none exist.
+    """
+    from sqlalchemy import select
+
+    # Get or create notification preferences (singleton pattern)
+    result = await db.execute(
+        select(NotificationPreferencesModel).limit(1)
+    )
+    prefs = result.scalar_one_or_none()
+
+    if prefs is None:
+        # Create default preferences
+        prefs = NotificationPreferencesModel()
+        db.add(prefs)
+        await db.commit()
+        await db.refresh(prefs)
+
+    return _model_to_response(prefs)
+
+
+@router.put("/notifications", response_model=NotificationPreferencesResponse)
+async def update_notification_preferences(
+    request: NotificationPreferencesRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Update notification preferences.
+
+    Only updates fields that are provided in the request.
+    """
+    from sqlalchemy import select
+
+    # Get or create notification preferences
+    result = await db.execute(
+        select(NotificationPreferencesModel).limit(1)
+    )
+    prefs = result.scalar_one_or_none()
+
+    if prefs is None:
+        prefs = NotificationPreferencesModel()
+        db.add(prefs)
+
+    # Update only provided fields
+    if request.whatsapp_enabled is not None:
+        prefs.whatsapp_enabled = request.whatsapp_enabled
+    if request.discord_enabled is not None:
+        prefs.discord_enabled = request.discord_enabled
+    if request.telegram_enabled is not None:
+        prefs.telegram_enabled = request.telegram_enabled
+    if request.quiet_hours_enabled is not None:
+        prefs.quiet_hours_enabled = request.quiet_hours_enabled
+    if request.quiet_hours_start is not None:
+        try:
+            hours, minutes = map(int, request.quiet_hours_start.split(":"))
+            prefs.quiet_hours_start = time(hours, minutes)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid quiet_hours_start format. Use HH:MM"
+            )
+    if request.quiet_hours_end is not None:
+        try:
+            hours, minutes = map(int, request.quiet_hours_end.split(":"))
+            prefs.quiet_hours_end = time(hours, minutes)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid quiet_hours_end format. Use HH:MM"
+            )
+    if request.whatsapp_settings is not None:
+        prefs.whatsapp_settings = request.whatsapp_settings
+    if request.discord_settings is not None:
+        prefs.discord_settings = request.discord_settings
+    if request.telegram_settings is not None:
+        prefs.telegram_settings = request.telegram_settings
+    if request.notify_proposals is not None:
+        prefs.notify_proposals = request.notify_proposals
+    if request.notify_fills is not None:
+        prefs.notify_fills = request.notify_fills
+    if request.notify_stop_triggers is not None:
+        prefs.notify_stop_triggers = request.notify_stop_triggers
+    if request.notify_daily_summary is not None:
+        prefs.notify_daily_summary = request.notify_daily_summary
+
+    await db.commit()
+    await db.refresh(prefs)
+
+    logger.info(f"Notification preferences updated: {prefs.get_enabled_channels()}")
+
+    return _model_to_response(prefs)

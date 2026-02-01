@@ -1095,11 +1095,11 @@ Active context flushed to daily log before session ends
 ### Progress Tracker - Deliverable 41
 | Task | Status | Verified |
 |------|--------|----------|
-| 41.1 Audit all data elements in frontend/back | [ ] | [ ] |
-| 41.2 Create NotificationPreferences model for | [ ] | [ ] |
-| 41.3 Create TradingSession model for tracking | [ ] | [ ] |
-| 41.4 Add migration for notification_preferenc | [ ] | [ ] |
-| 41.5 Update relevant routers to use new model | [ ] | [ ] |
+| 41.1 Audit all data elements in frontend/back | [x] | [x] |
+| 41.2 Create NotificationPreferences model for | [x] | [x] |
+| 41.3 Create TradingSession model for tracking | [x] | [x] |
+| 41.4 Add migration for notification_preferenc | [x] | [x] |
+| 41.5 Update relevant routers to use new model | [x] | [x] |
 
 ---
 
