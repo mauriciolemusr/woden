@@ -5,6 +5,8 @@ Repository for trade proposal and trade entry database operations.
 """
 
 from datetime import datetime
+from decimal import Decimal
+from typing import Any, Optional
 from uuid import UUID
 
 from sqlalchemy import select
@@ -135,6 +137,29 @@ class TradeRepository(BaseRepository[TradeProposalModel]):
         """
         return await self.get_by_status("proposed")
 
+    async def mark_confirmed(
+        self,
+        proposal_id: UUID,
+        confirmation_source: str,
+        confirmed_at: Optional[datetime] = None,
+    ) -> TradeProposalModel | None:
+        """
+        Update a proposal with confirmation metadata.
+
+        Args:
+            proposal_id: The proposal UUID.
+            confirmation_source: 'ui' or 'whatsapp'.
+            confirmed_at: Timestamp of confirmation.
+
+        Returns:
+            Updated proposal or None if not found.
+        """
+        return await self.update(proposal_id, {
+            "status": "confirmed",
+            "confirmation_source": confirmation_source,
+            "confirmed_at": confirmed_at or datetime.utcnow(),
+        })
+
 
 class TradeEntryRepository(BaseRepository[TradeEntryModel]):
     """
@@ -184,3 +209,47 @@ class TradeEntryRepository(BaseRepository[TradeEntryModel]):
             .order_by(TradeEntryModel.filled_at.desc())
         )
         return list(result.scalars().all())
+
+    async def log_trade_execution(
+        self,
+        proposal_id: UUID,
+        actual_entry_price: Decimal,
+        actual_quantity: int,
+        filled_at: datetime,
+        confirmation_source: str = "ui",
+        confirmed_at: Optional[datetime] = None,
+        proposal_context: Optional[dict[str, Any]] = None,
+        slippage_cents: Optional[Decimal] = None,
+    ) -> TradeEntryModel:
+        """
+        Create a fully-logged trade entry with confirmation and slippage data.
+
+        Combines entry creation with the 4.6 logging fields in one atomic call.
+
+        Args:
+            proposal_id: UUID of the trade proposal.
+            actual_entry_price: Fill price from the broker.
+            actual_quantity: Shares filled.
+            filled_at: When the fill occurred.
+            confirmation_source: 'ui' or 'whatsapp'.
+            confirmed_at: When the user confirmed. Defaults to filled_at.
+            proposal_context: Full proposal snapshot as JSONB dict.
+            slippage_cents: (fill - proposed) * 100 in cents.
+
+        Returns:
+            The persisted TradeEntryModel.
+        """
+        entry = TradeEntryModel(
+            proposal_id=proposal_id,
+            actual_entry_price=actual_entry_price,
+            actual_quantity=actual_quantity,
+            filled_at=filled_at,
+            confirmation_source=confirmation_source,
+            confirmed_at=confirmed_at or filled_at,
+            proposal_context=proposal_context,
+            slippage_cents=slippage_cents,
+        )
+        self.session.add(entry)
+        await self.session.flush()
+        await self.session.refresh(entry)
+        return entry

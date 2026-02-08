@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 import uuid
 
-from sqlalchemy import ForeignKey, Numeric, String, Text
+from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -55,6 +55,14 @@ class TradeProposalModel(Base, UUIDMixin, TimestampMixin):
     # Deduplication fingerprint
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
 
+    # Confirmation tracking
+    confirmation_source: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True
+    )  # 'ui' | 'whatsapp'
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     # Relationships
     trade_entries: Mapped[list["TradeEntryModel"]] = relationship(
         "TradeEntryModel", back_populates="proposal", cascade="all, delete-orphan"
@@ -95,6 +103,22 @@ class TradeEntryModel(Base, UUIDMixin):
 
     # Timestamp when order was filled
     filled_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    # Confirmation tracking
+    confirmation_source: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True
+    )  # 'ui' | 'whatsapp'
+    confirmed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Full proposal snapshot at confirmation time
+    proposal_context: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+
+    # Slippage: (fill_price - proposed_price) * 100, in cents
+    slippage_cents: Mapped[Optional[Decimal]] = mapped_column(
+        Numeric(precision=10, scale=2), nullable=True
+    )
 
     # Relationship back to proposal
     proposal: Mapped["TradeProposalModel"] = relationship(

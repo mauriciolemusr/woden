@@ -4,10 +4,11 @@ Woden Trading Assistant - Order Execution
 Handles order execution flow from confirmed proposal to broker submission.
 """
 import asyncio
-from dataclasses import dataclass
-from datetime import datetime
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Awaitable, Optional, Protocol, runtime_checkable
 import logging
 
 from backend.models import (
@@ -18,6 +19,9 @@ from backend.trading.state_machine import OrderStateMachine, OrderState, StateTr
 
 
 logger = logging.getLogger(__name__)
+
+# Type alias for the WebSocket broadcast callback
+BroadcastFn = Callable[[str, dict[str, Any]], Awaitable[None]]
 
 
 class ExecutionError(Exception):
@@ -48,6 +52,10 @@ class ExecutionResult:
     trade_entry: Optional[TradeEntry] = None
     error_message: Optional[str] = None
     broker_order_id: Optional[str] = None
+    confirmation_source: Optional[str] = None  # 'ui' | 'whatsapp'
+    confirmed_at: Optional[datetime] = None
+    proposal_context: Optional[dict] = None
+    slippage_cents: Optional[Decimal] = None
 
 
 @runtime_checkable
@@ -210,12 +218,14 @@ class ExecutionEngine:
         broker: BrokerClient,
         account_id: str,
         trading_mode: TradingMode = TradingMode.PAPER,
+        broadcast: BroadcastFn | None = None,
     ):
         self._broker = broker
         self._account_id = account_id
         self._trading_mode = trading_mode
         self._orders: dict[str, Order] = {}
         self._states: dict[str, OrderState] = {}
+        self._broadcast = broadcast
 
     @property
     def trading_mode(self) -> TradingMode:
@@ -521,3 +531,147 @@ class ExecutionEngine:
             entry_time=order.filled_at or datetime.utcnow(),
             entry_commission=sum(f.commission for f in order.fills),
         )
+
+    async def execute_and_log(
+        self,
+        proposal: TradeProposal,
+        confirmation_source: str = "ui",
+        skip_preview: bool = False,
+    ) -> ExecutionResult:
+        """
+        Execute a trade and produce a fully-logged ExecutionResult.
+
+        Wraps execute() with:
+        - confirmation metadata (source, timestamp)
+        - proposal context snapshot (full reasoning, market state)
+        - slippage calculation
+        - post-trade WebSocket broadcast to conversation feed
+
+        Args:
+            proposal: Confirmed trade proposal
+            confirmation_source: 'ui' or 'whatsapp'
+            skip_preview: Skip the preview step
+
+        Returns:
+            ExecutionResult enriched with logging fields
+        """
+        confirmed_at = datetime.now(timezone.utc)
+
+        # Snapshot the proposal context before execution
+        proposal_context = _build_proposal_context(proposal)
+
+        result = await self.execute(proposal, skip_preview=skip_preview)
+
+        # Enrich result with confirmation metadata
+        result.confirmation_source = confirmation_source
+        result.confirmed_at = confirmed_at
+        result.proposal_context = proposal_context
+
+        # Calculate slippage if we have a fill and a proposed price
+        if result.success and result.order:
+            fill_price = result.order.average_fill_price
+            proposed_price = proposal.entry_price_at_proposal or proposal.limit_price
+            if fill_price and proposed_price:
+                result.slippage_cents = (fill_price - proposed_price) * 100
+
+        # Broadcast post-trade summary to conversation feed
+        if self._broadcast:
+            try:
+                await self._broadcast_trade_summary(result, proposal)
+            except Exception as e:
+                logger.warning(f"Failed to broadcast trade summary: {e}")
+
+        return result
+
+    async def _broadcast_trade_summary(
+        self,
+        result: ExecutionResult,
+        proposal: TradeProposal,
+    ) -> None:
+        """Send a post-trade summary event via WebSocket."""
+        if not self._broadcast:
+            return
+
+        if result.success and result.order:
+            side_str = proposal.side.value.upper()
+            fill_price = result.order.average_fill_price or Decimal("0")
+            slippage_str = ""
+            if result.slippage_cents is not None:
+                direction = "+" if result.slippage_cents > 0 else ""
+                slippage_str = f" | slippage: {direction}{result.slippage_cents:.0f}c"
+
+            summary = (
+                f"Trade executed: {side_str} {proposal.quantity} {proposal.symbol} "
+                f"@ ${fill_price:.2f}{slippage_str} "
+                f"[{result.confirmation_source}]"
+            )
+            payload = {
+                "summary": summary,
+                "symbol": proposal.symbol,
+                "side": proposal.side.value,
+                "quantity": proposal.quantity,
+                "fill_price": str(fill_price),
+                "slippage_cents": str(result.slippage_cents) if result.slippage_cents else None,
+                "confirmation_source": result.confirmation_source,
+                "broker_order_id": result.broker_order_id,
+                "trading_mode": self._trading_mode.value,
+            }
+        else:
+            summary = (
+                f"Trade failed: {proposal.side.value.upper()} {proposal.quantity} "
+                f"{proposal.symbol} — {result.error_message}"
+            )
+            payload = {
+                "summary": summary,
+                "symbol": proposal.symbol,
+                "error": result.error_message,
+            }
+
+        await self._broadcast("trade_executed", payload)
+
+
+def _build_proposal_context(proposal: TradeProposal) -> dict[str, Any]:
+    """
+    Snapshot the full proposal as a JSONB-safe dict.
+
+    Captures reasoning, confidence, market state at proposal time —
+    everything needed to review the decision later.
+    """
+    ctx: dict[str, Any] = {
+        "proposal_id": proposal.id,
+        "symbol": proposal.symbol,
+        "side": proposal.side.value,
+        "order_type": proposal.order_type.value,
+        "quantity": proposal.quantity,
+        "limit_price": str(proposal.limit_price) if proposal.limit_price else None,
+        "stop_price": str(proposal.stop_price) if proposal.stop_price else None,
+        "entry_price_at_proposal": str(proposal.entry_price_at_proposal) if proposal.entry_price_at_proposal else None,
+        "trigger_type": proposal.trigger_type.value,
+        "created_at": proposal.created_at.isoformat() if proposal.created_at else None,
+    }
+
+    if proposal.rationale:
+        ctx["rationale"] = {
+            "thesis": proposal.rationale.thesis,
+            "catalysts": proposal.rationale.catalysts,
+            "risks": proposal.rationale.risks,
+            "confidence": str(proposal.rationale.confidence),
+            "strategy_name": proposal.rationale.strategy_name,
+        }
+
+    if proposal.stop_loss:
+        ctx["stop_loss"] = {
+            "stop_type": proposal.stop_loss.stop_type.value,
+            "price": str(proposal.stop_loss.price) if proposal.stop_loss.price else None,
+        }
+
+    if proposal.take_profit:
+        ctx["take_profit"] = {
+            "take_profit_type": proposal.take_profit.take_profit_type.value,
+            "targets": [
+                {"price": str(t.price), "percentage": str(t.percentage)}
+                for t in proposal.take_profit.targets
+            ],
+        }
+
+    return ctx
