@@ -1,6 +1,9 @@
-import dynamic from 'next/dynamic';
+import nextDynamic from 'next/dynamic';
 
-const HomeClient = dynamic(() => import('@/components/layout/HomeClient'), {
+// Skip static prerendering — this page requires client-side WebSocket
+export const dynamic = 'force-dynamic';
+
+const HomeClient = nextDynamic(() => import('@/components/layout/HomeClient'), {
   ssr: false,
 });
 
