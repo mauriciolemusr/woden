@@ -1,33 +1,43 @@
 import type { Metadata } from 'next';
-import { ClientLayout } from './ClientLayout';
+import localFont from 'next/font/local';
+import '@/styles/globals.css';
 
-// Force dynamic rendering for all pages to prevent SSG issues with client-side stores
-export const dynamic = 'force-dynamic';
+const inter = localFont({
+  src: [
+    {
+      path: '../../node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../../node_modules/@fontsource/inter/files/inter-latin-500-normal.woff2',
+      weight: '500',
+      style: 'normal',
+    },
+    {
+      path: '../../node_modules/@fontsource/inter/files/inter-latin-600-normal.woff2',
+      weight: '600',
+      style: 'normal',
+    },
+  ],
+  variable: '--font-inter',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
-  title: 'WODEN Trading Terminal',
-  description: 'AI-powered trading assistant terminal',
+  title: 'Woden',
+  description: 'AI trading partner',
 };
 
-/**
- * RootLayout - Server-side layout component
- *
- * Wraps all pages with the ClientLayout which provides:
- * - Keyboard navigation context
- * - Terminal frame (Header, Navigation, StatusBar)
- * - Help overlay and command line overlays
- */
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
-      <body className="bg-terminal-bg text-terminal-text font-mono antialiased overflow-hidden">
-        <ClientLayout>
-          {children}
-        </ClientLayout>
+    <html lang="en" className={`dark ${inter.variable}`}>
+      <body className="bg-woden-bg text-woden-text font-sans antialiased">
+        {children}
       </body>
     </html>
   );
