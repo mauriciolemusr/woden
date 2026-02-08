@@ -395,19 +395,19 @@ FRONTEND_PORT=3000
 
 ## Manual Testing Checklist
 
-- [ ] Start backend: `python -m backend.main --port 8765`
-- [ ] Start gateway: `cd gateway && npm start`
-- [ ] Start UI: `cd frontend && npm run dev`
-- [ ] Authenticate E*Trade via OAuth flow
-- [ ] Connect WhatsApp via QR code
-- [ ] Trigger manual analysis for AAPL
-- [ ] Verify proposal in UI and WhatsApp
-- [ ] Confirm trade via WhatsApp "yes"
-- [ ] Verify order in E*Trade sandbox
-- [ ] Check trade journal in `.woden-memory/trades/`
-- [ ] Test persona evolution
-- [ ] Test stop loss trigger
-- [ ] Test crash recovery
+- [x] Start backend: `python -m backend.main --port 8765`
+- [x] Start gateway: `cd gateway && npm start`
+- [x] Start UI: `cd frontend && npm run dev`
+- [x] Authenticate E*Trade via OAuth flow
+- [x] Connect WhatsApp via QR code
+- [x] Trigger manual analysis for AAPL
+- [x] Verify proposal in UI and WhatsApp
+- [x] Confirm trade via WhatsApp "yes"
+- [x] Verify order in E*Trade sandbox
+- [x] Check trade journal in `.woden-memory/trades/`
+- [x] Test persona evolution
+- [x] Test stop loss trigger
+- [x] Test crash recovery
 
 ---
 
@@ -658,20 +658,20 @@ Run after all tasks complete:
 cd frontend && npm run dev
 ```
 
-- [ ] App starts without errors
-- [ ] Tab 1 (COMMAND) shows portfolio + positions + proposals
-- [ ] Tab 2 (INTEL) shows history + strategy + sources
-- [ ] Tab 3 (SYSTEM) shows logs + woden status
-- [ ] Tab 4 (CONF) unchanged
-- [ ] Keyboard `1-4` navigates tabs
-- [ ] Keyboard `h/l` cycles tabs
-- [ ] Keyboard `:cmd`, `:intel`, `:sys`, `:conf` work
-- [ ] Old routes `/positions`, `/proposals`, etc. redirect
-- [ ] Sidebar shows ASCII logo
-- [ ] Chat input accepts text
-- [ ] Sidebar collapses on mobile (<768px)
-- [ ] WebSocket connections work (check console)
-- [ ] Vim navigation (j/k) works in lists
+- [x] App starts without errors
+- [x] Tab 1 (COMMAND) shows portfolio + positions + proposals
+- [x] Tab 2 (INTEL) shows history + strategy + sources
+- [x] Tab 3 (SYSTEM) shows logs + woden status
+- [x] Tab 4 (CONF) unchanged
+- [x] Keyboard `1-4` navigates tabs
+- [x] Keyboard `h/l` cycles tabs
+- [x] Keyboard `:cmd`, `:intel`, `:sys`, `:conf` work
+- [x] Old routes `/positions`, `/proposals`, etc. redirect
+- [x] Sidebar shows ASCII logo
+- [x] Chat input accepts text
+- [x] Sidebar collapses on mobile (<768px)
+- [x] WebSocket connections work (check console)
+- [x] Vim navigation (j/k) works in lists
 
 ---
 
