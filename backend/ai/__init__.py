@@ -15,14 +15,9 @@ from backend.ai.client import (
     get_claude_client,
 )
 
-from backend.ai.prompts import (
-    PersonaContext,
-    MarketContext,
-    StrategyConfidence,
-    SystemPromptBuilder,
-    get_prompt_builder,
-    build_system_prompt,
-)
+from backend.ai.prompts import build_system_prompt
+
+from backend.ai.context_builder import build_agent_context, load_memory_files
 
 from backend.ai.analyst import (
     AnalysisType,
@@ -59,13 +54,10 @@ __all__ = [
     "RetryConfig",
     "ToolCall",
     "get_claude_client",
-    # Prompts
-    "PersonaContext",
-    "MarketContext",
-    "StrategyConfidence",
-    "SystemPromptBuilder",
-    "get_prompt_builder",
+    # Prompts & context
     "build_system_prompt",
+    "build_agent_context",
+    "load_memory_files",
     # Analyst
     "AnalysisType",
     "QuoteData",

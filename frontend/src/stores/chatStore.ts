@@ -1,21 +1,69 @@
 import { create } from 'zustand';
 
-interface ChatMessage {
+export interface ToolCall {
   id: string;
-  role: 'user' | 'assistant';
+  name: string;
+  inputSummary: string;
+  resultSummary?: string;
+  status: 'running' | 'completed' | 'error';
+  startedAt: number;
+  completedAt?: number;
+}
+
+export interface Message {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
   content: string;
-  timestamp: number;
+  messageType?: 'text' | 'tool_use' | 'thinking' | 'error';
+  toolCalls?: ToolCall[];
+  metadata?: Record<string, unknown>;
+  createdAt: number;
 }
 
 interface ChatState {
-  messages: ChatMessage[];
-  addMessage: (message: ChatMessage) => void;
-  clearMessages: () => void;
+  messages: Message[];
+  isLoading: boolean;
+
+  addMessage: (message: Message) => void;
+  updateMessage: (id: string, updates: Partial<Message>) => void;
+  setMessages: (messages: Message[]) => void;
+  setLoading: (loading: boolean) => void;
+
+  fetchHistory: () => Promise<void>;
 }
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8765';
 
 export const useChatStore = create<ChatState>((set) => ({
   messages: [],
+  isLoading: false,
+
   addMessage: (message) =>
     set((state) => ({ messages: [...state.messages, message] })),
-  clearMessages: () => set({ messages: [] }),
+
+  updateMessage: (id, updates) =>
+    set((state) => ({
+      messages: state.messages.map((m) =>
+        m.id === id ? { ...m, ...updates } : m,
+      ),
+    })),
+
+  setMessages: (messages) => set({ messages }),
+
+  setLoading: (loading) => set({ isLoading: loading }),
+
+  fetchHistory: async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/chat/history`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        set({ messages: data });
+      }
+    } catch {
+      // API not available yet — start with empty history
+    }
+  },
 }));
+
+export default useChatStore;

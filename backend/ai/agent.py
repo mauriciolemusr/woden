@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Awaitable
 
 from backend.ai.client import ClaudeClient, ClaudeResponse, ToolCall
+from backend.ai.context_builder import build_agent_context
 from backend.ai.prompts import build_system_prompt
 
 logger = logging.getLogger(__name__)
@@ -81,13 +82,16 @@ async def run_agent(
         if on_event:
             await on_event(event)
 
-    # Build system prompt with injected context
-    system_prompt = build_system_prompt(
-        persona=context.get("persona"),
-        strategies=context.get("strategies"),
-        market=context.get("market"),
-        memories=context.get("memories"),
+    # Build dynamic context string, then assemble the system prompt
+    context_str = await build_agent_context(
+        positions=context.get("positions"),
+        account=context.get("account"),
+        market_state=context.get("market_state"),
+        memory_files=context.get("memory_files"),
+        recent_pnl=context.get("recent_pnl"),
     )
+    tool_names = [t["name"] for t in tools] if tools else None
+    system_prompt = build_system_prompt(context=context_str, tool_names=tool_names)
 
     # Build messages: conversation history + new user message
     messages: list[dict] = list(conversation_history)

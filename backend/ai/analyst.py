@@ -14,15 +14,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from backend.ai.client import ClaudeClient, ClaudeResponse
-from backend.ai.prompts import (
-    MarketContext,
-    MemoryEntry,
-    PersonaContext,
-    StrategyConfidence,
-    SystemPromptBuilder,
-    fetch_memories_for_analysis,
-    get_prompt_builder,
-)
+from backend.ai.prompts import build_system_prompt
 
 if TYPE_CHECKING:
     from backend.db.repositories.memory_repo import MemoryRepository
@@ -156,17 +148,14 @@ class MarketAnalyst:
     def __init__(
         self,
         client: ClaudeClient,
-        prompt_builder: SystemPromptBuilder | None = None,
     ):
         """
         Initialize the market analyst.
 
         Args:
             client: Claude API client.
-            prompt_builder: Optional prompt builder (uses default if None).
         """
         self.client = client
-        self.prompt_builder = prompt_builder or get_prompt_builder()
 
     def _format_quote(self, quote: QuoteData) -> str:
         """Format a quote for the prompt."""
@@ -327,28 +316,19 @@ Important:
     async def analyze(
         self,
         request: AnalysisRequest,
-        persona: PersonaContext | None = None,
-        strategies: list[StrategyConfidence] | None = None,
-        market: MarketContext | None = None,
+        context: str = "",
     ) -> ClaudeResponse:
         """
         Perform market analysis.
 
         Args:
             request: Analysis request with market data.
-            persona: Current persona context.
-            strategies: Strategy confidence scores.
-            market: Current market conditions.
+            context: Dynamic context string from context_builder.
 
         Returns:
             ClaudeResponse with the analysis result.
         """
-        # Build system prompt with context
-        system_prompt = self.prompt_builder.build(
-            persona=persona,
-            strategies=strategies,
-            market=market,
-        )
+        system_prompt = build_system_prompt(context=context)
 
         # Build analysis prompt
         user_message = self._build_analysis_prompt(request)
@@ -376,22 +356,16 @@ Important:
         self,
         quotes: list[QuoteData],
         indicators: list[IndicatorData],
-        persona: PersonaContext | None = None,
-        strategies: list[StrategyConfidence] | None = None,
-        market: MarketContext | None = None,
+        context: str = "",
     ) -> ClaudeResponse:
-        """
-        Scan multiple symbols for trading opportunities.
-
-        Convenience method for opportunity scanning.
-        """
+        """Scan multiple symbols for trading opportunities."""
         request = AnalysisRequest(
             analysis_type=AnalysisType.OPPORTUNITY_SCAN,
             symbols=[q.symbol for q in quotes],
             quotes=quotes,
             indicators=indicators,
         )
-        return await self.analyze(request, persona, strategies, market)
+        return await self.analyze(request, context)
 
     async def deep_dive(
         self,
@@ -399,15 +373,9 @@ Important:
         quote: QuoteData,
         indicators: IndicatorData,
         additional_context: str | None = None,
-        persona: PersonaContext | None = None,
-        strategies: list[StrategyConfidence] | None = None,
-        market: MarketContext | None = None,
+        context: str = "",
     ) -> ClaudeResponse:
-        """
-        Perform deep analysis on a single symbol.
-
-        Convenience method for symbol analysis.
-        """
+        """Perform deep analysis on a single symbol."""
         request = AnalysisRequest(
             analysis_type=AnalysisType.SYMBOL_DEEP_DIVE,
             symbols=[symbol],
@@ -415,28 +383,22 @@ Important:
             indicators=[indicators],
             additional_context=additional_context,
         )
-        return await self.analyze(request, persona, strategies, market)
+        return await self.analyze(request, context)
 
     async def review_positions(
         self,
         positions: list[PositionData],
         quotes: list[QuoteData],
-        persona: PersonaContext | None = None,
-        strategies: list[StrategyConfidence] | None = None,
-        market: MarketContext | None = None,
+        context: str = "",
     ) -> ClaudeResponse:
-        """
-        Review current portfolio positions.
-
-        Convenience method for position review.
-        """
+        """Review current portfolio positions."""
         request = AnalysisRequest(
             analysis_type=AnalysisType.POSITION_REVIEW,
             symbols=[p.symbol for p in positions],
             positions=positions,
             quotes=quotes,
         )
-        return await self.analyze(request, persona, strategies, market)
+        return await self.analyze(request, context)
 
     async def analyze_exit(
         self,
@@ -444,87 +406,19 @@ Important:
         quote: QuoteData,
         indicators: IndicatorData,
         reason: str | None = None,
-        persona: PersonaContext | None = None,
-        strategies: list[StrategyConfidence] | None = None,
-        market: MarketContext | None = None,
+        context: str = "",
     ) -> ClaudeResponse:
-        """
-        Analyze exit timing for a position.
-
-        Convenience method for exit analysis.
-        """
-        context = reason if reason else "Evaluate whether to hold, take profits, or cut losses."
+        """Analyze exit timing for a position."""
+        extra = reason if reason else "Evaluate whether to hold, take profits, or cut losses."
         request = AnalysisRequest(
             analysis_type=AnalysisType.EXIT_ANALYSIS,
             symbols=[position.symbol],
             positions=[position],
             quotes=[quote],
             indicators=[indicators],
-            additional_context=context,
+            additional_context=extra,
         )
-        return await self.analyze(request, persona, strategies, market)
-
-    async def analyze_with_memory(
-        self,
-        request: AnalysisRequest,
-        memory_repo: "MemoryRepository",
-        persona: PersonaContext | None = None,
-        strategies: list[StrategyConfidence] | None = None,
-        market: MarketContext | None = None,
-    ) -> ClaudeResponse:
-        """
-        Perform market analysis with memory context injection.
-
-        This method fetches relevant memories from the database and
-        includes them in the system prompt for context-aware analysis.
-
-        Args:
-            request: Analysis request with market data.
-            memory_repo: MemoryRepository for fetching memories.
-            persona: Current persona context.
-            strategies: Strategy confidence scores.
-            market: Current market conditions.
-
-        Returns:
-            ClaudeResponse with the analysis result.
-        """
-        # Fetch relevant memories for the symbols being analyzed
-        memories = await fetch_memories_for_analysis(
-            memory_repo=memory_repo,
-            symbols=request.symbols,
-            include_general=True,
-            limit_per_category=5,
-        )
-
-        # Build system prompt with memories
-        system_prompt = self.prompt_builder.build(
-            persona=persona,
-            strategies=strategies,
-            market=market,
-            memories=memories,
-        )
-
-        # Build analysis prompt
-        user_message = self._build_analysis_prompt(request)
-
-        logger.info(
-            f"Starting {request.analysis_type.value} analysis for "
-            f"{len(request.symbols)} symbols with {len(memories)} memories"
-        )
-
-        # Get Claude's analysis
-        response = await self.client.complete(
-            system_prompt=system_prompt,
-            user_message=user_message,
-            temperature=0.7,
-        )
-
-        logger.info(
-            f"Analysis complete: {response.total_tokens} tokens, "
-            f"{response.latency_ms:.0f}ms"
-        )
-
-        return response
+        return await self.analyze(request, context)
 
 
 async def write_analysis_insight_memory(
