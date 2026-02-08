@@ -11,6 +11,7 @@ from backend.ai.client import (
     ClaudeRateLimitError,
     ClaudeResponse,
     RetryConfig,
+    ToolCall,
     get_claude_client,
 )
 
@@ -32,6 +33,12 @@ from backend.ai.analyst import (
     MarketAnalyst,
 )
 
+from backend.ai.agent import (
+    AgentEvent,
+    AgentResult,
+    run_agent,
+)
+
 from backend.ai.extractor import (
     ResponseExtractor,
     ExtractionError,
@@ -50,6 +57,7 @@ __all__ = [
     "ClaudeRateLimitError",
     "ClaudeResponse",
     "RetryConfig",
+    "ToolCall",
     "get_claude_client",
     # Prompts
     "PersonaContext",
@@ -65,6 +73,10 @@ __all__ = [
     "PositionData",
     "AnalysisRequest",
     "MarketAnalyst",
+    # Agent
+    "AgentEvent",
+    "AgentResult",
+    "run_agent",
     # Extractor
     "ResponseExtractor",
     "ExtractionError",

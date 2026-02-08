@@ -12,8 +12,7 @@ import asyncio
 import logging
 import os
 import time
-from dataclasses import dataclass
-from functools import wraps
+from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
@@ -23,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 # Default model for cost-effective analysis
-DEFAULT_MODEL = "claude-sonnet-4-20250514"
+DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
 MAX_TOKENS_DEFAULT = 4096
 
 
@@ -38,6 +37,14 @@ class RetryConfig:
 
 
 @dataclass
+class ToolCall:
+    """A tool_use block from Claude's response."""
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass
 class ClaudeResponse:
     """Structured response from Claude API."""
     content: str
@@ -46,10 +53,15 @@ class ClaudeResponse:
     output_tokens: int
     stop_reason: str
     latency_ms: float
+    tool_calls: list[ToolCall] = field(default_factory=list)
 
     @property
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
+
+    @property
+    def has_tool_calls(self) -> bool:
+        return len(self.tool_calls) > 0
 
 
 class ClaudeClientError(Exception):
@@ -147,6 +159,31 @@ class ClaudeClient:
 
         return max(0.1, delay)  # Minimum 100ms delay
 
+    def _parse_response(self, response: Any, latency_ms: float) -> ClaudeResponse:
+        """Parse an API response into a ClaudeResponse, extracting text and tool_use blocks."""
+        content = ""
+        tool_calls: list[ToolCall] = []
+
+        for block in response.content:
+            if block.type == "text":
+                content += block.text
+            elif block.type == "tool_use":
+                tool_calls.append(ToolCall(
+                    id=block.id,
+                    name=block.name,
+                    input=block.input,
+                ))
+
+        return ClaudeResponse(
+            content=content,
+            model=response.model,
+            input_tokens=response.usage.input_tokens,
+            output_tokens=response.usage.output_tokens,
+            stop_reason=response.stop_reason or "unknown",
+            latency_ms=latency_ms,
+            tool_calls=tool_calls,
+        )
+
     async def complete(
         self,
         system_prompt: str,
@@ -156,6 +193,7 @@ class ClaudeClient:
         max_tokens: int | None = None,
         temperature: float = 0.7,
         stop_sequences: list[str] | None = None,
+        tools: list[dict] | None = None,
     ) -> ClaudeResponse:
         """
         Send a completion request to Claude with retry logic.
@@ -167,6 +205,7 @@ class ClaudeClient:
             max_tokens: Override default max tokens.
             temperature: Sampling temperature (0-1).
             stop_sequences: Sequences that stop generation.
+            tools: Tool definitions for Claude's tool_use feature.
 
         Returns:
             ClaudeResponse with the completion result.
@@ -174,6 +213,46 @@ class ClaudeClient:
         Raises:
             ClaudeRateLimitError: If rate limit exceeded after all retries.
             ClaudeAPIError: If API returns an error.
+        """
+        messages = [{"role": "user", "content": user_message}]
+        return await self.send_messages(
+            system_prompt=system_prompt,
+            messages=messages,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stop_sequences=stop_sequences,
+            tools=tools,
+        )
+
+    async def send_messages(
+        self,
+        system_prompt: str,
+        messages: list[dict],
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float = 0.7,
+        stop_sequences: list[str] | None = None,
+        tools: list[dict] | None = None,
+    ) -> ClaudeResponse:
+        """
+        Send messages to Claude with retry logic. Core method for all API calls.
+
+        Supports tool_use: when tools are provided, Claude may return tool_use
+        content blocks. These are parsed into ClaudeResponse.tool_calls.
+
+        Args:
+            system_prompt: System instructions for Claude.
+            messages: Conversation messages (role + content).
+            model: Override default model.
+            max_tokens: Override default max tokens.
+            temperature: Sampling temperature (0-1).
+            stop_sequences: Sequences that stop generation.
+            tools: Tool definitions for Claude's tool_use feature.
+
+        Returns:
+            ClaudeResponse with text content and any tool_calls.
         """
         model = model or self.model
         max_tokens = max_tokens or self.max_tokens
@@ -186,34 +265,26 @@ class ClaudeClient:
 
                 start_time = time.monotonic()
 
-                response = await self._client.messages.create(
-                    model=model,
-                    max_tokens=max_tokens,
-                    system=system_prompt,
-                    messages=[{"role": "user", "content": user_message}],
-                    temperature=temperature,
-                    stop_sequences=stop_sequences or [],
-                )
+                kwargs: dict[str, Any] = {
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "system": system_prompt,
+                    "messages": messages,
+                    "temperature": temperature,
+                }
+                if stop_sequences:
+                    kwargs["stop_sequences"] = stop_sequences
+                if tools:
+                    kwargs["tools"] = tools
+
+                response = await self._client.messages.create(**kwargs)
 
                 latency_ms = (time.monotonic() - start_time) * 1000
-
-                # Extract content from response
-                content = ""
-                for block in response.content:
-                    if block.type == "text":
-                        content += block.text
-
-                result = ClaudeResponse(
-                    content=content,
-                    model=response.model,
-                    input_tokens=response.usage.input_tokens,
-                    output_tokens=response.usage.output_tokens,
-                    stop_reason=response.stop_reason or "unknown",
-                    latency_ms=latency_ms,
-                )
+                result = self._parse_response(response, latency_ms)
 
                 logger.debug(
                     f"Claude completion successful: {result.total_tokens} tokens, "
+                    f"{len(result.tool_calls)} tool calls, "
                     f"{result.latency_ms:.0f}ms"
                 )
 
@@ -273,60 +344,37 @@ class ClaudeClient:
     async def complete_with_conversation(
         self,
         system_prompt: str,
-        messages: list[dict[str, str]],
+        messages: list[dict],
         *,
         model: str | None = None,
         max_tokens: int | None = None,
         temperature: float = 0.7,
+        tools: list[dict] | None = None,
     ) -> ClaudeResponse:
         """
         Send a multi-turn conversation to Claude.
 
+        Delegates to send_messages with full retry logic.
+
         Args:
             system_prompt: System instructions.
-            messages: List of {"role": "user"|"assistant", "content": str}.
+            messages: List of {"role": "user"|"assistant", "content": ...}.
             model: Override default model.
             max_tokens: Override default max tokens.
             temperature: Sampling temperature.
+            tools: Tool definitions for Claude's tool_use feature.
 
         Returns:
             ClaudeResponse with the completion result.
         """
-        model = model or self.model
-        max_tokens = max_tokens or self.max_tokens
-
-        await self._wait_for_rate_limit()
-
-        start_time = time.monotonic()
-
-        try:
-            response = await self._client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                system=system_prompt,
-                messages=messages,
-                temperature=temperature,
-            )
-
-            latency_ms = (time.monotonic() - start_time) * 1000
-
-            content = ""
-            for block in response.content:
-                if block.type == "text":
-                    content += block.text
-
-            return ClaudeResponse(
-                content=content,
-                model=response.model,
-                input_tokens=response.usage.input_tokens,
-                output_tokens=response.usage.output_tokens,
-                stop_reason=response.stop_reason or "unknown",
-                latency_ms=latency_ms,
-            )
-
-        except (RateLimitError, APIConnectionError, APIStatusError) as e:
-            logger.error(f"Conversation completion failed: {e}")
-            raise ClaudeAPIError(str(e)) from e
+        return await self.send_messages(
+            system_prompt=system_prompt,
+            messages=messages,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            tools=tools,
+        )
 
     async def health_check(self) -> bool:
         """
