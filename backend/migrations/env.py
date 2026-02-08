@@ -41,6 +41,7 @@ from backend.db.models import (
     TradingMemoryModel,
     DailyTradingLogModel,
     TradingSessionModel,
+    ConversationMessageModel,
 )
 
 # Alembic Config object - provides access to values in alembic.ini

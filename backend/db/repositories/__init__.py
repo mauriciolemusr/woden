@@ -6,11 +6,13 @@ Provides typed, async CRUD operations for all domain entities.
 """
 
 from .base import BaseRepository
-from .trade_repo import TradeRepository, TradeEntryRepository
-from .position_repo import PositionRepository, StopMonitorRepository
-from .market_repo import MarketRepository, WatchlistRepository
+from .conversation_repo import ConversationRepository
 from .log_repo import LogRepository
+from .market_repo import MarketRepository, WatchlistRepository
+from .memory_repo import DailyLogRepository, MemoryRepository
+from .position_repo import PositionRepository, StopMonitorRepository
 from .settings_repo import SettingsRepository
+from .trade_repo import TradeEntryRepository, TradeRepository
 
 __all__ = [
     # Base
@@ -28,4 +30,9 @@ __all__ = [
     "LogRepository",
     # Settings
     "SettingsRepository",
+    # Memory
+    "MemoryRepository",
+    "DailyLogRepository",
+    # Conversation
+    "ConversationRepository",
 ]
