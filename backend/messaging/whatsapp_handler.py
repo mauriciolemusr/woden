@@ -80,7 +80,7 @@ def parse_whatsapp_reply(content: str) -> dict[str, Any]:
     # Check reject
     if _REJECT_PATTERNS.match(text):
         return {
-            "is_confirmation": False,
+            "is_confirmation": True,
             "approved": False,
             "proposal_number": proposal_number,
         }
@@ -119,9 +119,16 @@ class WhatsAppConfirmationRouter:
         # Find the matching proposal
         proposal_id = self._match_proposal(parsed["proposal_number"])
         if not proposal_id:
-            logger.warning(
-                "WhatsApp confirmation received but no matching pending proposal"
-            )
+            pending = self._gate.get_pending_proposals()
+            if parsed["proposal_number"] is not None and pending:
+                logger.warning(
+                    f"Proposal number {parsed['proposal_number']} not found "
+                    f"({len(pending)} pending)"
+                )
+            else:
+                logger.warning(
+                    "WhatsApp confirmation received but no pending proposals"
+                )
             return False
 
         # Route to approval gate

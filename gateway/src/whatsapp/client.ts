@@ -42,9 +42,10 @@ import {
 // Backend API configuration for session persistence
 const BACKEND_API_URL = process.env.BACKEND_API_URL || 'http://localhost:8765';
 
-// Reconnection configuration
-const MAX_RECONNECT_ATTEMPTS = 10;
-const RECONNECT_INTERVAL_MS = 5000;
+// Reconnection configuration — exponential backoff: 1s, 2s, 4s, 8s... max 5 min
+const MAX_RECONNECT_ATTEMPTS = 20;
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 5 * 60 * 1000; // 5 minutes
 const CONNECTION_TIMEOUT_MS = 60000;
 
 // Message throttling
@@ -417,7 +418,10 @@ export class WhatsAppClient {
     }
 
     this.reconnectAttempts++;
-    const delay = RECONNECT_INTERVAL_MS * Math.min(this.reconnectAttempts, 5);
+    const delay = Math.min(
+      RECONNECT_BASE_MS * Math.pow(2, this.reconnectAttempts - 1),
+      RECONNECT_MAX_MS
+    );
 
     logger.info('Scheduling WhatsApp reconnection', {
       attempt: this.reconnectAttempts,
@@ -496,6 +500,18 @@ export class WhatsAppClient {
         confirmResponse.modifiedQuantity
       );
       return;
+    }
+
+    // If there are pending proposals and the reply wasn't recognized, send a hint
+    if (this.pendingProposals.size > 0) {
+      const pendingCount = this.pendingProposals.size;
+      const hint = pendingCount > 1
+        ? `You have ${pendingCount} pending proposals. Reply y/n or use a number like "1y" or "2n".`
+        : `You have a pending proposal. Reply y to approve or n to reject.`;
+
+      this.sendMessage(senderJid, hint).catch((error) => {
+        logger.error('Failed to send reply hint', { error });
+      });
     }
 
     // Create and send inbound message
