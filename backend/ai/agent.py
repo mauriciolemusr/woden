@@ -13,6 +13,7 @@ from typing import Any, Callable, Awaitable
 from backend.ai.client import ClaudeClient, ClaudeResponse, ToolCall
 from backend.ai.context_builder import build_agent_context
 from backend.ai.prompts import build_system_prompt
+from backend.trading.approval_gate import ApprovalGate
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ async def run_agent(
     tool_executors: dict[str, Callable[..., Awaitable]],
     on_event: Callable[[AgentEvent], Awaitable[None]] | None = None,
     client: ClaudeClient | None = None,
+    approval_gate: ApprovalGate | None = None,
 ) -> AgentResult:
     """
     Run the agent core loop.
@@ -140,15 +142,16 @@ async def run_agent(
                 data={"input": tool_call.input},
             ))
 
-            result = await _execute_tool(tool_call, tool_executors)
-
-            # Check for approval gate
-            if isinstance(result, dict) and result.get("status") == "pending_approval":
+            # --- Approval gate: intercept before execution ---
+            if approval_gate and approval_gate.requires_approval(tool_call.name):
+                proposal = approval_gate.create_proposal(
+                    tool_call.name, tool_call.input,
+                )
                 await emit(AgentEvent(
                     type="approval_required",
                     tool_name=tool_call.name,
                     tool_call_id=tool_call.id,
-                    data=result,
+                    data=proposal,
                 ))
                 return AgentResult(
                     response=response.content,
@@ -159,8 +162,10 @@ async def run_agent(
                         "output_tokens": total_output_tokens,
                         "total_tokens": total_input_tokens + total_output_tokens,
                     },
-                    pending_approval=result,
+                    pending_approval=proposal,
                 )
+
+            result = await _execute_tool(tool_call, tool_executors)
 
             result_content = _serialize_tool_result(result)
 
