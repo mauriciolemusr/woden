@@ -787,12 +787,20 @@ async def heartbeat_health_check() -> HeartbeatHealthResponse:
             hb_status = HealthStatus.DEGRADED
             message = "Heartbeat engine not running"
 
+        # Extract next scheduled run from jobs dict
+        jobs = health.get("jobs", {})
+        next_run_times = [
+            j["next_run"] for j in jobs.values()
+            if j.get("next_run") is not None
+        ]
+        next_scheduled = min(next_run_times) if next_run_times else None
+
         return HeartbeatHealthResponse(
             status=hb_status,
             is_running=is_running,
             last_heartbeat_run=health.get("last_heartbeat_run"),
-            next_scheduled_run=health.get("next_scheduled_run"),
-            daily_suggestion_count=health.get("daily_suggestion_count", 0),
+            next_scheduled_run=next_scheduled,
+            daily_suggestion_count=health.get("daily_suggestions", 0),
             circuit_breaker_status=cb_status,
             daily_api_spend=health.get("daily_api_spend", 0.0),
             message=message,
