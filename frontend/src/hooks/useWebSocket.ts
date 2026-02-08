@@ -1,45 +1,30 @@
 'use client';
 
 import { useEffect, useRef, useCallback, useState } from 'react';
-import type { WSMessage, WSOutgoingMessage } from '@/types/websocket';
+import type { WsEvent, WsEventType, WsOutgoingMessage } from '@/types/websocket';
 
-/**
- * Connection state for WebSocket
- */
 export type ConnectionState = 'connected' | 'disconnected' | 'reconnecting';
+
+type WsEventHandler = (event: WsEvent) => void;
 
 interface UseWebSocketOptions {
   url?: string;
-  onMessage?: (message: WSMessage) => void;
+  onEvent?: WsEventHandler;
   onConnect?: () => void;
   onDisconnect?: () => void;
-  onError?: (error: Event) => void;
   autoReconnect?: boolean;
   reconnectInterval?: number;
   maxReconnectAttempts?: number;
 }
 
 interface UseWebSocketReturn {
-  /** Whether the WebSocket is currently connected */
-  connected: boolean;
-  /** Whether the WebSocket is attempting to reconnect */
-  reconnecting: boolean;
-  /** Current connection state */
   connectionState: ConnectionState;
-  /** Send a message to the backend */
-  send: (message: WSOutgoingMessage) => void;
-  /** Subscribe to specific channels */
-  subscribe: (channels: string[]) => void;
-  /** Unsubscribe from channels */
-  unsubscribe: (channels: string[]) => void;
-  /** Manually trigger a reconnection */
+  lastEvent: WsEvent | null;
+  sendMessage: (content: string) => void;
+  sendApproval: (proposalId: string, approved: boolean, reason?: string) => void;
+  send: (message: WsOutgoingMessage) => void;
   reconnect: () => void;
-  /** Manually disconnect */
   disconnect: () => void;
-  /** Last received message */
-  lastMessage: WSMessage | null;
-  /** Legacy alias for connected */
-  isConnected: boolean;
 }
 
 const DEFAULT_URL = process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8765/ws';
@@ -49,10 +34,9 @@ const DEFAULT_MAX_RECONNECT_ATTEMPTS = 10;
 export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketReturn {
   const {
     url = DEFAULT_URL,
-    onMessage,
+    onEvent,
     onConnect,
     onDisconnect,
-    onError,
     autoReconnect = true,
     reconnectInterval = DEFAULT_RECONNECT_INTERVAL,
     maxReconnectAttempts = DEFAULT_MAX_RECONNECT_ATTEMPTS,
@@ -62,11 +46,18 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
   const reconnectAttempts = useRef(0);
   const reconnectTimeout = useRef<NodeJS.Timeout | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
-  const [lastMessage, setLastMessage] = useState<WSMessage | null>(null);
+  const [lastEvent, setLastEvent] = useState<WsEvent | null>(null);
 
-  // Derived states
-  const connected = connectionState === 'connected';
-  const reconnecting = connectionState === 'reconnecting';
+  // Stable callback refs to avoid effect re-runs
+  const onEventRef = useRef(onEvent);
+  const onConnectRef = useRef(onConnect);
+  const onDisconnectRef = useRef(onDisconnect);
+
+  useEffect(() => {
+    onEventRef.current = onEvent;
+    onConnectRef.current = onConnect;
+    onDisconnectRef.current = onDisconnect;
+  });
 
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
@@ -78,14 +69,13 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
       ws.onopen = () => {
         setConnectionState('connected');
         reconnectAttempts.current = 0;
-        onConnect?.();
+        onConnectRef.current?.();
       };
 
       ws.onclose = () => {
         wsRef.current = null;
-        onDisconnect?.();
+        onDisconnectRef.current?.();
 
-        // Auto reconnect with exponential backoff
         if (autoReconnect && reconnectAttempts.current < maxReconnectAttempts) {
           setConnectionState('reconnecting');
           const delay = reconnectInterval * Math.pow(1.5, reconnectAttempts.current);
@@ -96,15 +86,16 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
         }
       };
 
-      ws.onerror = (error) => {
-        onError?.(error);
+      ws.onerror = () => {
+        // Connection errors trigger onclose, so just log
+        console.error('WebSocket error');
       };
 
       ws.onmessage = (event) => {
         try {
-          const message = JSON.parse(event.data) as WSMessage;
-          setLastMessage(message);
-          onMessage?.(message);
+          const wsEvent = JSON.parse(event.data) as WsEvent;
+          setLastEvent(wsEvent);
+          onEventRef.current?.(wsEvent);
         } catch (e) {
           console.error('Failed to parse WebSocket message:', e);
         }
@@ -113,7 +104,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
       console.error('Failed to create WebSocket connection:', e);
       setConnectionState('disconnected');
     }
-  }, [url, onMessage, onConnect, onDisconnect, onError, autoReconnect, reconnectInterval, maxReconnectAttempts]);
+  }, [url, autoReconnect, reconnectInterval, maxReconnectAttempts]);
 
   const disconnect = useCallback(() => {
     if (reconnectTimeout.current) {
@@ -127,7 +118,7 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
     setConnectionState('disconnected');
   }, []);
 
-  const send = useCallback((message: WSOutgoingMessage) => {
+  const send = useCallback((message: WsOutgoingMessage) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(message));
     } else {
@@ -135,12 +126,12 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
     }
   }, []);
 
-  const subscribe = useCallback((channels: string[]) => {
-    send({ type: 'subscribe', channels });
+  const sendMessage = useCallback((content: string) => {
+    send({ type: 'user_message', payload: { content } });
   }, [send]);
 
-  const unsubscribe = useCallback((channels: string[]) => {
-    send({ type: 'unsubscribe', channels });
+  const sendApproval = useCallback((proposalId: string, approved: boolean, reason?: string) => {
+    send({ type: 'approval_response', payload: { proposalId, approved, reason } });
   }, [send]);
 
   const reconnect = useCallback(() => {
@@ -149,24 +140,22 @@ export function useWebSocket(options: UseWebSocketOptions = {}): UseWebSocketRet
     connect();
   }, [disconnect, connect]);
 
+  // Connection lifecycle
   useEffect(() => {
     connect();
     return () => disconnect();
   }, [connect, disconnect]);
 
   return {
-    connected,
-    reconnecting,
     connectionState,
+    lastEvent,
+    sendMessage,
+    sendApproval,
     send,
-    subscribe,
-    unsubscribe,
     reconnect,
     disconnect,
-    lastMessage,
-    // Legacy alias
-    isConnected: connected,
   };
 }
 
+export type { WsEvent, WsEventType, WsOutgoingMessage };
 export default useWebSocket;
