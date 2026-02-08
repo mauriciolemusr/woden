@@ -44,6 +44,7 @@ class AppState:
         self.heartbeat: Any = None
         self.websocket_manager: "WebSocketManager | None" = None
         self.approval_gate: Any = None
+        self.alert_service: Any = None
         self.startup_time: datetime | None = None
         self.is_ready: bool = False
 
@@ -383,6 +384,33 @@ async def lifespan(app: FastAPI):
         app_state.quote_provider = await _startup_market(app_state.config, app_state.broker_client)
         app_state.ai_client = await _startup_ai(app_state.config)
         app_state.message_router = await _startup_gateway(app_state.config)
+
+        # Wire WhatsApp forwarding into the approval gate
+        if app_state.message_router and app_state.approval_gate:
+            app_state.approval_gate.set_whatsapp_forward(
+                app_state.message_router.forward_proposal_to_whatsapp
+            )
+
+            # Wire WhatsApp confirmation routing (replies → approval gate)
+            try:
+                from backend.messaging.whatsapp_handler import WhatsAppConfirmationRouter
+                wa_router = WhatsAppConfirmationRouter(app_state.approval_gate)
+                app_state.message_router.register_message_callback(
+                    lambda msg: asyncio.create_task(wa_router.handle_inbound(msg))
+                )
+                logger.info("WhatsApp confirmation router wired")
+            except ImportError as e:
+                logger.warning(f"WhatsApp handler not available: {e}")
+
+            # Start WhatsApp alert service
+            try:
+                from backend.messaging.alert_service import WhatsAppAlertService
+                app_state.alert_service = WhatsAppAlertService(app_state.message_router)
+                await app_state.alert_service.start()
+                logger.info("WhatsApp alert service started")
+            except ImportError as e:
+                logger.warning(f"WhatsApp alert service not available: {e}")
+
         app_state.scheduler = await _startup_scheduler(app_state.config)
 
         # 9. DataSyncService (after DB init)
@@ -414,6 +442,13 @@ async def lifespan(app: FastAPI):
         # 2. DataSyncService (before DB close)
         if data_sync_started:
             await _shutdown_data_sync()
+
+        # Alert service (before gateway)
+        if app_state.alert_service:
+            try:
+                await app_state.alert_service.stop()
+            except Exception as e:
+                logger.error(f"Error stopping alert service: {e}")
 
         # 3-8. Other services
         await _shutdown_scheduler(app_state.scheduler)

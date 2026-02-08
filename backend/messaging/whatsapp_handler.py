@@ -1,0 +1,170 @@
+"""
+WhatsApp Trade Confirmation Handler
+
+Routes incoming WhatsApp confirmation replies back to the ApprovalGate.
+Handles parsing, autocorrect, proposal matching, and approval routing.
+"""
+
+import logging
+import re
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# Common autocorrect mappings for phone keyboards
+AUTOCORRECT_MAP: dict[str, str] = {
+    "ues": "yes",
+    "tes": "yes",
+    "yea": "yes",
+    "yew": "yes",
+    "yee": "yes",
+    "yer": "yes",
+    "ye": "yes",
+    "ya": "yes",
+    "mo": "no",
+    "ni": "no",
+    "np": "no",
+    "bo": "no",
+}
+
+# Approve patterns
+_APPROVE_PATTERNS = re.compile(
+    r"^(yes|y|confirm|do it|go|execute|approved?|ok|okay|yep|yup|affirmative|proceed)[\s,!.]*$",
+    re.IGNORECASE,
+)
+
+# Reject patterns
+_REJECT_PATTERNS = re.compile(
+    r"^(no|n|reject|cancel|stop|don'?t|nope|negative|abort|decline)[\s,!.]*$",
+    re.IGNORECASE,
+)
+
+# Proposal number prefix: "2y", "1 yes", "3n"
+_PREFIX_PATTERN = re.compile(
+    r"^(\d+)\s*([ynYN]|yes|no|approve|reject)\s*$", re.IGNORECASE
+)
+
+
+def parse_whatsapp_reply(content: str) -> dict[str, Any]:
+    """
+    Parse a WhatsApp reply into a structured confirmation response.
+
+    Returns:
+        {
+            "is_confirmation": bool,
+            "approved": bool,
+            "proposal_number": int | None,  # From prefix like "2y"
+        }
+    """
+    raw = content.strip()
+    text = raw.lower()
+
+    # Check for proposal number prefix (e.g., "2y", "1 yes")
+    proposal_number: int | None = None
+    prefix_match = _PREFIX_PATTERN.match(text)
+    if prefix_match:
+        proposal_number = int(prefix_match.group(1))
+        text = prefix_match.group(2).lower()
+
+    # Apply autocorrect
+    text = AUTOCORRECT_MAP.get(text, text)
+
+    # Check approve
+    if _APPROVE_PATTERNS.match(text):
+        return {
+            "is_confirmation": True,
+            "approved": True,
+            "proposal_number": proposal_number,
+        }
+
+    # Check reject
+    if _REJECT_PATTERNS.match(text):
+        return {
+            "is_confirmation": False,
+            "approved": False,
+            "proposal_number": proposal_number,
+        }
+
+    return {"is_confirmation": False, "approved": False, "proposal_number": None}
+
+
+class WhatsAppConfirmationRouter:
+    """
+    Routes WhatsApp confirmation replies to the ApprovalGate.
+
+    Wired into the MessageRouter as a message callback. When a WhatsApp
+    message arrives that looks like a trade confirmation (y/n), this
+    handler matches it to a pending proposal and calls approve/reject.
+    """
+
+    def __init__(self, approval_gate: Any) -> None:
+        self._gate = approval_gate
+
+    async def handle_inbound(self, message: Any) -> bool:
+        """
+        Process an inbound WhatsApp message. If it's a confirmation,
+        route it to the approval gate.
+
+        Returns True if the message was handled as a confirmation.
+        """
+        from .router import Platform
+
+        if message.platform != Platform.WHATSAPP:
+            return False
+
+        parsed = parse_whatsapp_reply(message.content)
+        if not parsed["is_confirmation"]:
+            return False
+
+        # Find the matching proposal
+        proposal_id = self._match_proposal(parsed["proposal_number"])
+        if not proposal_id:
+            logger.warning(
+                "WhatsApp confirmation received but no matching pending proposal"
+            )
+            return False
+
+        # Route to approval gate
+        if parsed["approved"]:
+            success = await self._gate.approve(proposal_id, source="whatsapp")
+            logger.info(
+                f"WhatsApp: approved proposal {proposal_id[:8]} "
+                f"(success={success})"
+            )
+        else:
+            success = await self._gate.reject(
+                proposal_id,
+                reason="Rejected via WhatsApp",
+                source="whatsapp",
+            )
+            logger.info(
+                f"WhatsApp: rejected proposal {proposal_id[:8]} "
+                f"(success={success})"
+            )
+
+        return True
+
+    def _match_proposal(self, proposal_number: int | None) -> str | None:
+        """
+        Match a reply to a pending proposal.
+
+        - If proposal_number is given, match by ordering (1 = oldest pending).
+        - If None, match the most recent pending proposal (single-pending model).
+        """
+        pending = self._gate.get_pending_proposals()
+        if not pending:
+            return None
+
+        if proposal_number is not None:
+            # 1-indexed: proposal_number=1 → first (oldest) pending
+            idx = proposal_number - 1
+            if 0 <= idx < len(pending):
+                return pending[idx]["proposal_id"]
+            # Fall back to most recent if number is out of range
+            logger.warning(
+                f"Proposal number {proposal_number} out of range "
+                f"({len(pending)} pending), using most recent"
+            )
+
+        # Default: most recent pending proposal
+        return pending[-1]["proposal_id"]

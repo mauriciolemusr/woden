@@ -32,6 +32,8 @@ from .formatters import (
     format_error_message,
     format_for_platform
 )
+from .whatsapp_handler import WhatsAppConfirmationRouter
+from .alert_service import WhatsAppAlertService
 
 __all__ = [
     # Router
@@ -47,6 +49,10 @@ __all__ = [
     "SessionManager",
     "UserSession",
     "NotificationPreferences",
+
+    # WhatsApp handler
+    "WhatsAppConfirmationRouter",
+    "WhatsAppAlertService",
 
     # Formatters
     "format_trade_proposal",

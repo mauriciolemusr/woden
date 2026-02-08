@@ -24,6 +24,11 @@ TRADE_APPROVAL_TIMEOUT_MINUTES = int(
     os.environ.get("TRADE_APPROVAL_TIMEOUT_MINUTES", "10")
 )
 
+# Delay before forwarding unanswered proposals to WhatsApp (minutes)
+WHATSAPP_FORWARD_DELAY_MINUTES = int(
+    os.environ.get("WHATSAPP_FORWARD_DELAY_MINUTES", "2")
+)
+
 
 @dataclass
 class Proposal:
@@ -38,8 +43,11 @@ class Proposal:
     approved_by: str | None = None  # 'ui' | 'whatsapp' | None
     approved_at: float | None = None
     rejection_reason: str | None = None
+    whatsapp_forwarded: bool = False
     # asyncio.Event set when user responds (approve/reject) or timeout fires
     _resolved: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    # Task handle for the WhatsApp forward timer (so it can be cancelled)
+    _whatsapp_timer: asyncio.Task | None = field(default=None, repr=False)
 
 
 class ApprovalGate:
@@ -55,9 +63,11 @@ class ApprovalGate:
     def __init__(
         self,
         websocket_broadcast: Callable[[str, dict], Awaitable[None]] | None = None,
+        whatsapp_forward: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self._proposals: dict[str, Proposal] = {}
         self._broadcast = websocket_broadcast
+        self._whatsapp_forward = whatsapp_forward
 
     # ------------------------------------------------------------------
     # Core API
@@ -96,6 +106,12 @@ class ApprovalGate:
 
         # Start background timeout task
         asyncio.create_task(self._timeout_watcher(proposal_id))
+
+        # Start WhatsApp forward timer (fires if UI doesn't respond in time)
+        if self._whatsapp_forward:
+            proposal._whatsapp_timer = asyncio.create_task(
+                self._whatsapp_forward_timer(proposal_id)
+            )
 
         # Broadcast approval_required event via WebSocket
         event_payload = {
@@ -184,6 +200,10 @@ class ApprovalGate:
         proposal.approved_at = time.time()
         proposal._resolved.set()
 
+        # Cancel pending WhatsApp forward if UI responded first
+        if proposal._whatsapp_timer and not proposal._whatsapp_timer.done():
+            proposal._whatsapp_timer.cancel()
+
         logger.info(
             f"Approval gate: proposal {proposal_id} approved by {source}"
         )
@@ -222,6 +242,10 @@ class ApprovalGate:
         proposal.approved_by = source
         proposal.approved_at = time.time()
         proposal._resolved.set()
+
+        # Cancel pending WhatsApp forward if UI responded first
+        if proposal._whatsapp_timer and not proposal._whatsapp_timer.done():
+            proposal._whatsapp_timer.cancel()
 
         logger.info(
             f"Approval gate: proposal {proposal_id} rejected by {source}: {reason}"
@@ -300,6 +324,34 @@ class ApprovalGate:
                 })
             except Exception as e:
                 logger.error(f"Failed to broadcast approval expiry: {e}")
+
+    async def _whatsapp_forward_timer(self, proposal_id: str) -> None:
+        """Wait WHATSAPP_FORWARD_DELAY_MINUTES, then forward to WhatsApp if still pending."""
+        try:
+            await asyncio.sleep(WHATSAPP_FORWARD_DELAY_MINUTES * 60)
+        except asyncio.CancelledError:
+            return
+
+        proposal = self._proposals.get(proposal_id)
+        if proposal is None or proposal.status != "pending":
+            return
+
+        if self._whatsapp_forward:
+            try:
+                await self._whatsapp_forward(proposal_id, proposal.tool_input)
+                proposal.whatsapp_forwarded = True
+                logger.info(
+                    f"Approval gate: forwarded proposal {proposal_id} to WhatsApp "
+                    f"(no UI response after {WHATSAPP_FORWARD_DELAY_MINUTES}m)"
+                )
+            except Exception as e:
+                logger.error(f"Failed to forward proposal to WhatsApp: {e}")
+
+    def set_whatsapp_forward(
+        self, callback: Callable[[str, dict[str, Any]], Awaitable[None]]
+    ) -> None:
+        """Set the WhatsApp forward callback (for late wiring during startup)."""
+        self._whatsapp_forward = callback
 
 
 def _build_message(tool_input: dict) -> str:

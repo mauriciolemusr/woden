@@ -286,13 +286,43 @@ export function createOutboundMessage(
   };
 }
 
+// Common autocorrect mappings (phone keyboards often mangle short replies)
+const AUTOCORRECT_MAP: Record<string, string> = {
+  'ues': 'yes',
+  'tes': 'yes',
+  'yea': 'yes',
+  'yew': 'yes',
+  'yee': 'yes',
+  'yer': 'yes',
+  'ye': 'yes',
+  'ya': 'yes',
+  'mo': 'no',
+  'ni': 'no',
+  'np': 'no',
+  'bo': 'no',
+};
+
 // Parse confirmation from natural language
 export function parseConfirmationResponse(content: string): {
   isConfirmation: boolean;
   confirmed: boolean;
   modifiedQuantity?: number;
+  proposalNumber?: number;
 } {
-  const normalizedContent = content.toLowerCase().trim();
+  let normalizedContent = content.toLowerCase().trim();
+
+  // Check for proposal number prefix (e.g., "2y", "1 yes", "3n")
+  let proposalNumber: number | undefined;
+  const prefixMatch = normalizedContent.match(/^(\d+)\s*([ynYN]|yes|no|approve|reject)\s*$/i);
+  if (prefixMatch) {
+    proposalNumber = parseInt(prefixMatch[1], 10);
+    normalizedContent = prefixMatch[2].toLowerCase();
+  }
+
+  // Apply autocorrect for common phone keyboard mistakes
+  if (AUTOCORRECT_MAP[normalizedContent]) {
+    normalizedContent = AUTOCORRECT_MAP[normalizedContent];
+  }
 
   // Confirmation patterns
   const confirmPatterns = [
@@ -312,19 +342,20 @@ export function parseConfirmationResponse(content: string): {
     return {
       isConfirmation: true,
       confirmed: true,
-      modifiedQuantity: parseInt(quantityMatch[1], 10)
+      modifiedQuantity: parseInt(quantityMatch[1], 10),
+      proposalNumber,
     };
   }
 
   for (const pattern of confirmPatterns) {
     if (pattern.test(normalizedContent)) {
-      return { isConfirmation: true, confirmed: true };
+      return { isConfirmation: true, confirmed: true, proposalNumber };
     }
   }
 
   for (const pattern of rejectPatterns) {
     if (pattern.test(normalizedContent)) {
-      return { isConfirmation: true, confirmed: false };
+      return { isConfirmation: true, confirmed: false, proposalNumber };
     }
   }
 

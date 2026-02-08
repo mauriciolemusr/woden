@@ -8,6 +8,7 @@ routing messages between the backend and messaging platforms.
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, Optional
@@ -461,6 +462,59 @@ class MessageRouter:
 
         await self._message_queue.put(notification)
         logger.info(f"Sent trade proposal {proposal_id} to {len(recipients)} recipients")
+
+    async def forward_proposal_to_whatsapp(
+        self,
+        proposal_id: str,
+        tool_input: dict[str, Any],
+    ) -> None:
+        """
+        Forward an unanswered trade proposal to WhatsApp.
+
+        Called by ApprovalGate's timer when no UI response is received
+        within WHATSAPP_FORWARD_DELAY_MINUTES.
+        """
+        whatsapp_chat_id = os.environ.get("WHATSAPP_CHAT_ID", "")
+        if not whatsapp_chat_id:
+            logger.warning(
+                "Cannot forward proposal to WhatsApp: WHATSAPP_CHAT_ID not set"
+            )
+            return
+
+        # Build plain-text message
+        ticker = tool_input.get("ticker", "???")
+        action = tool_input.get("action", "trade").upper()
+        quantity = tool_input.get("quantity", "?")
+        order_type = tool_input.get("order_type", "market")
+        limit_price = tool_input.get("limit_price")
+        stop_loss = tool_input.get("stop_loss")
+        take_profit = tool_input.get("take_profit")
+        confidence = tool_input.get("confidence")
+
+        lines = [
+            f"TRADE PROPOSAL [{proposal_id[:8]}]",
+            f"{action} {quantity} {ticker} ({order_type})",
+        ]
+        if limit_price:
+            lines.append(f"Price: ${limit_price:,.2f}")
+        if stop_loss:
+            lines.append(f"Stop: ${stop_loss:,.2f}")
+        if take_profit:
+            lines.append(f"Target: ${take_profit:,.2f}")
+        if confidence is not None:
+            lines.append(f"Confidence: {confidence * 100:.0f}%")
+        lines.append("")
+        lines.append("Reply Y to approve, N to reject")
+
+        content = "\n".join(lines)
+
+        await self.send_message(
+            platform=Platform.WHATSAPP,
+            recipient_id=whatsapp_chat_id,
+            chat_id=whatsapp_chat_id,
+            content=content,
+        )
+        logger.info(f"Forwarded proposal {proposal_id[:8]} to WhatsApp")
 
     async def send_execution_result(
         self,

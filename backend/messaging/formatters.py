@@ -373,6 +373,84 @@ def format_for_telegram(content: str) -> str:
     return f"```\n{content}\n```"
 
 
+def format_stop_loss_alert(
+    symbol: str,
+    current_price: float,
+    stop_price: float,
+    quantity: int,
+    pnl: float | None = None,
+) -> str:
+    """Format a stop loss triggered alert for WhatsApp."""
+    lines = [
+        "STOP LOSS TRIGGERED",
+        "",
+        f"  {symbol}",
+        f"  Current: {format_currency(current_price)}",
+        f"  Stop: {format_currency(stop_price)}",
+        f"  Qty: {format_quantity(quantity)}",
+    ]
+    if pnl is not None:
+        sign = "+" if pnl >= 0 else ""
+        lines.append(f"  P&L: {sign}{format_currency(pnl)}")
+    return "\n".join(lines)
+
+
+def format_target_hit_alert(
+    symbol: str,
+    current_price: float,
+    target_price: float,
+    quantity: int,
+    pnl: float | None = None,
+) -> str:
+    """Format a take-profit target hit alert for WhatsApp."""
+    lines = [
+        "TARGET HIT",
+        "",
+        f"  {symbol}",
+        f"  Current: {format_currency(current_price)}",
+        f"  Target: {format_currency(target_price)}",
+        f"  Qty: {format_quantity(quantity)}",
+    ]
+    if pnl is not None:
+        sign = "+" if pnl >= 0 else ""
+        lines.append(f"  P&L: {sign}{format_currency(pnl)}")
+    return "\n".join(lines)
+
+
+def format_position_move_alert(
+    symbol: str,
+    current_price: float,
+    entry_price: float,
+    move_pct: float,
+    quantity: int,
+) -> str:
+    """Format a significant position move alert (e.g., 5%+) for WhatsApp."""
+    direction = "UP" if move_pct > 0 else "DOWN"
+    sign = "+" if move_pct > 0 else ""
+    pnl = (current_price - entry_price) * quantity
+    pnl_sign = "+" if pnl >= 0 else ""
+    lines = [
+        f"POSITION MOVE {direction} {sign}{move_pct:.1f}%",
+        "",
+        f"  {symbol}",
+        f"  Entry: {format_currency(entry_price)}",
+        f"  Current: {format_currency(current_price)}",
+        f"  P&L: {pnl_sign}{format_currency(pnl)}",
+    ]
+    return "\n".join(lines)
+
+
+def format_daily_suggestion_reminder() -> str:
+    """Format a reminder that today's daily suggestion hasn't been viewed."""
+    return (
+        "DAILY SUGGESTION UNSEEN\n"
+        "\n"
+        "Woden posted a trade suggestion today\n"
+        "that hasn't been reviewed yet.\n"
+        "Open the dashboard to review."
+    )
+
+
 def format_for_whatsapp(content: str) -> str:
     """Format content for WhatsApp (plain text)."""
     # WhatsApp has limited formatting, return as-is
