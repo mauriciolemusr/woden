@@ -41,7 +41,9 @@ class AppState:
         self.ai_client: Any = None
         self.message_router: Any = None
         self.scheduler: Any = None
+        self.heartbeat: Any = None
         self.websocket_manager: "WebSocketManager | None" = None
+        self.approval_gate: Any = None
         self.startup_time: datetime | None = None
         self.is_ready: bool = False
 
@@ -179,9 +181,45 @@ async def _startup_gateway(config: Any) -> Any:
 
 
 async def _startup_scheduler(config: Any) -> Any:
-    """Initialize scheduler. DISABLED for v2 — will be replaced by heartbeat engine (D3)."""
-    logger.info("v1 TradingScheduler disabled — will be replaced by v2 heartbeat engine")
+    """Initialize scheduler. DISABLED for v2 — replaced by heartbeat engine (D3)."""
+    logger.info("v1 TradingScheduler disabled — replaced by v2 heartbeat engine")
     return None
+
+
+async def _startup_heartbeat() -> Any:
+    """Initialize and start the v2 heartbeat engine."""
+    logger.info("Starting v2 heartbeat engine...")
+    try:
+        from backend.heartbeat.scheduler import HeartbeatScheduler, set_heartbeat_scheduler
+
+        scheduler = HeartbeatScheduler()
+        set_heartbeat_scheduler(scheduler)
+        await scheduler.start()
+        logger.info("✓ Heartbeat engine started")
+        return scheduler
+    except ImportError as e:
+        logger.warning(f"Heartbeat engine not available: {e}")
+        return None
+    except Exception as e:
+        logger.error(f"Heartbeat engine failed to start: {e}")
+        return None
+
+
+async def _shutdown_heartbeat(heartbeat: Any, timeout: float = 5.0) -> None:
+    """Stop the heartbeat engine."""
+    if heartbeat is None:
+        return
+    logger.info("Stopping heartbeat engine...")
+    try:
+        from backend.heartbeat.scheduler import set_heartbeat_scheduler
+
+        await asyncio.wait_for(heartbeat.stop(), timeout=timeout)
+        set_heartbeat_scheduler(None)
+        logger.info("✓ Heartbeat engine stopped")
+    except asyncio.TimeoutError:
+        logger.warning("Heartbeat engine shutdown timed out")
+    except Exception as e:
+        logger.error(f"Error stopping heartbeat engine: {e}")
 
 
 async def _shutdown_scheduler(scheduler: Any, timeout: float = 5.0) -> None:
@@ -310,8 +348,9 @@ async def lifespan(app: FastAPI):
     5. Market Data
     6. AI Client
     7. Messaging Gateway
-    8. Scheduler
-    9. DataSyncService
+    8. Scheduler (v1 disabled)
+    9. DataSyncService (v1 disabled)
+    10. Heartbeat Engine (v2)
 
     Shutdown order: Reverse of startup
     """
@@ -321,6 +360,12 @@ async def lifespan(app: FastAPI):
 
     # Initialize WebSocket manager first (always available)
     app_state.websocket_manager = WebSocketManager()
+
+    # Initialize approval gate with WebSocket broadcasting
+    from backend.trading.approval_gate import ApprovalGate
+    app_state.approval_gate = ApprovalGate(
+        websocket_broadcast=app_state.websocket_manager.broadcast_event,
+    )
 
     # Track database state for proper shutdown ordering
     db_connected = False
@@ -343,6 +388,9 @@ async def lifespan(app: FastAPI):
         # 9. DataSyncService (after DB init)
         data_sync_started = await _startup_data_sync()
 
+        # 10. Heartbeat engine (after DB + AI + Market)
+        app_state.heartbeat = await _startup_heartbeat()
+
         app_state.startup_time = datetime.now(timezone.utc)
         app_state.is_ready = True
 
@@ -360,11 +408,14 @@ async def lifespan(app: FastAPI):
         app_state.is_ready = False
 
         # Ordered shutdown (reverse of startup)
-        # 1. DataSyncService first (before DB close)
+        # 1. Heartbeat engine first (depends on DB + WS)
+        await _shutdown_heartbeat(app_state.heartbeat)
+
+        # 2. DataSyncService (before DB close)
         if data_sync_started:
             await _shutdown_data_sync()
 
-        # 2-7. Other services
+        # 3-8. Other services
         await _shutdown_scheduler(app_state.scheduler)
         await _shutdown_gateway(app_state.message_router)
         await _shutdown_ai(app_state.ai_client)
@@ -472,6 +523,7 @@ async def get_status() -> dict[str, Any]:
             "ai": app_state.ai_client is not None,
             "messaging": app_state.message_router is not None,
             "scheduler": app_state.scheduler is not None,
+            "heartbeat": app_state.heartbeat is not None,
         },
         "websocket_connections": (
             len(app_state.websocket_manager.active_connections)
@@ -552,10 +604,16 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
         approved = payload.get("approved", False)
         reason = payload.get("reason", "")
         if proposal_id:
-            if approved:
-                logger.info(f"Proposal approved via WebSocket: {proposal_id}")
+            gate = getattr(app_state, "approval_gate", None)
+            if gate is not None:
+                if approved:
+                    await gate.approve(proposal_id, source="ui")
+                    logger.info(f"Proposal approved via WebSocket: {proposal_id}")
+                else:
+                    await gate.reject(proposal_id, reason=reason or "User rejected", source="ui")
+                    logger.info(f"Proposal rejected via WebSocket: {proposal_id} - {reason}")
             else:
-                logger.info(f"Proposal rejected via WebSocket: {proposal_id} - {reason}")
+                logger.warning(f"Approval gate not initialized, cannot process approval for {proposal_id}")
 
     elif msg_type == "subscribe":
         channels = data.get("channels", [])

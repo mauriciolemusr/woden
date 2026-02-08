@@ -734,3 +734,82 @@ async def full_health_check() -> FullHealthResponse:
         components=components,
         warnings=warnings,
     )
+
+
+# =============================================================================
+# Heartbeat Health Check
+# =============================================================================
+
+class HeartbeatHealthResponse(BaseModel):
+    """Response for heartbeat engine health check."""
+    status: HealthStatus
+    is_running: bool
+    last_heartbeat_run: Optional[str] = None
+    next_scheduled_run: Optional[str] = None
+    daily_suggestion_count: int = 0
+    circuit_breaker_status: str = "unknown"
+    daily_api_spend: float = 0.0
+    message: str
+    timestamp: datetime
+
+
+@router.get("/heartbeat", response_model=HeartbeatHealthResponse)
+async def heartbeat_health_check() -> HeartbeatHealthResponse:
+    """
+    Get heartbeat engine health data.
+
+    Returns: last_heartbeat_run, next_scheduled_run, daily_suggestion_count,
+    circuit_breaker_status, daily_api_spend.
+    """
+    try:
+        from backend.heartbeat.scheduler import get_heartbeat_scheduler
+
+        scheduler = get_heartbeat_scheduler()
+        if scheduler is None:
+            return HeartbeatHealthResponse(
+                status=HealthStatus.UNKNOWN,
+                is_running=False,
+                message="Heartbeat scheduler not initialized",
+                timestamp=datetime.now(ET),
+            )
+
+        health = scheduler.get_health()
+        is_running = health.get("is_running", False)
+        cb_status = health.get("circuit_breaker_status", "unknown")
+
+        if cb_status == "open":
+            hb_status = HealthStatus.UNHEALTHY
+            message = "Circuit breaker is OPEN — heartbeat paused"
+        elif is_running:
+            hb_status = HealthStatus.HEALTHY
+            message = "Heartbeat engine running"
+        else:
+            hb_status = HealthStatus.DEGRADED
+            message = "Heartbeat engine not running"
+
+        return HeartbeatHealthResponse(
+            status=hb_status,
+            is_running=is_running,
+            last_heartbeat_run=health.get("last_heartbeat_run"),
+            next_scheduled_run=health.get("next_scheduled_run"),
+            daily_suggestion_count=health.get("daily_suggestion_count", 0),
+            circuit_breaker_status=cb_status,
+            daily_api_spend=health.get("daily_api_spend", 0.0),
+            message=message,
+            timestamp=datetime.now(ET),
+        )
+
+    except ImportError:
+        return HeartbeatHealthResponse(
+            status=HealthStatus.UNKNOWN,
+            is_running=False,
+            message="Heartbeat module not available",
+            timestamp=datetime.now(ET),
+        )
+    except Exception as e:
+        return HeartbeatHealthResponse(
+            status=HealthStatus.UNHEALTHY,
+            is_running=False,
+            message=f"Error checking heartbeat: {e}",
+            timestamp=datetime.now(ET),
+        )
