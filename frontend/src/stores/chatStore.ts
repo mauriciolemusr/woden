@@ -64,8 +64,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return;
       }
       const data = await res.json();
-      if (Array.isArray(data)) {
-        set({ messages: data, historyLoaded: true });
+      const msgs = Array.isArray(data) ? data : data.messages;
+      if (Array.isArray(msgs)) {
+        set({ messages: msgs, historyLoaded: true });
       } else {
         set({ historyLoaded: true });
       }

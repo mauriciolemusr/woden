@@ -178,6 +178,7 @@ async def chat(req: ChatRequest):
                 return
             payload: dict = {
                 "tool_name": event.tool_name,
+                "name": event.tool_name,  # alias for frontend compatibility
                 "tool_call_id": event.tool_call_id,
                 **event.data,
             }

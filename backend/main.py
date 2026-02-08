@@ -489,18 +489,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     """
     WebSocket endpoint for real-time UI updates.
 
-    Message Protocol:
-    - Client sends: {"type": "subscribe", "channels": ["portfolio", "positions", ...]}
-    - Client sends: {"type": "unsubscribe", "channels": ["logs"]}
-    - Client sends: {"type": "confirm_proposal", "proposalId": "xxx"}
-    - Client sends: {"type": "reject_proposal", "proposalId": "xxx", "reason": "..."}
+    v2 Message Protocol:
+    - Client sends: {"type": "user_message", "payload": {"content": "..."}}
+    - Client sends: {"type": "approval_response", "payload": {"proposalId": "...", "approved": true}}
+    - Client sends: {"type": "subscribe", "channels": [...]}
+    - Client sends: {"type": "ping"}
 
-    Server broadcasts:
-    - {"type": "portfolio.update", "data": {...}}
-    - {"type": "position.update", "data": {...}}
-    - {"type": "proposal.created", "data": {...}}
-    - {"type": "system.status", "data": {...}}
-    - etc.
+    Server broadcasts (v2 event schema):
+    - {"type": "thinking"|"response_chunk"|"tool_start"|"tool_end"|..., "payload": {...}, "timestamp": "..."}
     """
     if not app_state.websocket_manager:
         await websocket.close(code=status.WS_1013_TRY_AGAIN_LATER)
@@ -508,18 +504,14 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
     await app_state.websocket_manager.connect(websocket)
 
-    # Send initial status
-    await websocket.send_json(
-        {
-            "type": "system.status",
-            "data": {
-                "brokerConnected": app_state.broker_client is not None,
-                "claudeConnected": app_state.ai_client is not None,
-                "gatewayConnected": app_state.message_router is not None,
-                "tradingMode": "supervised",  # Default mode
-            },
-        }
-    )
+    # Send initial status using v2 event schema
+    await app_state.websocket_manager.broadcast_event("system", {
+        "event": "connected",
+        "brokerConnected": app_state.broker_client is not None,
+        "claudeConnected": app_state.ai_client is not None,
+        "gatewayConnected": app_state.message_router is not None,
+        "tradingMode": "supervised",
+    })
 
     try:
         while True:
@@ -536,7 +528,36 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
     """Handle incoming WebSocket messages."""
     msg_type = data.get("type", "")
 
-    if msg_type == "subscribe":
+    if msg_type == "user_message":
+        # v2: frontend sends chat messages via WebSocket
+        payload = data.get("payload", {})
+        content = payload.get("content", "").strip()
+        if content:
+            logger.info(f"User message via WebSocket: {content[:80]}")
+            # Delegate to chat endpoint asynchronously
+            try:
+                from backend.api.chat_router import chat, ChatRequest
+                asyncio.create_task(chat(ChatRequest(message=content)))
+            except Exception as e:
+                logger.error(f"Failed to process user_message: {e}")
+                if app_state.websocket_manager:
+                    await app_state.websocket_manager.broadcast_event("error", {
+                        "message": f"Failed to process message: {e}",
+                    })
+
+    elif msg_type == "approval_response":
+        # v2: frontend sends approval decisions via WebSocket
+        payload = data.get("payload", {})
+        proposal_id = payload.get("proposalId")
+        approved = payload.get("approved", False)
+        reason = payload.get("reason", "")
+        if proposal_id:
+            if approved:
+                logger.info(f"Proposal approved via WebSocket: {proposal_id}")
+            else:
+                logger.info(f"Proposal rejected via WebSocket: {proposal_id} - {reason}")
+
+    elif msg_type == "subscribe":
         channels = data.get("channels", [])
         if app_state.websocket_manager:
             app_state.websocket_manager.subscribe(websocket, channels)
@@ -552,22 +573,17 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
         await websocket.send_json({"type": "unsubscribed", "channels": channels})
 
     elif msg_type == "confirm_proposal":
+        # Legacy v1 format — kept for backwards compatibility
         proposal_id = data.get("proposalId")
         if proposal_id:
-            # Delegate to trading engine (stub for now)
             logger.info(f"Proposal confirmed via WebSocket: {proposal_id}")
-            await websocket.send_json(
-                {"type": "proposal.confirmed", "data": {"id": proposal_id}}
-            )
 
     elif msg_type == "reject_proposal":
+        # Legacy v1 format — kept for backwards compatibility
         proposal_id = data.get("proposalId")
         reason = data.get("reason", "")
         if proposal_id:
             logger.info(f"Proposal rejected via WebSocket: {proposal_id} - {reason}")
-            await websocket.send_json(
-                {"type": "proposal.rejected", "data": {"id": proposal_id, "reason": reason}}
-            )
 
     elif msg_type == "close_position":
         position_id = data.get("positionId")

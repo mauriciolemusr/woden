@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import ConfigManager
-from backend.db.connection import get_db_session
+from backend.db.connection import get_db_dependency as get_db_session
 from backend.db.models import NotificationPreferencesModel
 from backend.db.repositories.settings_repo import SettingsRepository
 

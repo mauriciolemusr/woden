@@ -61,7 +61,8 @@ class TradingMemoryModel(Base, UUIDMixin, TimestampMixin):
     )
 
     # Metadata for additional context
-    metadata: Mapped[Optional[dict]] = mapped_column(
+    metadata_: Mapped[Optional[dict]] = mapped_column(
+        "metadata",
         JSONB,
         nullable=True,
     )
