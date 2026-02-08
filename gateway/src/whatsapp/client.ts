@@ -40,7 +40,7 @@ import {
 } from '../types/messages.js';
 
 // Backend API configuration for session persistence
-const BACKEND_API_URL = process.env.BACKEND_API_URL || 'http://localhost:8000';
+const BACKEND_API_URL = process.env.BACKEND_API_URL || 'http://localhost:8765';
 
 // Reconnection configuration
 const MAX_RECONNECT_ATTEMPTS = 10;
@@ -75,7 +75,7 @@ async function useBackendAuthState(
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> {
   // In-memory storage for keys
   const keys: Record<string, any> = {};
-  let creds: AuthenticationCreds;
+  let creds: AuthenticationCreds = initAuthCreds();
   let currentPhoneNumber = phoneNumber;
 
   // Try to load from backend first
@@ -84,7 +84,7 @@ async function useBackendAuthState(
     try {
       const response = await fetch(`${backendUrl}/api/whatsapp/session/${currentPhoneNumber}`);
       if (response.ok) {
-        const data = await response.json();
+        const data = await response.json() as { session_data?: string };
         if (data.session_data) {
           const parsed = JSON.parse(data.session_data, BufferJSON.reviver);
           creds = parsed.creds;
@@ -160,12 +160,12 @@ async function useBackendAuthState(
     state: {
       creds,
       keys: {
-        get: (type: keyof SignalDataTypeMap, ids: string[]) => {
-          const data: Record<string, SignalDataTypeMap[keyof SignalDataTypeMap]> = {};
+        get: <T extends keyof SignalDataTypeMap>(type: T, ids: string[]) => {
+          const data: { [id: string]: SignalDataTypeMap[T] } = {};
           for (const id of ids) {
             const key = `${type}-${id}`;
             if (keys[key]) {
-              data[id] = keys[key];
+              data[id] = keys[key] as SignalDataTypeMap[T];
             }
           }
           return data;
@@ -455,9 +455,9 @@ export class WhatsAppClient {
     const senderJid = msg.key.remoteJid;
     if (!senderJid) return;
 
-    // Check allowlist
+    // Check allowlist — reject messages from unknown senders
     if (!this.isAllowedSender(senderJid)) {
-      logger.debug('Message from non-allowlisted sender ignored', {
+      logger.warn('Message from non-allowlisted sender rejected', {
         sender: this.extractPhoneFromJid(senderJid)
       });
       return;

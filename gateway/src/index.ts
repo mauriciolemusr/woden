@@ -63,6 +63,30 @@ interface GatewayConfig {
   };
 }
 
+/**
+ * Build WhatsApp allowlist from env vars.
+ * WHATSAPP_OWNER_PHONE is the primary (single-user) variable.
+ * WHATSAPP_ALLOWLIST is a comma-separated fallback for multiple numbers.
+ */
+function buildWhatsAppAllowlist(): string[] {
+  const ownerPhone = process.env.WHATSAPP_OWNER_PHONE;
+  const allowlist = (process.env.WHATSAPP_ALLOWLIST || '').split(',').filter(Boolean);
+
+  if (ownerPhone) {
+    // Owner phone takes priority, add to front if not already present
+    const normalized = ownerPhone.replace(/[^\d+]/g, '');
+    if (!allowlist.includes(normalized) && !allowlist.includes(ownerPhone)) {
+      allowlist.unshift(ownerPhone);
+    }
+  }
+
+  if (allowlist.length === 0) {
+    logger.warn('No WHATSAPP_OWNER_PHONE or WHATSAPP_ALLOWLIST set — all senders will be accepted');
+  }
+
+  return allowlist;
+}
+
 function loadConfig(): GatewayConfig {
   return {
     wsPort: parseInt(process.env.GATEWAY_WS_PORT || '18789', 10),
@@ -70,7 +94,7 @@ function loadConfig(): GatewayConfig {
     backendUrl: process.env.BACKEND_URL || 'ws://localhost:8765',
     whatsapp: {
       enabled: process.env.WHATSAPP_ENABLED === 'true',
-      allowlist: (process.env.WHATSAPP_ALLOWLIST || '').split(',').filter(Boolean),
+      allowlist: buildWhatsAppAllowlist(),
       sessionPath: process.env.WHATSAPP_SESSION_PATH || './data/whatsapp-session'
     },
     discord: {
