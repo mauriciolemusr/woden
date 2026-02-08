@@ -1,0 +1,173 @@
+"""
+Woden v2 — Dynamic Context Builder
+
+Assembles the context section injected into the system prompt on every call.
+Keeps output concise (~1500 tokens max) so the full prompt stays under 4000.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+# Where Woden's memory files live
+MEMORY_DIR = Path(__file__).parent.parent.parent / "data" / "woden_memory"
+
+
+async def build_agent_context(
+    positions: list[dict[str, Any]] | None = None,
+    account: dict[str, Any] | None = None,
+    market_state: dict[str, Any] | None = None,
+    memory_files: dict[str, str] | None = None,
+    recent_pnl: float | None = None,
+) -> str:
+    """
+    Build the dynamic context string for the system prompt.
+
+    All parameters are optional — the builder includes only sections that
+    have data, keeping the prompt lean.
+
+    Args:
+        positions: List of open position dicts, each with keys like
+                   symbol, quantity, avg_cost, current_price, unrealized_pnl.
+        account: Account summary dict with keys like
+                 buying_power, total_value, cash, max_position_dollars.
+        market_state: Dict with keys like is_open, next_open, next_close.
+        memory_files: Dict of file_path -> content from data/woden_memory/.
+                      Typically includes watchlist, journal entries, etc.
+        recent_pnl: Recent realized P&L in dollars. Used for tone calibration.
+
+    Returns:
+        Formatted context string ready for injection into the system prompt.
+    """
+    sections: list[str] = []
+
+    # -- Timestamp & market state --
+    sections.append(_build_time_section(market_state))
+
+    # -- Account & sizing --
+    if account:
+        sections.append(_build_account_section(account))
+
+    # -- Open positions --
+    if positions:
+        sections.append(_build_positions_section(positions))
+
+    # -- Recent P&L (tone calibration) --
+    if recent_pnl is not None:
+        sections.append(_build_pnl_section(recent_pnl))
+
+    # -- Memory: watchlist --
+    if memory_files:
+        watchlist = _extract_memory(memory_files, "watchlist")
+        if watchlist:
+            sections.append(f"**Watchlist**\n{watchlist}")
+
+        journal = _extract_memory(memory_files, "journal")
+        if journal:
+            # Truncate journal to last ~500 chars to save tokens
+            if len(journal) > 500:
+                journal = "...\n" + journal[-500:]
+            sections.append(f"**Recent journal**\n{journal}")
+
+    return "\n\n".join(sections)
+
+
+# ---------------------------------------------------------------------------
+# Internal section builders
+# ---------------------------------------------------------------------------
+
+
+def _build_time_section(market_state: dict[str, Any] | None) -> str:
+    now = datetime.now(timezone.utc)
+    time_str = now.strftime("%Y-%m-%d %H:%M UTC")
+
+    if market_state:
+        status = "OPEN" if market_state.get("is_open") else "CLOSED"
+        line = f"**Time:** {time_str} | Market: {status}"
+        if not market_state.get("is_open") and market_state.get("next_open"):
+            line += f" | Opens: {market_state['next_open']}"
+        return line
+
+    return f"**Time:** {time_str}"
+
+
+def _build_account_section(account: dict[str, Any]) -> str:
+    lines = ["**Account**"]
+
+    if "buying_power" in account:
+        lines.append(f"- Buying power: ${account['buying_power']:,.2f}")
+    if "total_value" in account:
+        lines.append(f"- Portfolio value: ${account['total_value']:,.2f}")
+    if "cash" in account:
+        lines.append(f"- Cash: ${account['cash']:,.2f}")
+    if "max_position_dollars" in account:
+        lines.append(f"- Max position size: ${account['max_position_dollars']:,.2f}")
+
+    return "\n".join(lines)
+
+
+def _build_positions_section(positions: list[dict[str, Any]]) -> str:
+    if not positions:
+        return "**Positions:** None"
+
+    lines = [f"**Positions** ({len(positions)} open)"]
+    for p in positions[:10]:  # Cap at 10 to save tokens
+        sym = p.get("symbol", "???")
+        qty = p.get("quantity", 0)
+        avg = p.get("avg_cost", 0)
+        cur = p.get("current_price")
+        pnl = p.get("unrealized_pnl")
+
+        line = f"- {sym}: {qty} shares @ ${avg:.2f}"
+        if cur is not None:
+            line += f" (now ${cur:.2f})"
+        if pnl is not None:
+            line += f" | P&L: ${pnl:+,.2f}"
+        lines.append(line)
+
+    return "\n".join(lines)
+
+
+def _build_pnl_section(recent_pnl: float) -> str:
+    if recent_pnl >= 0:
+        tone = "Results are positive — you may be more decisive."
+    else:
+        tone = "Results are negative — lean analytical, question assumptions, size down."
+    return f"**Recent P&L:** ${recent_pnl:+,.2f}\n_{tone}_"
+
+
+def _extract_memory(memory_files: dict[str, str], keyword: str) -> str | None:
+    """Find the first memory file whose path contains the keyword."""
+    for path, content in memory_files.items():
+        if keyword.lower() in path.lower() and content.strip():
+            return content.strip()
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Convenience: load memory files from disk
+# ---------------------------------------------------------------------------
+
+
+def load_memory_files(directory: Path | None = None) -> dict[str, str]:
+    """
+    Read all .md files from Woden's memory directory.
+
+    Returns:
+        Dict of relative_path -> file content.
+    """
+    memory_dir = directory or MEMORY_DIR
+    if not memory_dir.exists():
+        return {}
+
+    files: dict[str, str] = {}
+    for md_file in sorted(memory_dir.glob("*.md")):
+        try:
+            files[md_file.name] = md_file.read_text()
+        except OSError:
+            continue
+
+    return files
