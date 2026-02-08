@@ -22,6 +22,7 @@ async def build_agent_context(
     market_state: dict[str, Any] | None = None,
     memory_files: dict[str, str] | None = None,
     recent_pnl: float | None = None,
+    sizing: dict[str, Any] | None = None,
 ) -> str:
     """
     Build the dynamic context string for the system prompt.
@@ -38,6 +39,8 @@ async def build_agent_context(
         memory_files: Dict of file_path -> content from data/woden_memory/.
                       Typically includes watchlist, journal entries, etc.
         recent_pnl: Recent realized P&L in dollars. Used for tone calibration.
+        sizing: Position sizing context from position_sizer.build_sizing_context().
+                Dict with max_position_usd, available_balance, current_exposure.
 
     Returns:
         Formatted context string ready for injection into the system prompt.
@@ -50,6 +53,10 @@ async def build_agent_context(
     # -- Account & sizing --
     if account:
         sections.append(_build_account_section(account))
+
+    # -- Position sizing constraints --
+    if sizing:
+        sections.append(_build_sizing_section(sizing))
 
     # -- Open positions --
     if positions:
@@ -105,6 +112,26 @@ def _build_account_section(account: dict[str, Any]) -> str:
         lines.append(f"- Cash: ${account['cash']:,.2f}")
     if "max_position_dollars" in account:
         lines.append(f"- Max position size: ${account['max_position_dollars']:,.2f}")
+
+    return "\n".join(lines)
+
+
+def _build_sizing_section(sizing: dict[str, Any]) -> str:
+    max_pos = sizing.get("max_position_usd", 0)
+    balance = sizing.get("available_balance", 0)
+    exposure = sizing.get("current_exposure", 0)
+
+    lines = ["**Position Sizing**"]
+    lines.append(f"- Max per position: ${max_pos:,.2f}")
+    lines.append(f"- Available balance: ${balance:,.2f}")
+    lines.append(f"- Current total exposure: ${exposure:,.2f}")
+
+    by_ticker = sizing.get("exposure_by_ticker", {})
+    if by_ticker:
+        top = sorted(by_ticker.items(), key=lambda x: x[1], reverse=True)[:5]
+        for sym, val in top:
+            remaining = max(0, max_pos - val)
+            lines.append(f"  - {sym}: ${val:,.2f} (room: ${remaining:,.2f})")
 
     return "\n".join(lines)
 

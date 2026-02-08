@@ -43,10 +43,15 @@ const config: Config = {
           from: { opacity: '0', transform: 'translateY(4px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
         },
+        'woden-glow': {
+          '0%, 100%': { boxShadow: '0 0 8px 2px rgba(212,165,116,0.15)' },
+          '50%': { boxShadow: '0 0 16px 4px rgba(212,165,116,0.3)' },
+        },
       },
       animation: {
         'woden-pulse': 'woden-pulse 2s ease-in-out infinite',
         'woden-fadein': 'woden-fadein 200ms ease-out',
+        'woden-glow': 'woden-glow 2.5s ease-in-out infinite',
       },
     },
   },

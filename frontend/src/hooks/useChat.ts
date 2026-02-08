@@ -2,8 +2,11 @@
 
 import { useCallback, useRef } from 'react';
 import { useChatStore, type Message, type ToolCall } from '@/stores/chatStore';
+import { useTradeStore } from '@/stores/tradeStore';
 import { useWebSocket, type ConnectionState } from './useWebSocket';
+import { notifyTradeProposal } from './useTradeNotification';
 import type { WsEvent } from '@/types/websocket';
+import type { TradeProposal } from '@/components/trade/TradeProposalCard';
 
 export interface UseChatReturn {
   connectionState: ConnectionState;
@@ -16,6 +19,7 @@ export function useChat(): UseChatReturn {
   const addMessage = useChatStore((s) => s.addMessage);
   const updateMessage = useChatStore((s) => s.updateMessage);
   const setLoading = useChatStore((s) => s.setLoading);
+  const addProposal = useTradeStore((s) => s.addProposal);
 
   // Track the current assistant message being streamed
   const currentAssistantIdRef = useRef<string | null>(null);
@@ -150,22 +154,44 @@ export function useChat(): UseChatReturn {
         }
 
         case 'approval_required': {
-          // Add as assistant message with special metadata
+          const proposalId = (payload.proposal_id ?? payload.id ?? `proposal-${Date.now()}`) as string;
+          const proposal: TradeProposal = {
+            id: proposalId,
+            action: (payload.action ?? 'buy') as 'buy' | 'sell',
+            ticker: (payload.ticker ?? payload.symbol ?? '???') as string,
+            quantity: (payload.quantity ?? 0) as number,
+            orderType: (payload.order_type ?? 'market') as 'market' | 'limit',
+            limitPrice: payload.limit_price as number | undefined,
+            stopLoss: payload.stop_loss as number | undefined,
+            target: payload.target as number | undefined,
+            confidence: (payload.confidence ?? 0.5) as number,
+            reasoning: (payload.reasoning ?? payload.message ?? '') as string,
+            status: 'pending',
+            expiresAt: payload.expires_at as string | undefined,
+          };
+
+          addProposal(proposal);
+
+          // Add a chat message that references the proposal
           addMessage({
-            id: `approval-${Date.now()}`,
+            id: `approval-${proposalId}`,
             role: 'assistant',
-            content: (payload.message ?? payload.description ?? 'Trade approval required') as string,
+            content: proposal.reasoning,
             messageType: 'text',
-            metadata: { type: 'approval_required', proposalId: payload.proposal_id },
+            metadata: { type: 'trade_proposal', proposalId },
             createdAt: Date.now(),
           });
+
+          // Browser notification if tab not focused
+          notifyTradeProposal(proposal.ticker, proposal.action);
+
           setLoading(false);
           currentAssistantIdRef.current = null;
           break;
         }
       }
     },
-    [addMessage, updateMessage, setLoading],
+    [addMessage, updateMessage, setLoading, addProposal],
   );
 
   const handleConnect = useCallback(() => {

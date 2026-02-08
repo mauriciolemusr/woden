@@ -2,31 +2,44 @@
 Woden Trading Assistant - Approval Gate
 
 Supervised mode gate: no trade executes without explicit user approval.
-This is the v2 stub — in-memory proposals only. Full implementation
-(DB persistence, WebSocket push, timeout expiry) comes in D4 task 4.3.
+Full implementation with asyncio.Event-based waiting, configurable timeout,
+WebSocket push, and approval source tracking.
 """
 
+import asyncio
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable, Awaitable
 
 logger = logging.getLogger(__name__)
 
 # Tools that require user approval before execution
 GATED_TOOLS: set[str] = {"place_order"}
 
+# Timeout from env — cannot be changed via API or agent
+TRADE_APPROVAL_TIMEOUT_MINUTES = int(
+    os.environ.get("TRADE_APPROVAL_TIMEOUT_MINUTES", "10")
+)
+
 
 @dataclass
 class Proposal:
-    """An in-memory pending trade proposal awaiting user approval."""
+    """A pending trade proposal awaiting user approval."""
 
     id: str
     tool_name: str
     tool_input: dict[str, Any]
     created_at: float
+    expires_at: float
     status: str = "pending"  # pending | approved | rejected | expired
+    approved_by: str | None = None  # 'ui' | 'whatsapp' | None
+    approved_at: float | None = None
+    rejection_reason: str | None = None
+    # asyncio.Event set when user responds (approve/reject) or timeout fires
+    _resolved: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
 
 class ApprovalGate:
@@ -34,47 +47,206 @@ class ApprovalGate:
     Supervised approval gate for trade execution.
 
     Every tool call passes through `requires_approval()`. If gated,
-    `create_proposal()` stores the request in memory and returns a
-    pending record — the agent loop emits an event and pauses.
-
-    The user approves/rejects via the UI (D4) or WhatsApp (D5).
+    `create_proposal()` stores the request, emits an approval_required
+    event via WebSocket, and returns an asyncio.Event the caller can
+    await. The user approves/rejects via the UI or WhatsApp.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        websocket_broadcast: Callable[[str, dict], Awaitable[None]] | None = None,
+    ) -> None:
         self._proposals: dict[str, Proposal] = {}
+        self._broadcast = websocket_broadcast
+
+    # ------------------------------------------------------------------
+    # Core API
+    # ------------------------------------------------------------------
 
     def requires_approval(self, tool_name: str) -> bool:
         """Check whether a tool call must go through the approval gate."""
         return tool_name in GATED_TOOLS
 
-    def create_proposal(self, tool_name: str, tool_input: dict) -> dict:
+    async def create_proposal(self, tool_name: str, tool_input: dict) -> dict:
         """
-        Create an in-memory pending proposal.
+        Create a pending proposal and emit approval_required via WebSocket.
 
-        Returns a dict suitable for the agent's `pending_approval` response,
-        matching the shape that agent.py and the frontend expect.
+        Returns a dict suitable for the agent's `pending_approval` response.
+        The dict includes an `_event` key (asyncio.Event) that the agent
+        loop can await for resolution.
         """
         proposal_id = str(uuid.uuid4())
+        now = time.time()
+        expires_at = now + TRADE_APPROVAL_TIMEOUT_MINUTES * 60
+
         proposal = Proposal(
             id=proposal_id,
             tool_name=tool_name,
             tool_input=tool_input,
-            created_at=time.time(),
+            created_at=now,
+            expires_at=expires_at,
         )
         self._proposals[proposal_id] = proposal
 
         logger.info(
             f"Approval gate: created proposal {proposal_id} "
-            f"for {tool_name}({tool_input})"
+            f"for {tool_name}({tool_input}), "
+            f"expires in {TRADE_APPROVAL_TIMEOUT_MINUTES}m"
         )
+
+        # Start background timeout task
+        asyncio.create_task(self._timeout_watcher(proposal_id))
+
+        # Broadcast approval_required event via WebSocket
+        event_payload = {
+            "proposal_id": proposal_id,
+            "tool_name": tool_name,
+            "order": tool_input,
+            "message": _build_message(tool_input),
+            "created_at": now,
+            "expires_at": expires_at,
+            "timeout_minutes": TRADE_APPROVAL_TIMEOUT_MINUTES,
+        }
+        if self._broadcast:
+            try:
+                await self._broadcast("approval_required", event_payload)
+            except Exception as e:
+                logger.error(f"Failed to broadcast approval_required: {e}")
 
         return {
             "status": "pending_approval",
             "proposal_id": proposal_id,
             "tool_name": tool_name,
             "order": tool_input,
-            "message": _build_message(tool_input),
+            "message": event_payload["message"],
+            "expires_at": expires_at,
+            "_event": proposal._resolved,
         }
+
+    async def wait_for_resolution(
+        self,
+        proposal_id: str,
+        timeout: float | None = None,
+    ) -> dict:
+        """
+        Wait for a proposal to be resolved (approved, rejected, or expired).
+
+        Uses asyncio.Event — does NOT block the thread or poll the DB.
+
+        Returns a dict with status + details.
+        """
+        proposal = self._proposals.get(proposal_id)
+        if proposal is None:
+            return {"status": "not_found", "proposal_id": proposal_id}
+
+        effective_timeout = timeout or (TRADE_APPROVAL_TIMEOUT_MINUTES * 60 + 5)
+
+        try:
+            await asyncio.wait_for(
+                proposal._resolved.wait(), timeout=effective_timeout
+            )
+        except asyncio.TimeoutError:
+            # Safety net — the _timeout_watcher should have already expired it
+            if proposal.status == "pending":
+                await self._expire(proposal_id)
+
+        return {
+            "status": proposal.status,
+            "proposal_id": proposal_id,
+            "approved_by": proposal.approved_by,
+            "rejection_reason": proposal.rejection_reason,
+        }
+
+    # ------------------------------------------------------------------
+    # Approve / Reject
+    # ------------------------------------------------------------------
+
+    async def approve(
+        self,
+        proposal_id: str,
+        source: str = "ui",
+    ) -> bool:
+        """
+        Mark a proposal as approved.
+
+        Args:
+            proposal_id: The proposal UUID.
+            source: Who approved — 'ui' or 'whatsapp'.
+
+        Returns False if proposal not found or not pending.
+        """
+        proposal = self._proposals.get(proposal_id)
+        if proposal is None or proposal.status != "pending":
+            return False
+
+        proposal.status = "approved"
+        proposal.approved_by = source
+        proposal.approved_at = time.time()
+        proposal._resolved.set()
+
+        logger.info(
+            f"Approval gate: proposal {proposal_id} approved by {source}"
+        )
+
+        # Broadcast resolution
+        if self._broadcast:
+            try:
+                await self._broadcast("approval_resolved", {
+                    "proposal_id": proposal_id,
+                    "status": "approved",
+                    "source": source,
+                    "timestamp": proposal.approved_at,
+                })
+            except Exception as e:
+                logger.error(f"Failed to broadcast approval_resolved: {e}")
+
+        return True
+
+    async def reject(
+        self,
+        proposal_id: str,
+        reason: str = "User rejected",
+        source: str = "ui",
+    ) -> bool:
+        """
+        Mark a proposal as rejected.
+
+        Returns False if proposal not found or not pending.
+        """
+        proposal = self._proposals.get(proposal_id)
+        if proposal is None or proposal.status != "pending":
+            return False
+
+        proposal.status = "rejected"
+        proposal.rejection_reason = reason
+        proposal.approved_by = source
+        proposal.approved_at = time.time()
+        proposal._resolved.set()
+
+        logger.info(
+            f"Approval gate: proposal {proposal_id} rejected by {source}: {reason}"
+        )
+
+        if self._broadcast:
+            try:
+                await self._broadcast("approval_resolved", {
+                    "proposal_id": proposal_id,
+                    "status": "rejected",
+                    "reason": reason,
+                    "source": source,
+                    "timestamp": proposal.approved_at,
+                })
+            except Exception as e:
+                logger.error(f"Failed to broadcast approval_resolved: {e}")
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Query helpers
+    # ------------------------------------------------------------------
+
+    def get_proposal(self, proposal_id: str) -> Proposal | None:
+        return self._proposals.get(proposal_id)
 
     def get_pending_proposals(self) -> list[dict]:
         """Return all proposals still awaiting user decision."""
@@ -84,28 +256,50 @@ class ApprovalGate:
                 "tool_name": p.tool_name,
                 "order": p.tool_input,
                 "created_at": p.created_at,
+                "expires_at": p.expires_at,
+                "message": _build_message(p.tool_input),
             }
             for p in self._proposals.values()
             if p.status == "pending"
         ]
 
-    def approve(self, proposal_id: str) -> bool:
-        """Mark a proposal as approved. Returns False if not found."""
-        proposal = self._proposals.get(proposal_id)
-        if proposal is None or proposal.status != "pending":
-            return False
-        proposal.status = "approved"
-        logger.info(f"Approval gate: proposal {proposal_id} approved")
-        return True
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
 
-    def reject(self, proposal_id: str) -> bool:
-        """Mark a proposal as rejected. Returns False if not found."""
+    async def _timeout_watcher(self, proposal_id: str) -> None:
+        """Background task that expires a proposal after timeout."""
+        proposal = self._proposals.get(proposal_id)
+        if proposal is None:
+            return
+
+        remaining = proposal.expires_at - time.time()
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        if proposal.status == "pending":
+            await self._expire(proposal_id)
+
+    async def _expire(self, proposal_id: str) -> None:
+        """Expire a pending proposal."""
         proposal = self._proposals.get(proposal_id)
         if proposal is None or proposal.status != "pending":
-            return False
-        proposal.status = "rejected"
-        logger.info(f"Approval gate: proposal {proposal_id} rejected")
-        return True
+            return
+
+        proposal.status = "expired"
+        proposal._resolved.set()
+
+        logger.info(f"Approval gate: proposal {proposal_id} expired")
+
+        if self._broadcast:
+            try:
+                await self._broadcast("approval_resolved", {
+                    "proposal_id": proposal_id,
+                    "status": "expired",
+                    "timestamp": time.time(),
+                })
+            except Exception as e:
+                logger.error(f"Failed to broadcast approval expiry: {e}")
 
 
 def _build_message(tool_input: dict) -> str:

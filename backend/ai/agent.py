@@ -5,6 +5,7 @@ Multi-turn tool_use loop: sends messages to Claude, executes tool calls,
 feeds results back, and repeats until Claude returns a final text response.
 """
 
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -18,6 +19,9 @@ from backend.trading.approval_gate import ApprovalGate
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ITERATIONS = 10
+
+# Tools whose successful execution triggers a post-trade memory update
+TRADE_EXECUTION_TOOLS: set[str] = {"place_order"}
 
 
 @dataclass
@@ -91,6 +95,7 @@ async def run_agent(
         market_state=context.get("market_state"),
         memory_files=context.get("memory_files"),
         recent_pnl=context.get("recent_pnl"),
+        sizing=context.get("sizing"),
     )
     tool_names = [t["name"] for t in tools] if tools else None
     system_prompt = build_system_prompt(context=context_str, tool_names=tool_names)
@@ -144,26 +149,50 @@ async def run_agent(
 
             # --- Approval gate: intercept before execution ---
             if approval_gate and approval_gate.requires_approval(tool_call.name):
-                proposal = approval_gate.create_proposal(
+                proposal = await approval_gate.create_proposal(
                     tool_call.name, tool_call.input,
                 )
                 await emit(AgentEvent(
                     type="approval_required",
                     tool_name=tool_call.name,
                     tool_call_id=tool_call.id,
-                    data=proposal,
+                    data={k: v for k, v in proposal.items() if k != "_event"},
                 ))
-                return AgentResult(
-                    response=response.content,
-                    events=events,
-                    tools_called=tools_called,
-                    usage={
-                        "input_tokens": total_input_tokens,
-                        "output_tokens": total_output_tokens,
-                        "total_tokens": total_input_tokens + total_output_tokens,
-                    },
-                    pending_approval=proposal,
+
+                # Wait for user decision (non-blocking via asyncio.Event)
+                resolution = await approval_gate.wait_for_resolution(
+                    proposal["proposal_id"]
                 )
+
+                if resolution["status"] == "approved":
+                    await emit(AgentEvent(
+                        type="tool_start",
+                        tool_name=tool_call.name,
+                        tool_call_id=tool_call.id,
+                        data={"input": tool_call.input, "approved_by": resolution.get("approved_by")},
+                    ))
+                    result = await _execute_tool(tool_call, tool_executors)
+                else:
+                    # Rejected or expired — feed rejection back to Claude
+                    reason = resolution.get("rejection_reason", resolution["status"])
+                    result = {
+                        "status": resolution["status"],
+                        "message": f"Trade {resolution['status']}: {reason}",
+                    }
+
+                result_content = _serialize_tool_result(result)
+                await emit(AgentEvent(
+                    type="tool_end",
+                    tool_name=tool_call.name,
+                    tool_call_id=tool_call.id,
+                    data={"result_preview": result_content[:500]},
+                ))
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": tool_call.id,
+                    "content": result_content,
+                })
+                continue
 
             result = await _execute_tool(tool_call, tool_executors)
 
@@ -243,8 +272,95 @@ def _serialize_tool_result(result: Any) -> str:
     """Convert a tool result to a string for the tool_result message."""
     if isinstance(result, str):
         return result
-    import json
     try:
         return json.dumps(result, default=str)
     except (TypeError, ValueError):
         return str(result)
+
+
+def _is_successful_trade(tool_name: str, result: Any) -> bool:
+    """Check if a tool result represents a successful trade execution."""
+    if tool_name not in TRADE_EXECUTION_TOOLS:
+        return False
+    if isinstance(result, dict):
+        return result.get("status") != "rejected" and "error" not in result
+    return True
+
+
+def _build_trade_reflection_prompt(tool_name: str, tool_input: dict, result: Any) -> str:
+    """
+    Build a system message prompting the agent to reflect on a completed trade.
+
+    The agent uses this to update its memory bank — journal entry, watchlist,
+    lessons learned — all via its existing write_memory tool calls.
+    """
+    result_str = _serialize_tool_result(result)
+
+    return (
+        f"Trade executed successfully.\n\n"
+        f"**Tool:** {tool_name}\n"
+        f"**Input:** {json.dumps(tool_input, default=str)}\n"
+        f"**Result:** {result_str}\n\n"
+        f"Update your memory bank:\n"
+        f"1. Add this trade to your journal with your reasoning and conviction level.\n"
+        f"2. Update the watchlist status for this symbol.\n"
+        f"3. Note any lessons — what made you pull the trigger, "
+        f"and what you'd watch for next time.\n\n"
+        f"Use your write_memory tool to persist these updates."
+    )
+
+
+async def post_trade_memory_update(
+    trade_tool_name: str,
+    trade_tool_input: dict,
+    trade_result: Any,
+    conversation_history: list[dict],
+    context: dict,
+    tools: list[dict],
+    tool_executors: dict[str, Callable[..., Awaitable]],
+    on_event: Callable[[AgentEvent], Awaitable[None]] | None = None,
+    client: ClaudeClient | None = None,
+) -> AgentResult | None:
+    """
+    Post-trade hook: prompt the agent to reflect and update memory.
+
+    Runs within the agent's current conversation by injecting a system
+    message after a successful trade execution. The agent responds with
+    write_memory tool calls to persist journal entries, watchlist updates,
+    and lessons learned.
+
+    This is NOT a separate process — it extends the current conversation
+    with a reflection turn.
+
+    Args:
+        trade_tool_name: Name of the trade tool that was executed.
+        trade_tool_input: Input that was passed to the trade tool.
+        trade_result: Result returned by the trade tool.
+        conversation_history: Current conversation messages.
+        context: Agent context dict (positions, memory, etc.).
+        tools: Available tool schemas (must include write_memory).
+        tool_executors: Tool executor map.
+        on_event: Event streaming callback.
+        client: ClaudeClient instance.
+
+    Returns:
+        AgentResult from the reflection turn, or None if skipped.
+    """
+    if not _is_successful_trade(trade_tool_name, trade_result):
+        return None
+
+    reflection_prompt = _build_trade_reflection_prompt(
+        trade_tool_name, trade_tool_input, trade_result,
+    )
+
+    logger.info(f"Post-trade memory update: prompting agent to reflect on {trade_tool_name}")
+
+    return await run_agent(
+        user_message=reflection_prompt,
+        conversation_history=conversation_history,
+        context=context,
+        tools=tools,
+        tool_executors=tool_executors,
+        on_event=on_event,
+        client=client,
+    )

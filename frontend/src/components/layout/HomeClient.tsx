@@ -6,11 +6,29 @@ import { ConversationFeed } from '@/components/chat/ConversationFeed';
 import { ChatInput } from '@/components/chat/ChatInput';
 import { useChat } from '@/hooks/useChat';
 import { useFirstRun } from '@/hooks/useFirstRun';
+import { useTradeStore } from '@/stores/tradeStore';
 import { isSlashCommand, executeSlashCommand } from '@/components/chat/SlashCommands';
 
 export default function HomeClient() {
-  const { connectionState, sendMessage } = useChat();
+  const { connectionState, sendMessage, sendApproval } = useChat();
+  const updateProposal = useTradeStore((s) => s.updateProposal);
   useFirstRun(sendMessage);
+
+  const handleTradeApprove = useCallback(
+    (id: string) => {
+      updateProposal(id, { status: 'approved' });
+      sendApproval(id, true);
+    },
+    [updateProposal, sendApproval],
+  );
+
+  const handleTradeReject = useCallback(
+    (id: string, reason?: string) => {
+      updateProposal(id, { status: 'rejected' });
+      sendApproval(id, false, reason);
+    },
+    [updateProposal, sendApproval],
+  );
 
   const handleSend = useCallback(
     (content: string) => {
@@ -26,7 +44,7 @@ export default function HomeClient() {
   return (
     <div className="flex h-screen flex-col bg-woden-bg">
       <StatusLine connectionState={connectionState} />
-      <ConversationFeed />
+      <ConversationFeed onTradeApprove={handleTradeApprove} onTradeReject={handleTradeReject} />
       <ChatInput onSend={handleSend} />
     </div>
   );

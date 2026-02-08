@@ -3,9 +3,12 @@
 import { useEffect, useRef } from 'react';
 import nextDynamic from 'next/dynamic';
 import { useChatStore, type Message } from '@/stores/chatStore';
+import { useTradeStore } from '@/stores/tradeStore';
+import { useTradeNotification } from '@/hooks/useTradeNotification';
 import WodenAvatar from './WodenAvatar';
 import { ToolCallTree } from './ToolCallTree';
 import { WorkingIndicator } from './WorkingIndicator';
+import TradeProposalCard from '../trade/TradeProposalCard';
 
 const MarkdownContent = nextDynamic(() => import('./MarkdownContent'), {
   ssr: false,
@@ -19,7 +22,29 @@ function formatTime(ts: number): string {
   });
 }
 
-function MessageContent({ message }: { message: Message }) {
+interface MessageContentProps {
+  message: Message;
+  onTradeApprove?: (id: string) => void;
+  onTradeReject?: (id: string, reason?: string) => void;
+}
+
+function MessageContent({ message, onTradeApprove, onTradeReject }: MessageContentProps) {
+  // Trade proposal messages render a special card
+  if (message.metadata?.type === 'trade_proposal') {
+    const proposalId = message.metadata.proposalId as string;
+    const proposals = useTradeStore.getState().proposals;
+    const proposal = proposals.find((p) => p.id === proposalId);
+    if (proposal) {
+      return (
+        <TradeProposalCard
+          proposal={proposal}
+          onApprove={onTradeApprove ?? (() => {})}
+          onReject={onTradeReject ?? (() => {})}
+        />
+      );
+    }
+  }
+
   if (message.role === 'system') {
     const isError = message.messageType === 'error';
     return (
@@ -84,11 +109,19 @@ function MessageContent({ message }: { message: Message }) {
   );
 }
 
-export function ConversationFeed() {
+interface ConversationFeedProps {
+  onTradeApprove?: (id: string) => void;
+  onTradeReject?: (id: string, reason?: string) => void;
+}
+
+export function ConversationFeed({ onTradeApprove, onTradeReject }: ConversationFeedProps = {}) {
   const messages = useChatStore((s) => s.messages);
   const isLoading = useChatStore((s) => s.isLoading);
   const fetchHistory = useChatStore((s) => s.fetchHistory);
+  const pendingCount = useTradeStore((s) => s.proposals.filter((p) => p.status === 'pending').length);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  useTradeNotification(pendingCount);
 
   useEffect(() => {
     fetchHistory();
@@ -112,7 +145,12 @@ export function ConversationFeed() {
       )}
 
       {messages.map((message) => (
-        <MessageContent key={message.id} message={message} />
+        <MessageContent
+          key={message.id}
+          message={message}
+          onTradeApprove={onTradeApprove}
+          onTradeReject={onTradeReject}
+        />
       ))}
 
       {isLoading && <WorkingIndicator />}

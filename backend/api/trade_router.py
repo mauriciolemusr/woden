@@ -515,3 +515,97 @@ async def check_expired_proposals(
         "expired_count": len(expired),
         "expired_proposals": [p.id for p in expired],
     }
+
+
+# =========================================================================
+# Trade Approval Gate Endpoints (D4 task 4.3)
+# =========================================================================
+
+class TradeApproveRequest(BaseModel):
+    """Request to approve a pending trade."""
+    source: str = Field(default="ui", description="Approval source: 'ui' or 'whatsapp'")
+
+
+class TradeRejectRequest(BaseModel):
+    """Request to reject a pending trade."""
+    reason: str = Field(default="User rejected", description="Rejection reason")
+    source: str = Field(default="ui", description="Rejection source: 'ui' or 'whatsapp'")
+
+
+def _get_approval_gate():
+    """Get the global ApprovalGate instance from app state."""
+    try:
+        from backend.main import app_state
+        gate = getattr(app_state, "approval_gate", None)
+        if gate is not None:
+            return gate
+    except (ImportError, AttributeError):
+        pass
+    # Fallback: create a module-level singleton
+    from backend.trading.approval_gate import ApprovalGate
+    if not hasattr(_get_approval_gate, "_instance"):
+        _get_approval_gate._instance = ApprovalGate()
+    return _get_approval_gate._instance
+
+
+@router.post("/trade/approve")
+async def approve_trade(
+    proposal_id: str = Query(..., description="Proposal ID to approve"),
+    request: TradeApproveRequest = TradeApproveRequest(),
+):
+    """
+    Approve a pending trade proposal.
+
+    The approval gate will unblock the agent loop, which then executes
+    the order via the broker.
+    """
+    gate = _get_approval_gate()
+    success = await gate.approve(proposal_id, source=request.source)
+
+    if not success:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Proposal {proposal_id} not found or not pending",
+        )
+
+    return {
+        "proposal_id": proposal_id,
+        "status": "approved",
+        "source": request.source,
+    }
+
+
+@router.post("/trade/reject")
+async def reject_trade(
+    proposal_id: str = Query(..., description="Proposal ID to reject"),
+    request: TradeRejectRequest = TradeRejectRequest(),
+):
+    """
+    Reject a pending trade proposal.
+
+    The agent loop is unblocked and receives the rejection reason.
+    """
+    gate = _get_approval_gate()
+    success = await gate.reject(
+        proposal_id, reason=request.reason, source=request.source,
+    )
+
+    if not success:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Proposal {proposal_id} not found or not pending",
+        )
+
+    return {
+        "proposal_id": proposal_id,
+        "status": "rejected",
+        "reason": request.reason,
+        "source": request.source,
+    }
+
+
+@router.get("/trade/pending")
+async def list_pending_trades():
+    """List all trade proposals pending user approval."""
+    gate = _get_approval_gate()
+    return {"pending": gate.get_pending_proposals()}
