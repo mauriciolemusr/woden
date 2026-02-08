@@ -50,64 +50,9 @@ app_state = AppState()
 
 
 # =============================================================================
-# WebSocket Connection Manager
+# WebSocket Connection Manager (extracted to backend/api/websocket_manager.py)
 # =============================================================================
-class WebSocketManager:
-    """Manages WebSocket connections for real-time UI updates."""
-
-    def __init__(self) -> None:
-        self.active_connections: list[WebSocket] = []
-        self.subscriptions: dict[WebSocket, set[str]] = {}
-
-    async def connect(self, websocket: WebSocket) -> None:
-        """Accept and register a new WebSocket connection."""
-        await websocket.accept()
-        self.active_connections.append(websocket)
-        self.subscriptions[websocket] = set()
-        logger.info(f"WebSocket connected. Total connections: {len(self.active_connections)}")
-
-    def disconnect(self, websocket: WebSocket) -> None:
-        """Remove a WebSocket connection."""
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
-        if websocket in self.subscriptions:
-            del self.subscriptions[websocket]
-        logger.info(f"WebSocket disconnected. Total connections: {len(self.active_connections)}")
-
-    def subscribe(self, websocket: WebSocket, channels: list[str]) -> None:
-        """Subscribe a connection to specified channels."""
-        if websocket in self.subscriptions:
-            self.subscriptions[websocket].update(channels)
-            logger.debug(f"WebSocket subscribed to: {channels}")
-
-    def unsubscribe(self, websocket: WebSocket, channels: list[str]) -> None:
-        """Unsubscribe a connection from specified channels."""
-        if websocket in self.subscriptions:
-            self.subscriptions[websocket].difference_update(channels)
-
-    async def broadcast(self, message: dict[str, Any], channel: str | None = None) -> None:
-        """Broadcast a message to all connections (optionally filtered by channel)."""
-        disconnected: list[WebSocket] = []
-        for websocket in self.active_connections:
-            # If channel specified, only send to subscribers
-            if channel and websocket in self.subscriptions:
-                if channel not in self.subscriptions[websocket]:
-                    continue
-            try:
-                await websocket.send_json(message)
-            except Exception:
-                disconnected.append(websocket)
-
-        # Clean up disconnected clients
-        for ws in disconnected:
-            self.disconnect(ws)
-
-    async def send_to_connection(self, websocket: WebSocket, message: dict[str, Any]) -> None:
-        """Send a message to a specific connection."""
-        try:
-            await websocket.send_json(message)
-        except Exception:
-            self.disconnect(websocket)
+from backend.api.websocket_manager import WebSocketManager
 
 
 # =============================================================================
@@ -208,11 +153,14 @@ async def _startup_ai(config: Any) -> Any:
     try:
         from backend.ai.client import ClaudeClient
 
-        ai_client = ClaudeClient(config)
+        ai_client = ClaudeClient()
         logger.info("✓ AI client initialized")
         return ai_client
     except ImportError:
         logger.warning("ClaudeClient not available - using stub")
+        return None
+    except Exception as e:
+        logger.warning(f"AI client initialization failed (will retry later): {e}")
         return None
 
 
@@ -231,18 +179,9 @@ async def _startup_gateway(config: Any) -> Any:
 
 
 async def _startup_scheduler(config: Any) -> Any:
-    """Initialize scheduler."""
-    logger.info("Initializing scheduler...")
-    try:
-        from backend.coordinator.scheduler import TradingScheduler
-
-        scheduler = TradingScheduler(config)
-        await scheduler.start()
-        logger.info("✓ Scheduler initialized")
-        return scheduler
-    except ImportError:
-        logger.warning("TradingScheduler not available - using stub")
-        return None
+    """Initialize scheduler. DISABLED for v2 — will be replaced by heartbeat engine (D3)."""
+    logger.info("v1 TradingScheduler disabled — will be replaced by v2 heartbeat engine")
+    return None
 
 
 async def _shutdown_scheduler(scheduler: Any, timeout: float = 5.0) -> None:
@@ -334,28 +273,9 @@ async def _shutdown_tokens(token_store: Any, timeout: float = 2.0) -> None:
 
 
 async def _startup_data_sync() -> bool:
-    """Initialize and start DataSyncService."""
-    logger.info("Initializing DataSyncService...")
-    try:
-        from backend.data_sync.service import DataSyncService, set_data_sync_service
-        from backend.db import get_session_factory
-
-        service = DataSyncService(
-            config=app_state.config,
-            broker_client=app_state.broker_client,
-            db_session_factory=get_session_factory(),
-            websocket_manager=app_state.websocket_manager,
-        )
-        await service.start()
-        set_data_sync_service(service)
-        logger.info("✓ DataSyncService started")
-        return True
-    except ImportError as e:
-        logger.warning(f"DataSyncService not available: {e}")
-        return False
-    except Exception as e:
-        logger.error(f"Failed to start DataSyncService: {e}")
-        return False
+    """Initialize and start DataSyncService. DISABLED for v2 — replaced by heartbeat engine."""
+    logger.info("v1 DataSyncService disabled — will be replaced by v2 heartbeat engine")
+    return False
 
 
 async def _shutdown_data_sync(timeout: float = 10.0) -> None:
@@ -517,6 +437,7 @@ _try_include_router("backend.api.config_router", "router", "/api/config", ["Conf
 _try_include_router("backend.api.persona_router", "router", "/api/persona", ["Persona"])
 _try_include_router("backend.api.log_router", "router", "/api/logs", ["Logs"])
 _try_include_router("backend.api.whatsapp_router", "router", "/api/whatsapp", ["WhatsApp"])
+_try_include_router("backend.api.memory_router", "router", "/api", ["Memory"])
 
 
 # =============================================================================
