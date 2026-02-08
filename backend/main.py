@@ -438,6 +438,7 @@ _try_include_router("backend.api.persona_router", "router", "/api/persona", ["Pe
 _try_include_router("backend.api.log_router", "router", "/api/logs", ["Logs"])
 _try_include_router("backend.api.whatsapp_router", "router", "/api/whatsapp", ["WhatsApp"])
 _try_include_router("backend.api.memory_router", "router", "/api", ["Memory"])
+_try_include_router("backend.api.chat_router", "router", "/api", ["Chat"])
 
 
 # =============================================================================

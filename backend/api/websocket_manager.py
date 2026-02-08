@@ -6,6 +6,7 @@ Extracted from main.py for clean module separation.
 """
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import WebSocket
@@ -62,6 +63,25 @@ class WebSocketManager:
         # Clean up disconnected clients
         for ws in disconnected:
             self.disconnect(ws)
+
+    async def broadcast_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        """
+        Broadcast a typed agent event to all connected clients.
+
+        Uses the v2 event schema:
+        {
+            "type": "tool_start" | "tool_end" | "thinking" | "response_chunk"
+                   | "approval_required" | "heartbeat" | "system" | "error",
+            "payload": { ... },
+            "timestamp": "ISO 8601"
+        }
+        """
+        message = {
+            "type": event_type,
+            "payload": payload,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        await self.broadcast(message)
 
     async def send_to_connection(self, websocket: WebSocket, message: dict[str, Any]) -> None:
         """Send a message to a specific connection."""
