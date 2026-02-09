@@ -236,8 +236,8 @@ export class APIServer {
       this.currentQRData = null;
       this.qrTimestamp = 0;
 
-      // Reconnect will trigger new QR generation
-      await this.whatsappClient.connect();
+      // Force reconnect: clears stale creds so Baileys emits a fresh QR
+      await this.whatsappClient.forceReconnect();
 
       this.sendJSON(res, 200, {
         success: true,

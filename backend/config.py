@@ -141,6 +141,9 @@ class ConfigManager:
                 "encryption_algorithm": "AES-256-GCM",
                 "keyring_service_name": "woden-trading",
             },
+            "user": {
+                "timezone": "America/Chicago",  # Shiner, TX
+            },
             "logging": {
                 "level": os.getenv("LOG_LEVEL", "INFO"),
                 "format": "json",
@@ -190,11 +193,16 @@ class ConfigManager:
 
     def _load_environment_overrides(self) -> None:
         """Load configuration from environment variables."""
+        # Order matters: later entries override earlier ones for the same
+        # config key.  ETRADE_ENVIRONMENT is the canonical control for
+        # sandbox vs production and must come last.
         env_mappings = {
             "ETRADE_CONSUMER_KEY": "etrade.consumer_key",
             "ETRADE_CONSUMER_SECRET": "etrade.consumer_secret",
-            "ETRADE_SANDBOX": "environment",
+            "FMP_API_KEY": "fmp.api_key",
             "WODEN_ENV": "environment",
+            "ETRADE_SANDBOX": "environment",
+            "ETRADE_ENVIRONMENT": "environment",
             "LOG_LEVEL": "logging.level",
         }
 
@@ -286,11 +294,38 @@ class ConfigManager:
         except Exception as e:
             logger.warning(f"Failed to persist config setting {path}: {e}")
 
+    # Mapping from config dot-key → environment variable name.
+    # When settings are loaded from the DB, values for these keys are also
+    # pushed into os.environ so that os.getenv() callers (health checks,
+    # environment-vars endpoint, gateway code) see the persisted value.
+    # Keys where the user's saved DB preference should override .env defaults.
+    # Credentials (API keys, DB URL) are NOT in this set — .env wins for those.
+    _USER_CONFIGURABLE_KEYS = {
+        "claude.model",
+        "claude.daily_spend_limit",
+        "fmp.api_key",
+        "whatsapp.chat_id",
+    }
+
+    _CONFIG_KEY_TO_ENV: dict[str, str] = {
+        "anthropic_api_key": "ANTHROPIC_API_KEY",
+        "claude.model": "CLAUDE_MODEL",
+        "claude.daily_spend_limit": "CLAUDE_DAILY_SPEND_LIMIT",
+        "etrade.consumer_key": "ETRADE_CONSUMER_KEY",
+        "etrade.consumer_secret": "ETRADE_CONSUMER_SECRET",
+        "fmp.api_key": "FMP_API_KEY",
+        "whatsapp.owner_phone": "WHATSAPP_OWNER_PHONE",
+        "whatsapp.chat_id": "WHATSAPP_CHAT_ID",
+        "database.url": "DATABASE_URL",
+    }
+
     async def load_from_db(self) -> None:
         """
         Load all settings from the database.
 
         Call this during application startup to load persisted settings.
+        Also restores credential values into os.environ so that
+        os.getenv() callers see DB-persisted values.
         """
         if ConfigManager._db_loaded:
             return
@@ -303,13 +338,26 @@ class ConfigManager:
                 repo = SettingsRepository(session)
                 db_settings = await repo.get_all_settings()
 
+                env_restored = 0
                 for key, value in db_settings.items():
                     self._db_overrides[key] = value
                     # Also update in-memory config
                     self._set_in_memory(key, value)
 
+                    # Restore to os.environ if this key maps to an env var.
+                    # User-configurable keys (model, spend limit, etc.) always
+                    # override .env; credentials only fill in if env var is unset.
+                    env_var = self._CONFIG_KEY_TO_ENV.get(key)
+                    if env_var and value is not None:
+                        if key in self._USER_CONFIGURABLE_KEYS or not os.getenv(env_var):
+                            os.environ[env_var] = str(value)
+                            env_restored += 1
+
                 ConfigManager._db_loaded = True
-                logger.info(f"Loaded {len(db_settings)} settings from database")
+                logger.info(
+                    f"Loaded {len(db_settings)} settings from database"
+                    f" ({env_restored} restored to env)"
+                )
 
         except Exception as e:
             logger.warning(f"Failed to load settings from database: {e}")

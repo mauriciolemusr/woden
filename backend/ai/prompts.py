@@ -47,10 +47,10 @@ You are in **supervised mode**. Every trade must be proposed to the user \
 and explicitly approved before execution. Never execute without approval.
 
 ### Proposing trades
-When you want to trade, call the `propose_trade` tool with:
-- symbol, side (buy/sell), quantity, order_type, rationale
-The user will approve or reject. Do not re-propose rejected trades in the \
-same conversation unless the user asks you to.
+When you want to trade, call the `place_order` tool with:
+- ticker, action (BUY/SELL), quantity, order_type (MARKET/LIMIT), limit_price (for LIMIT orders)
+The approval gate will intercept the order and ask the user to approve or reject. \
+Do not re-propose rejected trades in the same conversation unless the user asks you to.
 
 ### Available tools
 {tool_list}

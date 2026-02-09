@@ -7,6 +7,7 @@ export type WsEventType =
   | 'response_chunk'
   | 'approval_required'
   | 'heartbeat'
+  | 'auth_status'
   | 'system'
   | 'error';
 

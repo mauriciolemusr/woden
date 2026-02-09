@@ -190,9 +190,23 @@ async def complete_oauth_flow(
 
         token_info = await state.token_store.get_token_info()
 
+        # Reinitialize broker client + tools so agent sees broker as connected
+        broker_msg = await _reconnect_broker(state.token_store)
+
+        # Broadcast auth_status so frontend hides auth banner immediately
+        try:
+            from backend.main import app_state
+            if app_state.websocket_manager:
+                await app_state.websocket_manager.broadcast_event("auth_status", {
+                    "status": "connected",
+                    "expires_at": token_info.get("expires_at") if token_info else None,
+                })
+        except Exception:
+            pass  # Non-critical — frontend will poll status anyway
+
         return AuthCompleteResponse(
             success=True,
-            message="Authentication successful",
+            message=f"Authentication successful. {broker_msg}",
             token_info={
                 "expires_at": token_info.get("expires_at") if token_info else None,
             }
@@ -277,6 +291,17 @@ async def revoke_token(
         # Delete stored tokens
         await state.token_store.delete_tokens()
 
+        # Broadcast so frontend shows auth banner
+        try:
+            from backend.main import app_state
+            if app_state.websocket_manager:
+                await app_state.websocket_manager.broadcast_event("auth_status", {
+                    "status": "expired",
+                    "needs_reauth": True,
+                })
+        except Exception:
+            pass
+
         return AuthRevokeResponse(
             success=True,
             message="Token revoked and credentials cleared"
@@ -306,3 +331,44 @@ async def oauth_callback(
         AuthCompleteRequest(verifier=oauth_verifier),
         state=state,
     )
+
+
+async def _reconnect_broker(token_store: SecureTokenStore) -> str:
+    """
+    Re-initialize the broker client and wire up agent tools after re-auth.
+
+    Mirrors the startup sequence in main.py: create ETradeClient, find the
+    primary account, and call configure_broker_tools().
+    """
+    try:
+        from backend.broker.client import ETradeClient
+        from backend.broker.accounts import AccountOperations
+        from backend.ai.tools.broker import configure as configure_broker_tools
+        from backend.market.quotes import QuoteProvider, set_quote_provider
+        from backend.main import app_state
+
+        # Create a fresh broker client with the new tokens
+        broker_client = ETradeClient(token_store=token_store)
+        await broker_client.initialize()
+        app_state.broker_client = broker_client
+
+        # Find primary account and wire tools
+        ops = AccountOperations(broker_client)
+        primary = await ops.get_primary_account()
+        if not primary:
+            logger.warning("Broker reconnected but no accounts found")
+            return "Broker connected, but no accounts found."
+
+        configure_broker_tools(broker_client, primary.account_id_key)
+
+        # Refresh quote provider with new broker client
+        quote_provider = QuoteProvider(broker_client=broker_client)
+        app_state.quote_provider = quote_provider
+        set_quote_provider(quote_provider)
+
+        logger.info(f"Broker reconnected (account: {primary.account_id_key[:8]}...)")
+        return "Broker tools connected."
+
+    except Exception as e:
+        logger.error(f"Broker reconnect failed: {e}")
+        return f"Broker reconnect failed: {e}"

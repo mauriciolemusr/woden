@@ -37,24 +37,20 @@ _SOURCE_HEADERS = {
     "heartbeat_daily_suggestion": "Daily Trade Suggestion",
 }
 
-# Re-use the chat_router's single-user session.
-# Heartbeat messages share the same conversation feed.
-_heartbeat_session_id: uuid.UUID | None = None
-
-
 def _get_session_id() -> uuid.UUID:
-    """Get the shared session ID from the chat router (single-user model)."""
-    global _heartbeat_session_id
-    if _heartbeat_session_id is not None:
-        return _heartbeat_session_id
+    """Get the shared session ID from the chat router (deterministic daily session)."""
     try:
-        from backend.api.chat_router import _session_id
-        _heartbeat_session_id = _session_id
-        return _heartbeat_session_id
+        from backend.api.chat_router import _get_session_id as get_chat_session_id
+        return get_chat_session_id()
     except ImportError:
-        # Chat router not available — create our own session
-        _heartbeat_session_id = uuid.uuid4()
-        return _heartbeat_session_id
+        # Chat router not available — create a deterministic fallback
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        NAMESPACE = uuid.UUID("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+        et = datetime.now(ZoneInfo("America/New_York"))
+        if et.hour < 4:
+            et = et - timedelta(days=1)
+        return uuid.uuid5(NAMESPACE, et.strftime("%Y-%m-%d"))
 
 
 def _get_ws_manager():

@@ -8,6 +8,9 @@ FROM node:22-slim as builder
 
 WORKDIR /build
 
+# Git needed for Baileys v7 RC transitive dependencies
+RUN apt-get update -qq && apt-get install -y -qq git > /dev/null 2>&1 && rm -rf /var/lib/apt/lists/*
+
 # Copy package files
 COPY package*.json ./
 COPY tsconfig.json ./

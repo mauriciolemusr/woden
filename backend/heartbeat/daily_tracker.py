@@ -132,12 +132,19 @@ class DailyTracker:
 
     def is_spend_limit_reached(self) -> bool:
         """Check if the daily spend limit has been reached."""
-        limit = float(os.getenv("CLAUDE_DAILY_SPEND_LIMIT_USD", "10"))
-        return self.get_daily_spend() >= limit
+        return self.get_daily_spend() >= self.get_spend_limit()
 
     def get_spend_limit(self) -> float:
-        """Get the configured daily spend limit."""
-        return float(os.getenv("CLAUDE_DAILY_SPEND_LIMIT_USD", "10"))
+        """Get the configured daily spend limit (from config system / control panel)."""
+        from backend.config import config
+        limit = config.get("claude.daily_spend_limit")
+        if limit is not None:
+            return float(limit)
+        # Fallback to env var (either naming convention)
+        env_val = os.getenv("CLAUDE_DAILY_SPEND_LIMIT") or os.getenv("CLAUDE_DAILY_SPEND_LIMIT_USD")
+        if env_val:
+            return float(env_val)
+        return 10.0
 
     def get_today_summary(self) -> dict[str, Any]:
         """Get a summary of today's usage."""

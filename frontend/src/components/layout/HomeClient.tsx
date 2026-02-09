@@ -2,8 +2,10 @@
 
 import { useCallback } from 'react';
 import StatusLine from './StatusLine';
+import { BrokerAuthBanner } from '@/components/auth/BrokerAuthBanner';
 import { ConversationFeed } from '@/components/chat/ConversationFeed';
 import { ChatInput } from '@/components/chat/ChatInput';
+import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { useChat } from '@/hooks/useChat';
 import { useFirstRun } from '@/hooks/useFirstRun';
 import { useTradeStore } from '@/stores/tradeStore';
@@ -44,8 +46,10 @@ export default function HomeClient() {
   return (
     <div className="flex h-screen flex-col bg-woden-bg">
       <StatusLine connectionState={connectionState} />
+      <BrokerAuthBanner />
       <ConversationFeed onTradeApprove={handleTradeApprove} onTradeReject={handleTradeReject} />
       <ChatInput onSend={handleSend} />
+      <SettingsPanel />
     </div>
   );
 }

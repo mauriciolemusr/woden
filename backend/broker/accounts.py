@@ -74,6 +74,22 @@ class Portfolio:
     as_of: Optional[datetime] = None
 
 
+@dataclass
+class Transaction:
+    """Account transaction record."""
+    transaction_id: str
+    date: datetime
+    description: str
+    amount: Decimal
+    transaction_type: str
+    category: str
+    symbol: Optional[str] = None
+    quantity: Optional[Decimal] = None
+    price: Optional[Decimal] = None
+    fee: Optional[Decimal] = None
+    settlement_date: Optional[datetime] = None
+
+
 class AccountOperations:
     """
     High-level account operations.
@@ -292,6 +308,96 @@ class AccountOperations:
             ],
             "as_of": datetime.now().isoformat(),
         }
+
+    async def get_transactions(
+        self,
+        account_id_key: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        sort_order: str = "DESC",
+        count: int = 50,
+    ) -> list[Transaction]:
+        """
+        Get account transaction history.
+
+        Args:
+            account_id_key: Account identifier key
+            start_date: Start date (MMDDYYYY)
+            end_date: End date (MMDDYYYY)
+            sort_order: ASC or DESC
+            count: Max transactions (up to 50)
+
+        Returns:
+            List of Transaction objects
+        """
+        try:
+            response = await self.client.get_transactions(
+                account_id_key,
+                start_date=start_date,
+                end_date=end_date,
+                sort_order=sort_order,
+                count=count,
+            )
+
+            tx_list = (
+                response
+                .get("TransactionListResponse", {})
+                .get("Transaction", [])
+            )
+
+            if isinstance(tx_list, dict):
+                tx_list = [tx_list]
+
+            transactions = []
+            for tx in tx_list:
+                brokerage = tx.get("brokerage", {})
+                product = brokerage.get("product", [{}])
+                if isinstance(product, dict):
+                    product = [product]
+                first_product = product[0] if product else {}
+
+                # Transaction date is epoch milliseconds
+                tx_date_ms = tx.get("transactionDate")
+                tx_date = (
+                    datetime.fromtimestamp(tx_date_ms / 1000)
+                    if tx_date_ms else datetime.now()
+                )
+
+                settlement_ms = tx.get("settlementDate")
+                settlement_date = (
+                    datetime.fromtimestamp(settlement_ms / 1000)
+                    if settlement_ms else None
+                )
+
+                transactions.append(Transaction(
+                    transaction_id=str(tx.get("transactionId", "")),
+                    date=tx_date,
+                    description=tx.get("description", ""),
+                    amount=Decimal(str(tx.get("amount", 0))),
+                    transaction_type=brokerage.get("transactionType", ""),
+                    category=tx.get("category", {}).get("categoryName", "") if isinstance(tx.get("category"), dict) else str(tx.get("category", "")),
+                    symbol=first_product.get("symbol"),
+                    quantity=(
+                        Decimal(str(brokerage["quantity"]))
+                        if brokerage.get("quantity") else None
+                    ),
+                    price=(
+                        Decimal(str(brokerage["price"]))
+                        if brokerage.get("price") else None
+                    ),
+                    fee=(
+                        Decimal(str(brokerage["fee"]))
+                        if brokerage.get("fee") else None
+                    ),
+                    settlement_date=settlement_date,
+                ))
+
+            logger.info(f"Retrieved {len(transactions)} transactions for {account_id_key}")
+            return transactions
+
+        except ETradeAPIError as e:
+            logger.error(f"Failed to get transactions for {account_id_key}: {e}")
+            raise
 
     async def get_primary_account(self) -> Optional[AccountInfo]:
         """

@@ -8,14 +8,15 @@ GET  /api/chat/history — Retrieve conversation history
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from backend.ai.agent import AgentEvent, run_agent
 from backend.ai.context_builder import build_agent_context, load_memory_files
-from backend.ai.tools import ALL_TOOL_SCHEMAS, TOOL_EXECUTORS
+from backend.ai.tools import get_available_tools
 from backend.db.connection import get_db
 from backend.db.repositories.conversation_repo import ConversationRepository
 
@@ -23,9 +24,29 @@ logger = logging.getLogger("woden")
 
 router = APIRouter()
 
-# Single-user: one session, one lock
-_session_id = uuid.uuid4()
+# Single-user: one lock
 _agent_lock = asyncio.Lock()
+
+# Namespace for deterministic session UUIDs (fixed, never changes)
+_SESSION_NAMESPACE = uuid.UUID("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+
+
+def _get_session_id() -> uuid.UUID:
+    """
+    Deterministic daily session ID. Rolls at 4am ET (before pre-market).
+
+    Same trading day + app restart = same session (no orphaning).
+    Before 4am ET counts as the previous day's session.
+    """
+    et = datetime.now(ZoneInfo("America/New_York"))
+    if et.hour < 4:
+        et = et - timedelta(days=1)
+    return uuid.uuid5(_SESSION_NAMESPACE, et.strftime("%Y-%m-%d"))
+
+
+def _get_session_id_for_date(date) -> uuid.UUID:
+    """Get the deterministic session ID for a specific date."""
+    return uuid.uuid5(_SESSION_NAMESPACE, date.strftime("%Y-%m-%d"))
 
 
 def _get_ws_manager():
@@ -76,7 +97,9 @@ def _db_messages_to_conversation_history(
     for msg in db_messages:
         if msg.role not in ("user", "assistant"):
             continue
-        if msg.message_type != "chat":
+        # Include chat messages and recent heartbeat messages
+        # so Woden can reference his own autonomous findings
+        if msg.message_type not in ("chat", "heartbeat"):
             continue
         if not msg.content:
             continue
@@ -84,16 +107,23 @@ def _db_messages_to_conversation_history(
     return history
 
 
-async def _build_context() -> dict:
+async def _build_context(conversation_summary: str | None = None) -> dict:
     """Build the context dict for run_agent from live data sources."""
     context: dict = {}
 
     # Memory files (always available, filesystem-based)
     context["memory_files"] = load_memory_files()
 
+    # Conversation summary for dropped messages / cross-session continuity
+    if conversation_summary:
+        context["conversation_summary"] = conversation_summary
+
     # Positions, account, market state — best-effort from broker
     try:
         from backend.main import app_state
+        from backend.ai.tools.broker import _etrade_client
+
+        context["broker_connected"] = _etrade_client is not None
 
         if app_state.broker_client:
             try:
@@ -107,16 +137,132 @@ async def _build_context() -> dict:
             except Exception:
                 pass
 
-        if app_state.quote_provider:
-            try:
-                market_state = await app_state.quote_provider.get_market_status()
-                context["market_state"] = market_state
-            except Exception:
-                pass
+        # Market status — use calendar directly (quote_provider has no get_market_status)
+        try:
+            from backend.market.calendar import get_market_calendar
+            calendar = get_market_calendar()
+            market_status = calendar.get_market_status()
+            context["market_state"] = {
+                "is_open": market_status.is_open,
+                "session": market_status.session.value,
+                "next_open": market_status.next_open,
+                "next_close": market_status.next_close,
+                "is_holiday": market_status.is_holiday,
+                "holiday_name": market_status.holiday_name,
+            }
+        except Exception:
+            pass
     except ImportError:
         pass
 
     return context
+
+
+# ---- Summarization ----
+
+_summarize_lock = asyncio.Lock()
+
+
+async def _get_or_inherit_summary(session_id: uuid.UUID) -> str | None:
+    """Get summary for current session, or inherit from the most recent prior session."""
+    async with get_db() as session:
+        repo = ConversationRepository(session)
+        summary = await repo.get_session_summary(session_id)
+        if summary:
+            return summary
+
+    # Look back up to 7 days for a prior session's summary
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    for days_back in range(1, 8):
+        prior_date = today - timedelta(days=days_back)
+        prior_id = _get_session_id_for_date(prior_date)
+        async with get_db() as session:
+            repo = ConversationRepository(session)
+            prior_summary = await repo.get_session_summary(prior_id)
+            if prior_summary:
+                return prior_summary
+    return None
+
+
+async def _summarize_dropped_messages(
+    session_id: uuid.UUID,
+    dropped: list[dict],
+) -> None:
+    """
+    Background task: summarize dropped messages and save to DB.
+
+    Uses Sonnet for quality — these summaries bridge context across
+    long sessions and daily boundaries. Cost: ~$0.01/call.
+    """
+    if _summarize_lock.locked():
+        return  # Another summarization in progress, skip
+
+    async with _summarize_lock:
+        try:
+            from backend.ai.client import get_claude_client
+
+            # Build a compact transcript of the dropped messages
+            transcript_lines = []
+            for msg in dropped:
+                role = msg.get("role", "?")
+                content = msg.get("content", "")
+                if isinstance(content, str) and content.strip():
+                    # Truncate long individual messages
+                    if len(content) > 500:
+                        content = content[:500] + "..."
+                    transcript_lines.append(f"{role}: {content}")
+
+            if not transcript_lines:
+                return
+
+            transcript = "\n".join(transcript_lines)
+            # Cap the transcript we send for summarization
+            if len(transcript) > 6000:
+                transcript = transcript[:6000] + "\n...[truncated]"
+
+            client = await get_claude_client()
+            response = await client.complete(
+                system_prompt=(
+                    "You are summarizing an earlier portion of a conversation "
+                    "between a user and Woden, a financial AI trading assistant. "
+                    "Capture key topics discussed, any trading decisions or analysis, "
+                    "and important facts mentioned. Be concise (3-5 sentences max). "
+                    "Focus on information that would be useful for continuing the conversation."
+                ),
+                user_message=f"Summarize this conversation excerpt:\n\n{transcript}",
+                max_tokens=300,
+                temperature=0.3,
+            )
+            await client.close()
+
+            summary_text = response.content.strip()
+            if not summary_text:
+                return
+
+            # Append to any existing summary for this session
+            async with get_db() as session:
+                repo = ConversationRepository(session)
+                existing = await repo.get_session_summary(session_id)
+                if existing:
+                    summary_text = f"{existing}\n\n{summary_text}"
+                    # Cap total summary length
+                    if len(summary_text) > 2000:
+                        summary_text = summary_text[-2000:]
+
+                from backend.ai.token_budget import estimate_tokens
+                await repo.save_session_summary(
+                    session_id=session_id,
+                    summary=summary_text,
+                    messages_summarized=len(dropped),
+                    token_estimate=estimate_tokens(summary_text),
+                )
+
+            logger.info(
+                f"Summarized {len(dropped)} dropped messages for session {session_id}"
+            )
+
+        except Exception:
+            logger.exception("Failed to summarize dropped messages")
 
 
 # ---- Endpoints ----
@@ -146,7 +292,7 @@ async def chat(req: ChatRequest):
         async with get_db() as session:
             repo = ConversationRepository(session)
             user_msg = await repo.add_message(
-                session_id=_session_id,
+                session_id=_get_session_id(),
                 role="user",
                 message_type="chat",
                 content=req.message,
@@ -161,16 +307,34 @@ async def chat(req: ChatRequest):
                 "content": req.message,
             })
 
-        # 2. Load conversation history (last 50 chat messages)
+        # 2. Load conversation history with token-aware windowing
         async with get_db() as session:
             repo = ConversationRepository(session)
             db_messages = await repo.get_recent_messages(
-                session_id=_session_id, limit=50,
+                session_id=_get_session_id(), limit=200,
             )
-        conversation_history = _db_messages_to_conversation_history(db_messages)
+        all_history = _db_messages_to_conversation_history(db_messages)
 
-        # 3. Build context
-        context = await _build_context()
+        from backend.ai.token_budget import select_messages_within_budget
+        conversation_history, dropped, tokens_used = select_messages_within_budget(
+            all_history,
+        )
+        if dropped:
+            logger.debug(
+                f"Token windowing: kept {len(conversation_history)} msgs "
+                f"(~{tokens_used} tokens), dropped {len(dropped)} older msgs"
+            )
+
+        # Trigger background summarization if enough messages were dropped
+        current_session = _get_session_id()
+        if dropped and len(dropped) > 5:
+            asyncio.create_task(
+                _summarize_dropped_messages(current_session, dropped)
+            )
+
+        # 3. Build context (with conversation summary for continuity)
+        summary = await _get_or_inherit_summary(current_session)
+        context = await _build_context(conversation_summary=summary)
 
         # 4. Set up event callback → WebSocket streaming
         async def on_event(event: AgentEvent) -> None:
@@ -184,15 +348,24 @@ async def chat(req: ChatRequest):
             }
             await ws.broadcast_event(event.type, payload)
 
-        # 5. Run the agent
+        # 5. Run the agent (reuse the startup AI client if available)
+        from backend.main import app_state
+        ai_client = app_state.ai_client
+
+        # Only include broker tools when broker is authenticated
+        from backend.ai.tools.broker import _etrade_client
+        broker_ok = _etrade_client is not None
+        tools, tool_executors = get_available_tools(broker_connected=broker_ok)
+
         try:
             result = await run_agent(
                 user_message=req.message,
                 conversation_history=conversation_history,
                 context=context,
-                tools=ALL_TOOL_SCHEMAS,
-                tool_executors=TOOL_EXECUTORS,
+                tools=tools,
+                tool_executors=tool_executors,
                 on_event=on_event,
+                client=ai_client,
             )
         except Exception as e:
             logger.exception("Agent run failed")
@@ -204,6 +377,13 @@ async def chat(req: ChatRequest):
         if ws and result.response:
             await ws.broadcast_event("response_chunk", {
                 "content": result.response,
+                "done": True,
+            })
+
+        # Always signal completion (handles empty response too)
+        if ws:
+            await ws.broadcast_event("system", {
+                "event": "response_complete",
                 "done": True,
             })
 
@@ -226,7 +406,7 @@ async def chat(req: ChatRequest):
         async with get_db() as session:
             repo = ConversationRepository(session)
             assistant_msg = await repo.add_message(
-                session_id=_session_id,
+                session_id=_get_session_id(),
                 role="assistant",
                 message_type="chat",
                 content=result.response,
@@ -244,7 +424,7 @@ async def chat_history():
     async with get_db() as session:
         repo = ConversationRepository(session)
         db_messages = await repo.get_session_messages(
-            session_id=_session_id, limit=100,
+            session_id=_get_session_id(), limit=100,
         )
 
     messages = [

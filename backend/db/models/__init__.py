@@ -17,6 +17,7 @@ from .trade import TradeEntryModel, TradeProposalModel
 from .trading_memory import TradingMemoryModel
 from .trading_session import TradingSessionModel
 from .conversation import ConversationMessageModel
+from .conversation_summary import ConversationSummaryModel
 from .whatsapp_session import WhatsAppSessionModel
 
 __all__ = [
@@ -55,4 +56,5 @@ __all__ = [
     "TradingSessionModel",
     # Conversation models
     "ConversationMessageModel",
+    "ConversationSummaryModel",
 ]

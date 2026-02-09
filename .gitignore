@@ -75,9 +75,12 @@ gateway/dist/
 *.pem
 *.key
 
-# Data & tokens (sensitive)
+# Data & tokens (sensitive/runtime)
 data/tokens/
 data/state/
+data/whatsapp-session/
+data/whatsapp-auth/
+data/woden_memory/
 
 # Logs
 *.log
@@ -87,8 +90,8 @@ logs/
 .DS_Store
 Thumbs.db
 
-# Woden memory (optional - may want to keep)
-# .woden-memory/
+# Woden runtime memory (personal trading data)
+.woden-memory/
 
 # Temporary files
 *.tmp

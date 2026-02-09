@@ -301,7 +301,7 @@ async def create_broker_health_check(
         try:
             # Assume broker_client has an is_authenticated method
             if hasattr(broker_client, "is_authenticated"):
-                is_auth = await broker_client.is_authenticated()
+                is_auth = broker_client.is_authenticated()
                 if is_auth:
                     return ComponentHealth(
                         name="broker",
@@ -538,7 +538,7 @@ async def broker_health_check() -> BrokerHealthResponse:
             )
 
         if hasattr(app_state.broker_client, "is_authenticated"):
-            is_auth = await app_state.broker_client.is_authenticated()
+            is_auth = app_state.broker_client.is_authenticated()
             return BrokerHealthResponse(
                 status=HealthStatus.HEALTHY if is_auth else HealthStatus.UNHEALTHY,
                 message="Broker authenticated" if is_auth else "Not authenticated",
@@ -635,6 +635,327 @@ async def validate_ai_api_key(request: AIHealthRequest) -> AIHealthResponse:
             message=f"Validation failed: {str(e)}",
             latency_ms=latency,
             timestamp=datetime.now(ET),
+        )
+
+
+class DiagnosticComponent(BaseModel):
+    """Health status of a single diagnostic component."""
+    status: HealthStatus
+    message: str
+    latency_ms: Optional[float] = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class DiagnosticsResponse(BaseModel):
+    """Aggregated diagnostics for all system components."""
+    timestamp: datetime
+    uptime_seconds: float
+    backend_api: DiagnosticComponent
+    database: DiagnosticComponent
+    broker: DiagnosticComponent
+    claude_ai: DiagnosticComponent
+    market_data: DiagnosticComponent
+    heartbeat: DiagnosticComponent
+    whatsapp_gateway: DiagnosticComponent
+    env_completeness: DiagnosticComponent
+
+
+@router.get("/diagnostics", response_model=DiagnosticsResponse)
+async def diagnostics_check() -> DiagnosticsResponse:
+    """
+    Aggregated diagnostics for the frontend control panel.
+
+    Returns status for all system components in a single call.
+    """
+    now = datetime.now(ET)
+
+    # Backend API: always healthy (we responded)
+    backend_api = DiagnosticComponent(
+        status=HealthStatus.HEALTHY,
+        message="Running",
+    )
+
+    # Database
+    db_component = await _check_database_health()
+
+    # Broker
+    broker_component = await _check_broker_health()
+
+    # Claude AI
+    claude_component = _check_claude_health()
+
+    # Market Data (FMP)
+    market_data_component = await _check_fmp_health()
+
+    # Heartbeat
+    heartbeat_component = await _check_heartbeat_health()
+
+    # WhatsApp Gateway
+    whatsapp_component = await _check_whatsapp_health()
+
+    # Env completeness
+    env_component = _check_env_completeness()
+
+    return DiagnosticsResponse(
+        timestamp=now,
+        uptime_seconds=get_uptime_seconds(),
+        backend_api=backend_api,
+        database=db_component,
+        broker=broker_component,
+        claude_ai=claude_component,
+        market_data=market_data_component,
+        heartbeat=heartbeat_component,
+        whatsapp_gateway=whatsapp_component,
+        env_completeness=env_component,
+    )
+
+
+async def _check_database_health() -> DiagnosticComponent:
+    """Check database connectivity and latency."""
+    start = datetime.now(ET)
+    try:
+        from backend.db.connection import get_engine
+        from sqlalchemy import text
+
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT 1"))
+        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        return DiagnosticComponent(
+            status=HealthStatus.HEALTHY,
+            message="Connected",
+            latency_ms=round(latency, 1),
+        )
+    except Exception as e:
+        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+            latency_ms=round(latency, 1),
+        )
+
+
+async def _check_broker_health() -> DiagnosticComponent:
+    """Check E*Trade broker status."""
+    try:
+        from backend.main import app_state
+
+        if app_state.broker_client is None:
+            return DiagnosticComponent(
+                status=HealthStatus.UNKNOWN,
+                message="Not initialized",
+            )
+
+        if hasattr(app_state.broker_client, "is_authenticated"):
+            is_auth = app_state.broker_client.is_authenticated()
+            if is_auth:
+                return DiagnosticComponent(
+                    status=HealthStatus.HEALTHY,
+                    message="Authenticated",
+                )
+            return DiagnosticComponent(
+                status=HealthStatus.UNHEALTHY,
+                message="Not authenticated",
+            )
+
+        return DiagnosticComponent(
+            status=HealthStatus.UNKNOWN,
+            message="Cannot determine status",
+        )
+    except ImportError:
+        return DiagnosticComponent(
+            status=HealthStatus.UNKNOWN,
+            message="Module not available",
+        )
+    except Exception as e:
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+        )
+
+
+def _check_claude_health() -> DiagnosticComponent:
+    """Check whether Claude API key is configured."""
+    import os
+    api_key = os.getenv("ANTHROPIC_API_KEY", "")
+    model = os.getenv("CLAUDE_MODEL", "unknown")
+
+    if not api_key:
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message="API key not set",
+            details={"model": model},
+        )
+
+    return DiagnosticComponent(
+        status=HealthStatus.HEALTHY,
+        message=f"Configured (model: {model})",
+        details={"model": model, "key_set": True},
+    )
+
+
+async def _check_fmp_health() -> DiagnosticComponent:
+    """Check FMP (Financial Modeling Prep) API connectivity."""
+    import os
+
+    api_key = os.getenv("FMP_API_KEY", "")
+    if not api_key:
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message="API key not set",
+        )
+
+    # Ping a lightweight endpoint to verify connectivity
+    start = datetime.now(ET)
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                "https://financialmodelingprep.com/stable/sector-performance-snapshot",
+                params={"apikey": api_key},
+            )
+        latency = (datetime.now(ET) - start).total_seconds() * 1000
+
+        if resp.status_code == 200:
+            data = resp.json()
+            sector_count = len(data) if isinstance(data, list) else 0
+            return DiagnosticComponent(
+                status=HealthStatus.HEALTHY,
+                message=f"Connected ({sector_count} sectors)",
+                latency_ms=round(latency, 1),
+                details={"plan": "FMP Premium", "sectors": sector_count},
+            )
+        elif resp.status_code == 401 or resp.status_code == 403:
+            return DiagnosticComponent(
+                status=HealthStatus.UNHEALTHY,
+                message="Invalid API key",
+                latency_ms=round(latency, 1),
+            )
+        else:
+            return DiagnosticComponent(
+                status=HealthStatus.DEGRADED,
+                message=f"HTTP {resp.status_code}",
+                latency_ms=round(latency, 1),
+            )
+    except Exception as e:
+        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message=f"Unreachable: {e}",
+            latency_ms=round(latency, 1),
+        )
+
+
+async def _check_heartbeat_health() -> DiagnosticComponent:
+    """Check heartbeat engine status."""
+    try:
+        from backend.heartbeat.scheduler import get_heartbeat_scheduler
+
+        scheduler = get_heartbeat_scheduler()
+        if scheduler is None:
+            return DiagnosticComponent(
+                status=HealthStatus.UNKNOWN,
+                message="Not initialized",
+            )
+
+        health = scheduler.get_health()
+        is_running = health.get("is_running", False)
+        cb_status = health.get("circuit_breaker_status", "unknown")
+
+        if cb_status == "open":
+            return DiagnosticComponent(
+                status=HealthStatus.UNHEALTHY,
+                message="Circuit breaker OPEN",
+                details={"circuit_breaker": cb_status},
+            )
+        elif is_running:
+            return DiagnosticComponent(
+                status=HealthStatus.HEALTHY,
+                message="Running",
+                details={
+                    "daily_suggestions": health.get("daily_suggestions", 0),
+                    "circuit_breaker": cb_status,
+                },
+            )
+        else:
+            return DiagnosticComponent(
+                status=HealthStatus.DEGRADED,
+                message="Not running",
+            )
+    except ImportError:
+        return DiagnosticComponent(
+            status=HealthStatus.UNKNOWN,
+            message="Module not available",
+        )
+    except Exception as e:
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message=str(e),
+        )
+
+
+async def _check_whatsapp_health() -> DiagnosticComponent:
+    """Ping the WhatsApp gateway."""
+    import os
+    gateway_url = os.getenv("WHATSAPP_GATEWAY_URL", "http://localhost:18790")
+
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{gateway_url}/api/health")
+            if resp.status_code == 200:
+                return DiagnosticComponent(
+                    status=HealthStatus.HEALTHY,
+                    message="Connected",
+                    latency_ms=round(resp.elapsed.total_seconds() * 1000, 1),
+                )
+            return DiagnosticComponent(
+                status=HealthStatus.DEGRADED,
+                message=f"HTTP {resp.status_code}",
+            )
+    except ImportError:
+        return DiagnosticComponent(
+            status=HealthStatus.UNKNOWN,
+            message="httpx not available",
+        )
+    except Exception:
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message="Gateway unreachable",
+        )
+
+
+def _check_env_completeness() -> DiagnosticComponent:
+    """Check which required env vars are missing."""
+    import os
+    required = [
+        "ANTHROPIC_API_KEY",
+        "ETRADE_CONSUMER_KEY", "ETRADE_CONSUMER_SECRET",
+    ]
+    optional = [
+        "FMP_API_KEY", "WHATSAPP_OWNER_PHONE",
+        "CLAUDE_MODEL", "CLAUDE_DAILY_SPEND_LIMIT",
+    ]
+
+    missing_required = [k for k in required if not os.getenv(k)]
+    missing_optional = [k for k in optional if not os.getenv(k)]
+
+    if missing_required:
+        return DiagnosticComponent(
+            status=HealthStatus.UNHEALTHY,
+            message=f"{len(missing_required)} required var(s) missing",
+            details={"missing_required": missing_required, "missing_optional": missing_optional},
+        )
+    elif missing_optional:
+        return DiagnosticComponent(
+            status=HealthStatus.DEGRADED,
+            message=f"All required set, {len(missing_optional)} optional missing",
+            details={"missing_optional": missing_optional},
+        )
+    else:
+        return DiagnosticComponent(
+            status=HealthStatus.HEALTHY,
+            message="All variables configured",
         )
 
 

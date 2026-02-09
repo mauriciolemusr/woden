@@ -2,19 +2,22 @@
 Woden Trading Assistant - Broker Tool Definitions
 
 Claude tool_use schemas and executors for broker operations:
-get_quote, get_positions, get_account_balance, place_order.
+get_quote, get_positions, get_account_balance, place_order,
+get_order_history, get_transactions, get_option_chain,
+get_option_expiry_dates, lookup_symbol, cancel_order.
 
 All executors call through existing broker/ module singletons.
 """
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from backend.broker.client import ETradeClient
 from backend.broker.accounts import AccountOperations
 from backend.broker.orders import OrderOperations, OrderRequest
 from backend.market.quotes import get_quote_provider
-from backend.models.enums import OrderSide, OrderType
+from backend.models.enums import OrderSide, OrderType, OrderDuration
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +89,9 @@ GET_ACCOUNT_BALANCE_SCHEMA: dict[str, Any] = {
 PLACE_ORDER_SCHEMA: dict[str, Any] = {
     "name": "place_order",
     "description": (
-        "Place a stock order. This will go through the approval gate — "
-        "the user must confirm before execution. Returns a pending_approval status."
+        "Place a stock order. Supports market, limit, stop, stop_limit, and trailing_stop orders. "
+        "This will go through the approval gate — the user must confirm before execution. "
+        "Returns a pending_approval status."
     ),
     "input_schema": {
         "type": "object",
@@ -98,8 +102,8 @@ PLACE_ORDER_SCHEMA: dict[str, Any] = {
             },
             "action": {
                 "type": "string",
-                "enum": ["buy", "sell"],
-                "description": "Buy or sell",
+                "enum": ["buy", "sell", "sell_short", "buy_to_cover"],
+                "description": "Order action",
             },
             "quantity": {
                 "type": "integer",
@@ -107,15 +111,166 @@ PLACE_ORDER_SCHEMA: dict[str, Any] = {
             },
             "order_type": {
                 "type": "string",
-                "enum": ["market", "limit"],
+                "enum": ["market", "limit", "stop", "stop_limit", "trailing_stop"],
                 "description": "Order type",
             },
             "limit_price": {
                 "type": "number",
-                "description": "Limit price (required for limit orders, ignored for market)",
+                "description": "Limit price (required for limit and stop_limit orders)",
+            },
+            "stop_price": {
+                "type": "number",
+                "description": "Stop/trigger price (required for stop, stop_limit, and trailing_stop orders)",
+            },
+            "duration": {
+                "type": "string",
+                "enum": ["day", "gtc", "ioc", "fok"],
+                "description": "Time in force (default: day)",
             },
         },
         "required": ["ticker", "action", "quantity", "order_type"],
+    },
+}
+
+GET_ORDER_HISTORY_SCHEMA: dict[str, Any] = {
+    "name": "get_order_history",
+    "description": (
+        "Get order history from E*TRADE. Shows all orders (open, executed, cancelled) "
+        "with dates, prices, and fill details. Use this to answer questions like "
+        "'when did I buy X?' or 'show my recent trades'."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "status": {
+                "type": "string",
+                "enum": ["OPEN", "EXECUTED", "CANCELLED", "INDIVIDUAL_FILLS", "CANCEL_REQUESTED", "EXPIRED", "REJECTED"],
+                "description": "Filter by order status. Omit to get all orders.",
+            },
+            "symbol": {
+                "type": "string",
+                "description": "Filter by symbol (e.g. 'AAPL' or 'AAPL,MSFT' for multiple)",
+            },
+            "days_back": {
+                "type": "integer",
+                "description": "Number of days of history to retrieve (default: 30, max: 180)",
+            },
+            "count": {
+                "type": "integer",
+                "description": "Maximum orders to return (default: 50)",
+            },
+        },
+        "required": [],
+    },
+}
+
+GET_TRANSACTIONS_SCHEMA: dict[str, Any] = {
+    "name": "get_transactions",
+    "description": (
+        "Get account transaction history from E*TRADE. Shows buys, sells, dividends, "
+        "fees, interest, and other account activity with dates and amounts."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "days_back": {
+                "type": "integer",
+                "description": "Number of days of history (default: 30)",
+            },
+            "count": {
+                "type": "integer",
+                "description": "Maximum transactions to return (default: 50, max: 50)",
+            },
+        },
+        "required": [],
+    },
+}
+
+GET_OPTION_CHAIN_SCHEMA: dict[str, Any] = {
+    "name": "get_option_chain",
+    "description": (
+        "Get option chain data for a symbol. Returns calls and/or puts with strikes, "
+        "prices, greeks (delta, gamma, theta, vega, IV), open interest, and volume."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "symbol": {
+                "type": "string",
+                "description": "Underlying stock symbol",
+            },
+            "expiry_year": {
+                "type": "integer",
+                "description": "Expiration year (e.g. 2026)",
+            },
+            "expiry_month": {
+                "type": "integer",
+                "description": "Expiration month (1-12)",
+            },
+            "expiry_day": {
+                "type": "integer",
+                "description": "Expiration day of month",
+            },
+            "strike_price_near": {
+                "type": "number",
+                "description": "Center strike price (defaults to current stock price)",
+            },
+            "no_of_strikes": {
+                "type": "integer",
+                "description": "Number of strikes to return (default: 10)",
+            },
+            "chain_type": {
+                "type": "string",
+                "enum": ["CALL", "PUT", "CALLPUT"],
+                "description": "Type of options to return (default: CALLPUT)",
+            },
+        },
+        "required": ["symbol"],
+    },
+}
+
+GET_OPTION_EXPIRY_DATES_SCHEMA: dict[str, Any] = {
+    "name": "get_option_expiry_dates",
+    "description": "Get all available option expiration dates for a symbol.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "symbol": {
+                "type": "string",
+                "description": "Stock ticker symbol",
+            },
+        },
+        "required": ["symbol"],
+    },
+}
+
+LOOKUP_SYMBOL_SCHEMA: dict[str, Any] = {
+    "name": "lookup_symbol",
+    "description": "Search for stock tickers by company name or partial symbol. Returns matching symbols and descriptions.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "search": {
+                "type": "string",
+                "description": "Company name or partial ticker to search for",
+            },
+        },
+        "required": ["search"],
+    },
+}
+
+CANCEL_ORDER_SCHEMA: dict[str, Any] = {
+    "name": "cancel_order",
+    "description": "Cancel an open order by order ID. Use get_order_history with status='OPEN' to find active order IDs.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "order_id": {
+                "type": "string",
+                "description": "The E*TRADE order ID to cancel",
+            },
+        },
+        "required": ["order_id"],
     },
 }
 
@@ -124,6 +279,12 @@ BROKER_TOOL_SCHEMAS = [
     GET_POSITIONS_SCHEMA,
     GET_ACCOUNT_BALANCE_SCHEMA,
     PLACE_ORDER_SCHEMA,
+    GET_ORDER_HISTORY_SCHEMA,
+    GET_TRANSACTIONS_SCHEMA,
+    GET_OPTION_CHAIN_SCHEMA,
+    GET_OPTION_EXPIRY_DATES_SCHEMA,
+    LOOKUP_SYMBOL_SCHEMA,
+    CANCEL_ORDER_SCHEMA,
 ]
 
 # ---------------------------------------------------------------------------
@@ -214,11 +375,16 @@ async def execute_place_order(input: dict) -> dict:
     quantity = int(input["quantity"])
     order_type = input["order_type"].lower()
     limit_price = input.get("limit_price")
+    stop_price = input.get("stop_price")
+    duration = input.get("duration", "day").lower()
 
-    side = OrderSide.BUY if action == "buy" else OrderSide.SELL
-    otype = OrderType.LIMIT if order_type == "limit" else OrderType.MARKET
-
-    from decimal import Decimal
+    side_map = {
+        "buy": OrderSide.BUY,
+        "sell": OrderSide.SELL,
+        "sell_short": OrderSide.SELL_SHORT,
+        "buy_to_cover": OrderSide.BUY_TO_COVER,
+    }
+    side = side_map.get(action, OrderSide.BUY)
 
     order_data = {
         "ticker": ticker,
@@ -226,6 +392,8 @@ async def execute_place_order(input: dict) -> dict:
         "quantity": quantity,
         "order_type": order_type,
         "limit_price": limit_price,
+        "stop_price": stop_price,
+        "duration": duration,
         "side": side.value,
     }
 
@@ -233,10 +401,229 @@ async def execute_place_order(input: dict) -> dict:
     return {
         "status": "pending_approval",
         "order": order_data,
-        "message": (
-            f"{'Buy' if action == 'buy' else 'Sell'} {quantity} shares of {ticker} "
-            f"({order_type}{f' @ ${limit_price}' if limit_price else ''})"
-        ),
+    }
+
+
+async def execute_get_order_history(input: dict) -> dict:
+    """Get order history from E*TRADE."""
+    client = _require_client()
+    account = _require_account()
+    ops = OrderOperations(client)
+
+    days_back = min(input.get("days_back", 30), 180)
+    from_date = (datetime.now() - timedelta(days=days_back)).strftime("%m%d%Y")
+    status = input.get("status")
+    symbol = input.get("symbol", "").upper().strip() or None
+    count = input.get("count", 50)
+
+    response = await client.get_orders(
+        account,
+        status=status,
+        from_date=from_date,
+        symbol=symbol,
+        count=count,
+    )
+
+    orders_response = response.get("OrdersResponse", {})
+    orders = orders_response.get("Order", [])
+    if isinstance(orders, dict):
+        orders = [orders]
+
+    results = []
+    for order_data in orders:
+        order_detail = order_data.get("OrderDetail", [{}])[0]
+        instrument = order_detail.get("Instrument", [{}])[0]
+        product = instrument.get("Product", {})
+
+        placed_time = None
+        if order_data.get("placedTime"):
+            try:
+                placed_time = datetime.fromtimestamp(order_data["placedTime"] / 1000).isoformat()
+            except (ValueError, TypeError):
+                pass
+
+        executed_time = None
+        if order_data.get("executedTime"):
+            try:
+                executed_time = datetime.fromtimestamp(order_data["executedTime"] / 1000).isoformat()
+            except (ValueError, TypeError):
+                pass
+
+        results.append({
+            "order_id": str(order_data.get("orderId", "")),
+            "status": order_data.get("orderStatus", ""),
+            "symbol": product.get("symbol", ""),
+            "action": instrument.get("orderAction", ""),
+            "quantity": instrument.get("orderedQuantity", 0),
+            "filled_quantity": instrument.get("filledQuantity", 0),
+            "price_type": order_detail.get("priceType", ""),
+            "limit_price": order_detail.get("limitPrice"),
+            "stop_price": order_detail.get("stopPrice"),
+            "avg_execution_price": instrument.get("averageExecutionPrice"),
+            "placed_time": placed_time,
+            "executed_time": executed_time,
+        })
+
+    return {"orders": results, "count": len(results)}
+
+
+async def execute_get_transactions(input: dict) -> dict:
+    """Get account transaction history from E*TRADE."""
+    client = _require_client()
+    account = _require_account()
+    ops = AccountOperations(client)
+
+    days_back = input.get("days_back", 30)
+    count = min(input.get("count", 50), 50)
+    start_date = (datetime.now() - timedelta(days=days_back)).strftime("%m%d%Y")
+
+    transactions = await ops.get_transactions(
+        account,
+        start_date=start_date,
+        count=count,
+    )
+
+    return {
+        "transactions": [
+            {
+                "transaction_id": tx.transaction_id,
+                "date": tx.date.isoformat(),
+                "description": tx.description,
+                "amount": float(tx.amount),
+                "type": tx.transaction_type,
+                "category": tx.category,
+                "symbol": tx.symbol,
+                "quantity": float(tx.quantity) if tx.quantity else None,
+                "price": float(tx.price) if tx.price else None,
+                "fee": float(tx.fee) if tx.fee else None,
+                "settlement_date": tx.settlement_date.isoformat() if tx.settlement_date else None,
+            }
+            for tx in transactions
+        ],
+        "count": len(transactions),
+    }
+
+
+async def execute_get_option_chain(input: dict) -> dict:
+    """Get option chain data for a symbol."""
+    client = _require_client()
+    symbol = input["symbol"].upper().strip()
+
+    response = await client.get_option_chains(
+        symbol=symbol,
+        expiry_year=input.get("expiry_year"),
+        expiry_month=input.get("expiry_month"),
+        expiry_day=input.get("expiry_day"),
+        strike_price_near=input.get("strike_price_near"),
+        no_of_strikes=input.get("no_of_strikes", 10),
+        chain_type=input.get("chain_type", "CALLPUT"),
+    )
+
+    chain_response = response.get("OptionChainResponse", {})
+    option_pairs = chain_response.get("OptionPair", [])
+    if isinstance(option_pairs, dict):
+        option_pairs = [option_pairs]
+
+    contracts = []
+    for pair in option_pairs:
+        for side in ("Call", "Put"):
+            option = pair.get(side)
+            if not option:
+                continue
+            greeks = option.get("OptionGreeks", {})
+            contracts.append({
+                "type": side.lower(),
+                "symbol": option.get("symbol", ""),
+                "strike_price": option.get("strikePrice"),
+                "expiry": option.get("expirationDate"),
+                "bid": option.get("bid"),
+                "ask": option.get("ask"),
+                "last_price": option.get("lastPrice"),
+                "volume": option.get("volume"),
+                "open_interest": option.get("openInterest"),
+                "iv": greeks.get("iv"),
+                "delta": greeks.get("delta"),
+                "gamma": greeks.get("gamma"),
+                "theta": greeks.get("theta"),
+                "vega": greeks.get("vega"),
+                "rho": greeks.get("rho"),
+                "in_the_money": option.get("inTheMoney"),
+            })
+
+    return {
+        "symbol": symbol,
+        "contracts": contracts,
+        "count": len(contracts),
+    }
+
+
+async def execute_get_option_expiry_dates(input: dict) -> dict:
+    """Get available option expiry dates for a symbol."""
+    client = _require_client()
+    symbol = input["symbol"].upper().strip()
+
+    response = await client.get_option_expiry_dates(symbol)
+
+    expiry_response = response.get("OptionExpireDateResponse", {})
+    expiry_dates = expiry_response.get("ExpirationDate", [])
+    if isinstance(expiry_dates, dict):
+        expiry_dates = [expiry_dates]
+
+    dates = []
+    for ed in expiry_dates:
+        year = ed.get("year")
+        month = ed.get("month")
+        day = ed.get("day")
+        if year and month and day:
+            dates.append({
+                "year": year,
+                "month": month,
+                "day": day,
+                "date": f"{year}-{month:02d}-{day:02d}" if isinstance(month, int) else f"{year}-{month}-{day}",
+                "expiry_type": ed.get("expiryType", ""),
+            })
+
+    return {"symbol": symbol, "expiry_dates": dates}
+
+
+async def execute_lookup_symbol(input: dict) -> dict:
+    """Search for symbols by company name or partial ticker."""
+    client = _require_client()
+    search = input["search"].strip()
+
+    response = await client.lookup_symbol(search)
+
+    lookup_response = response.get("LookupResponse", {})
+    results = lookup_response.get("Data", [])
+    if isinstance(results, dict):
+        results = [results]
+
+    return {
+        "results": [
+            {
+                "symbol": r.get("symbol", ""),
+                "description": r.get("description", ""),
+                "type": r.get("type", ""),
+            }
+            for r in results
+        ],
+        "count": len(results),
+    }
+
+
+async def execute_cancel_order(input: dict) -> dict:
+    """Cancel an open order by order ID."""
+    client = _require_client()
+    account = _require_account()
+    ops = OrderOperations(client)
+
+    order_id = str(input["order_id"]).strip()
+    success = await ops.cancel_order(account, order_id)
+
+    return {
+        "order_id": order_id,
+        "cancelled": success,
+        "message": f"Order {order_id} cancelled successfully" if success else f"Failed to cancel order {order_id}",
     }
 
 
@@ -245,4 +632,10 @@ BROKER_TOOL_EXECUTORS: dict[str, Any] = {
     "get_positions": execute_get_positions,
     "get_account_balance": execute_get_account_balance,
     "place_order": execute_place_order,
+    "get_order_history": execute_get_order_history,
+    "get_transactions": execute_get_transactions,
+    "get_option_chain": execute_get_option_chain,
+    "get_option_expiry_dates": execute_get_option_expiry_dates,
+    "lookup_symbol": execute_lookup_symbol,
+    "cancel_order": execute_cancel_order,
 }

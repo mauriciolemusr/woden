@@ -134,19 +134,18 @@ class ETradeOAuthManager:
             Tuple of (oauth_token, authorize_url)
         """
         client = self._create_oauth_client()
+        # oauth_callback is an OAuth protocol param — it goes in the
+        # Authorization header, not the query string.
+        client.redirect_uri = callback_url
 
         async with httpx.AsyncClient() as http_client:
-            # Create signed request
             url = self.request_token_url
-            params = {
-                "oauth_callback": callback_url,
-                "format": "json",
-            }
+            # Only non-OAuth params go in the query string
+            params = {"format": "json"}
 
-            # Build URL with params for signing
             full_url = f"{url}?{urlencode(params)}"
 
-            # Generate authorization header - sign returns (uri, headers, body)
+            # sign() puts oauth_callback into the Authorization header
             _, signed_headers, _ = client.sign("GET", full_url, {}, None)
 
             try:
@@ -204,22 +203,16 @@ class ETradeOAuthManager:
             token=self._request_token.oauth_token,
             token_secret=self._request_token.oauth_token_secret,
         )
-        # Set verifier for access token exchange
+        # oauth_verifier is an OAuth protocol param — goes in the header
         client.verifier = verifier
 
         async with httpx.AsyncClient() as http_client:
-            params = {"oauth_verifier": verifier}
-
-            # Build URL with params for signing
-            full_url = f"{self.access_token_url}?{urlencode(params)}"
-
-            # Generate authorization header - sign returns (uri, headers, body)
-            _, signed_headers, _ = client.sign("GET", full_url, {}, None)
+            # sign() includes oauth_verifier in the Authorization header
+            _, signed_headers, _ = client.sign("GET", self.access_token_url, {}, None)
 
             try:
                 response = await http_client.get(
                     self.access_token_url,
-                    params=params,
                     headers=signed_headers,
                     timeout=30.0,
                 )

@@ -88,6 +88,57 @@ def parse_whatsapp_reply(content: str) -> dict[str, Any]:
     return {"is_confirmation": False, "approved": False, "proposal_number": None}
 
 
+async def handle_whatsapp_chat(content: str, chat_id: str = "") -> None:
+    """Route a WhatsApp message through the agent and reply."""
+    # Skip if it looks like a confirmation (gateway already handles those
+    # via confirmation.response, but guard against duplicates)
+    parsed = parse_whatsapp_reply(content)
+    if parsed["is_confirmation"]:
+        return
+
+    from backend.api.chat_router import chat, ChatRequest
+    from fastapi import HTTPException
+
+    # Tag so Woden knows it's from WhatsApp
+    tagged = f"[WhatsApp] {content}"
+
+    try:
+        response = await chat(ChatRequest(message=tagged))
+    except HTTPException as e:
+        if e.status_code == 429:
+            await _wa_reply("I'm working on something right now. Give me a moment.", chat_id=chat_id)
+        else:
+            logger.error(f"WhatsApp chat failed: {e.detail}")
+        return
+    except Exception as e:
+        logger.error(f"WhatsApp chat error: {e}")
+        return
+
+    # Fetch the agent's response and relay to WhatsApp
+    try:
+        import uuid
+
+        from backend.db.connection import get_db
+        from backend.db.repositories.conversation_repo import ConversationRepository
+
+        async with get_db() as session:
+            repo = ConversationRepository(session)
+            msg = await repo.get_by_id(uuid.UUID(response.message_id))
+            if msg and msg.content:
+                await _wa_reply(msg.content, chat_id=chat_id)
+    except Exception as e:
+        logger.error(f"Failed to relay response to WhatsApp: {e}")
+
+
+async def _wa_reply(text: str, chat_id: str = "") -> None:
+    """Send a message to WhatsApp using the existing outbound tool."""
+    from backend.ai.tools.messaging import execute_send_whatsapp
+
+    result = await execute_send_whatsapp({"message": text}, chat_id=chat_id)
+    if "error" in result:
+        logger.error(f"WhatsApp reply failed: {result['error']}")
+
+
 class WhatsAppConfirmationRouter:
     """
     Routes WhatsApp confirmation replies to the ApprovalGate.

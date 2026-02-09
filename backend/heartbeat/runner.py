@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from backend.ai.agent import AgentEvent, AgentResult, run_agent
-from backend.ai.tools import ALL_TOOL_SCHEMAS, TOOL_EXECUTORS
+from backend.ai.tools import get_available_tools, get_tools_for_schedule
 from backend.heartbeat.contexts import build_heartbeat_context, get_heartbeat_prompt
 from backend.heartbeat.daily_tracker import DailyTracker
 
@@ -31,6 +31,17 @@ BACKOFF_INTERVALS = [60, 120, 300, 900]  # 1m, 2m, 5m, 15m
 CIRCUIT_BREAKER_THRESHOLD = 5
 CIRCUIT_BREAKER_COOLDOWN = 3600  # 1 hour
 
+# Extended thinking budget by schedule type (0 = disabled)
+THINKING_BUDGET: dict[str, int] = {
+    "morning_scan": 6000,
+    "eod_review": 3000,
+    "weekend_research": 8000,
+    # position_check and watchlist_scan: speed matters, no thinking
+}
+
+# Price change threshold for position guard (skip Claude if all prices within this %)
+POSITION_CHANGE_THRESHOLD = 0.02  # 2%
+
 
 class HeartbeatRunner:
     """
@@ -41,6 +52,8 @@ class HeartbeatRunner:
         self._tracker = daily_tracker or DailyTracker()
         self._consecutive_failures = 0
         self._circuit_open_until: float | None = None
+        # Position guard: symbol → current_price snapshot for change detection
+        self._last_position_snapshot: dict[str, float] | None = None
 
     # ------------------------------------------------------------------
     # Circuit breaker
@@ -108,15 +121,75 @@ class HeartbeatRunner:
                 except Exception as e:
                     logger.debug(f"Could not load positions: {e}")
 
-            if app_state.quote_provider:
-                try:
-                    data["market_state"] = await app_state.quote_provider.get_market_status()
-                except Exception as e:
-                    logger.debug(f"Could not load market state: {e}")
+            # Market status — use calendar directly (quote_provider has no get_market_status)
+            try:
+                from backend.market.calendar import get_market_calendar
+                calendar = get_market_calendar()
+                market_status = calendar.get_market_status()
+                data["market_state"] = {
+                    "is_open": market_status.is_open,
+                    "session": market_status.session.value,
+                    "next_open": market_status.next_open,
+                    "next_close": market_status.next_close,
+                    "is_holiday": market_status.is_holiday,
+                    "holiday_name": market_status.holiday_name,
+                }
+            except Exception as e:
+                logger.debug(f"Could not load market state: {e}")
         except ImportError:
             pass
 
         return data
+
+    # ------------------------------------------------------------------
+    # Position guard
+    # ------------------------------------------------------------------
+
+    def _should_skip_position_check(self, broker_data: dict[str, Any]) -> tuple[bool, str]:
+        """
+        Decide whether to skip a position_check Claude call.
+
+        Returns (should_skip, reason).
+        Skips when:
+        - No open positions
+        - Positions exist but haven't changed meaningfully since last check
+        Always runs on first check or when positions are added/removed.
+        """
+        positions = broker_data.get("positions")
+
+        # No positions at all → skip
+        if not positions:
+            self._last_position_snapshot = {}
+            return True, "No open positions"
+
+        # Build current snapshot: symbol → current_price
+        current_snapshot: dict[str, float] = {}
+        for pos in positions:
+            current_snapshot[pos.symbol] = float(pos.current_price)
+
+        # First check ever → always run
+        if self._last_position_snapshot is None:
+            self._last_position_snapshot = current_snapshot
+            return False, ""
+
+        # Positions added or removed → always run
+        if set(current_snapshot.keys()) != set(self._last_position_snapshot.keys()):
+            self._last_position_snapshot = current_snapshot
+            return False, ""
+
+        # Check if any price moved more than threshold
+        for symbol, price in current_snapshot.items():
+            last_price = self._last_position_snapshot.get(symbol, 0)
+            if last_price == 0:
+                self._last_position_snapshot = current_snapshot
+                return False, ""
+            change = abs(price - last_price) / last_price
+            if change >= POSITION_CHANGE_THRESHOLD:
+                self._last_position_snapshot = current_snapshot
+                return False, ""
+
+        # All prices within threshold → skip
+        return True, "Position snapshot unchanged (all prices within 2%)"
 
     # ------------------------------------------------------------------
     # Core execution
@@ -160,6 +233,18 @@ class HeartbeatRunner:
 
         # Load broker data
         broker_data = await self._load_broker_data()
+
+        # Smart Position Guard — skip Claude for position_check when nothing to analyze
+        if schedule_type == "position_check":
+            should_skip, reason = self._should_skip_position_check(broker_data)
+            if should_skip:
+                logger.info(f"Position check skipped — {reason}")
+                await self._broadcast("heartbeat", {
+                    "event": "cycle_skipped",
+                    "schedule_type": schedule_type,
+                    "reason": reason,
+                })
+                return None
 
         # Build context and prompt
         context = await build_heartbeat_context(
@@ -246,15 +331,29 @@ class HeartbeatRunner:
         """Run the agent with exponential backoff on failure."""
         last_error = None
 
+        # Only include broker tools when broker is authenticated
+        from backend.ai.tools.broker import _etrade_client
+        broker_ok = _etrade_client is not None
+        tools, tool_executors = get_tools_for_schedule(schedule_type, broker_connected=broker_ok)
+
+        # Extended thinking for deep analysis schedules
+        budget = THINKING_BUDGET.get(schedule_type, 0)
+        thinking_kwargs = (
+            {"enable_thinking": True, "thinking_budget": budget}
+            if budget > 0
+            else {}
+        )
+
         for attempt, delay in enumerate(BACKOFF_INTERVALS):
             try:
                 result = await run_agent(
                     user_message=user_message,
                     conversation_history=[],
                     context=context,
-                    tools=ALL_TOOL_SCHEMAS,
-                    tool_executors=TOOL_EXECUTORS,
+                    tools=tools,
+                    tool_executors=tool_executors,
                     on_event=on_event,
+                    **thinking_kwargs,
                 )
 
                 # Success — reset failure counter
@@ -307,13 +406,18 @@ class HeartbeatRunner:
             "Propose a trade with full rationale, entry, stop, and target."
         )
 
+        # Only include broker tools when broker is authenticated
+        from backend.ai.tools.broker import _etrade_client
+        broker_ok = _etrade_client is not None
+        tools, tool_executors = get_available_tools(broker_connected=broker_ok)
+
         try:
             result = await run_agent(
                 user_message=reprompt,
                 conversation_history=[],
                 context=context,
-                tools=ALL_TOOL_SCHEMAS,
-                tool_executors=TOOL_EXECUTORS,
+                tools=tools,
+                tool_executors=tool_executors,
                 on_event=on_event,
             )
             return result
@@ -328,7 +432,7 @@ class HeartbeatRunner:
 
         Looks for propose_trade tool calls — each one is a suggestion.
         """
-        return sum(1 for t in result.tools_called if t == "propose_trade")
+        return sum(1 for t in result.tools_called if t == "place_order")
 
     # ------------------------------------------------------------------
     # Status

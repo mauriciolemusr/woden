@@ -11,17 +11,30 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Awaitable
 
-from backend.ai.client import ClaudeClient, ClaudeResponse, ToolCall
+from backend.ai.client import ClaudeClient, ClaudeContextOverflowError, ClaudeResponse, ToolCall
 from backend.ai.context_builder import build_agent_context
 from backend.ai.prompts import build_system_prompt
+from backend.ai.token_budget import (
+    MODEL_CONTEXT_LIMIT,
+    MAX_OUTPUT_TOKENS,
+    SAFETY_MARGIN,
+    estimate_tokens,
+    estimate_message_tokens,
+)
 from backend.trading.approval_gate import ApprovalGate
 
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_ITERATIONS = 10
+MAX_TOOL_RESULT_CHARS = 8000
 
 # Tools whose successful execution triggers a post-trade memory update
 TRADE_EXECUTION_TOOLS: set[str] = {"place_order"}
+
+# Tools that already deliver the response to the user (e.g. via WhatsApp).
+# When these are the last tool in an iteration, skip the follow-up Claude call
+# to avoid a redundant chat reply.
+TERMINAL_TOOLS: set[str] = {"send_whatsapp_message"}
 
 
 @dataclass
@@ -53,6 +66,8 @@ async def run_agent(
     on_event: Callable[[AgentEvent], Awaitable[None]] | None = None,
     client: ClaudeClient | None = None,
     approval_gate: ApprovalGate | None = None,
+    enable_thinking: bool = False,
+    thinking_budget: int = 10000,
 ) -> AgentResult:
     """
     Run the agent core loop.
@@ -70,6 +85,9 @@ async def run_agent(
         tool_executors: Map of tool_name -> async function(input) -> result.
         on_event: Optional async callback for real-time event streaming.
         client: ClaudeClient instance. Created from env if not provided.
+        approval_gate: ApprovalGate instance for trade approval flow.
+        enable_thinking: Enable Claude's extended thinking for deeper analysis.
+        thinking_budget: Max tokens for thinking (only used when enable_thinking=True).
 
     Returns:
         AgentResult with final response text, event log, tool list, and usage.
@@ -96,6 +114,8 @@ async def run_agent(
         memory_files=context.get("memory_files"),
         recent_pnl=context.get("recent_pnl"),
         sizing=context.get("sizing"),
+        broker_connected=context.get("broker_connected", False),
+        conversation_summary=context.get("conversation_summary"),
     )
     tool_names = [t["name"] for t in tools] if tools else None
     system_prompt = build_system_prompt(context=context_str, tool_names=tool_names)
@@ -104,14 +124,53 @@ async def run_agent(
     messages: list[dict] = list(conversation_history)
     messages.append({"role": "user", "content": user_message})
 
+    # Build thinking config if enabled
+    thinking_config = (
+        {"type": "enabled", "budget_tokens": thinking_budget}
+        if enable_thinking
+        else None
+    )
+
+    system_prompt_tokens = estimate_tokens(system_prompt)
+
     for iteration in range(MAX_TOOL_ITERATIONS):
         await emit(AgentEvent(type="thinking", data={"iteration": iteration}))
 
-        response: ClaudeResponse = await client.send_messages(
-            system_prompt=system_prompt,
-            messages=messages,
-            tools=tools if tools else None,
-        )
+        # Mid-loop context check: trim older history if approaching the limit
+        if iteration > 0:
+            total_est = system_prompt_tokens + sum(
+                estimate_message_tokens(m) for m in messages
+            )
+            overflow_threshold = MODEL_CONTEXT_LIMIT - MAX_OUTPUT_TOKENS - SAFETY_MARGIN
+            if total_est > overflow_threshold:
+                logger.warning(
+                    f"Mid-loop context at ~{total_est} tokens, trimming history"
+                )
+                messages = _trim_preserving_tool_loop(messages)
+
+        try:
+            response: ClaudeResponse = await client.send_messages(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools if tools else None,
+                thinking=thinking_config,
+            )
+        except ClaudeContextOverflowError:
+            logger.warning("Context overflow from API, emergency trim and retry")
+            messages = messages[len(messages) // 2:]
+            response = await client.send_messages(
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools if tools else None,
+                thinking=thinking_config,
+            )
+
+        # Emit thinking content for transparency (UI can display it)
+        if response.thinking:
+            await emit(AgentEvent(
+                type="thinking_content",
+                data={"content": response.thinking},
+            ))
 
         total_input_tokens += response.input_tokens
         total_output_tokens += response.output_tokens
@@ -211,6 +270,23 @@ async def run_agent(
                 "content": result_content,
             })
 
+        # If a terminal tool (e.g. send_whatsapp_message) was called this
+        # iteration, the response was already delivered to the user externally.
+        # Skip the follow-up Claude call to avoid a redundant chat reply.
+        iteration_tools = {tc.name for tc in response.tool_calls}
+        if iteration_tools & TERMINAL_TOOLS:
+            final_text = ""
+            return AgentResult(
+                response=final_text,
+                events=events,
+                tools_called=tools_called,
+                usage={
+                    "input_tokens": total_input_tokens,
+                    "output_tokens": total_output_tokens,
+                    "total_tokens": total_input_tokens + total_output_tokens,
+                },
+            )
+
         # Feed all tool results back as a single user message
         messages.append({"role": "user", "content": tool_results})
 
@@ -269,13 +345,42 @@ async def _execute_tool(
 
 
 def _serialize_tool_result(result: Any) -> str:
-    """Convert a tool result to a string for the tool_result message."""
+    """Convert a tool result to a string for the tool_result message, with truncation."""
     if isinstance(result, str):
-        return result
-    try:
-        return json.dumps(result, default=str)
-    except (TypeError, ValueError):
-        return str(result)
+        text = result
+    else:
+        try:
+            text = json.dumps(result, default=str)
+        except (TypeError, ValueError):
+            text = str(result)
+
+    if len(text) > MAX_TOOL_RESULT_CHARS:
+        text = text[:MAX_TOOL_RESULT_CHARS] + "\n...[truncated]"
+    return text
+
+
+def _trim_preserving_tool_loop(messages: list[dict]) -> list[dict]:
+    """
+    Emergency trim: drop older conversation messages while preserving
+    the active tool loop (everything from the last plain user message onward).
+    """
+    # Find the last user message that isn't a tool_result list
+    # (i.e., the actual user chat message that started this agent run)
+    loop_start = 0
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if msg.get("role") == "user":
+            content = msg.get("content", "")
+            if isinstance(content, str):
+                loop_start = i
+                break
+
+    # Keep everything from loop_start onward (the active tool loop)
+    # and drop earlier messages
+    if loop_start > 0:
+        return messages[loop_start:]
+    # Can't trim further — already minimal
+    return messages
 
 
 def _is_successful_trade(tool_name: str, result: Any) -> bool:

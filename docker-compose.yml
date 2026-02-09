@@ -34,11 +34,11 @@ services:
     ports:
       - "8765:8765"
     environment:
-      - WODEN_ENV=development
       - WODEN_LOG_LEVEL=INFO
       - PYTHONUNBUFFERED=1
       - DB_HOST=postgres
       - DB_PASSWORD=${POSTGRES_PASSWORD:-woden_dev_password}
+      - WHATSAPP_GATEWAY_URL=http://gateway:18790
     env_file:
       - .env
     volumes:

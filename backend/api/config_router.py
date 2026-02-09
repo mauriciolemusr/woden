@@ -7,6 +7,7 @@ from datetime import datetime, time
 from typing import Any, Optional
 from uuid import UUID
 import logging
+import os
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
@@ -55,6 +56,20 @@ class UpdateSettingRequest(BaseModel):
     """Request to update a configuration setting."""
     key: str = Field(..., description="Configuration key in dot notation (e.g., 'trading.mode')")
     value: Any = Field(..., description="New value for the setting")
+
+
+class CredentialUpdateRequest(BaseModel):
+    """Request to update a credential value."""
+    key: str = Field(..., description="Credential key (e.g., 'ANTHROPIC_API_KEY')")
+    value: str = Field(..., description="New credential value")
+
+
+class CredentialUpdateResponse(BaseModel):
+    """Response from credential update."""
+    success: bool
+    key: str
+    restart_required: bool
+    message: str
 
 
 class SyncTriggerRequest(BaseModel):
@@ -452,3 +467,186 @@ async def update_notification_preferences(
     logger.info(f"Notification preferences updated: {prefs.get_enabled_channels()}")
 
     return _model_to_response(prefs)
+
+
+# =========================================================================
+# Environment Variables Endpoint
+# =========================================================================
+
+_SENSITIVE_KEYWORDS = {"KEY", "SECRET", "TOKEN", "PASSWORD", "PASS"}
+
+_ENV_VAR_CATEGORIES: dict[str, list[str]] = {
+    "core": [
+        "WODEN_ENV", "TRADING_MODE", "LOG_LEVEL",
+    ],
+    "claude": [
+        "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "CLAUDE_MAX_TOKENS",
+        "CLAUDE_DAILY_SPEND_LIMIT",
+    ],
+    "trading_safety": [
+        "MAX_POSITION_SIZE_PCT", "MAX_DAILY_LOSS", "MAX_DRAWDOWN_PCT",
+        "MAX_CONCURRENT_POSITIONS", "MIN_CONFIDENCE_TO_PROPOSE",
+        "APPROVAL_TIMEOUT_SECONDS", "MAX_PROPOSALS_PER_HOUR",
+    ],
+    "heartbeat": [
+        "HEARTBEAT_CHECK_INTERVAL", "HEARTBEAT_MORNING_SCAN",
+        "HEARTBEAT_EOD_REVIEW", "HEARTBEAT_WEEKEND_INTERVAL",
+    ],
+    "whatsapp": [
+        "WHATSAPP_OWNER_PHONE", "WHATSAPP_CHAT_ID",
+        "WHATSAPP_ENABLED",
+    ],
+    "connections": [
+        "DATABASE_URL", "ETRADE_CONSUMER_KEY", "ETRADE_CONSUMER_SECRET",
+        "ETRADE_SANDBOX_URL", "ETRADE_PROD_URL",
+        "FMP_API_KEY", "SERVER_HOST", "SERVER_PORT",
+    ],
+}
+
+
+def _mask_value(key: str, value: str) -> str:
+    """Mask sensitive values server-side."""
+    upper = key.upper()
+
+    # Phone numbers: show last 4 digits
+    if "PHONE" in upper:
+        return f"***{value[-4:]}" if len(value) >= 4 else "***"
+
+    # Sensitive keys: first 3 + ... + last 3
+    if any(kw in upper for kw in _SENSITIVE_KEYWORDS):
+        if len(value) <= 6:
+            return "******"
+        return f"{value[:3]}...{value[-3:]}"
+
+    return value
+
+
+def _is_sensitive(key: str) -> bool:
+    upper = key.upper()
+    return any(kw in upper for kw in _SENSITIVE_KEYWORDS) or "PHONE" in upper
+
+
+def _is_restart_required(key: str) -> bool:
+    """Env vars that require a restart to take effect."""
+    restart_keys = {
+        "ANTHROPIC_API_KEY", "CLAUDE_MAX_TOKENS",
+        "DATABASE_URL",
+        "ETRADE_CONSUMER_KEY", "ETRADE_CONSUMER_SECRET",
+        "ETRADE_SANDBOX_URL", "ETRADE_PROD_URL",
+        "SERVER_HOST", "SERVER_PORT",
+        "HEARTBEAT_CHECK_INTERVAL", "HEARTBEAT_MORNING_SCAN",
+        "HEARTBEAT_EOD_REVIEW", "HEARTBEAT_WEEKEND_INTERVAL",
+        "WHATSAPP_OWNER_PHONE",
+    }
+    return key in restart_keys
+
+
+@router.get("/environment-vars")
+async def get_environment_vars():
+    """
+    Get categorized environment variables with sensitive masking.
+
+    Returns a curated, categorized view of os.getenv() values.
+    Sensitive values (keys containing KEY, SECRET, TOKEN, PASSWORD)
+    are masked server-side.
+    """
+    result: dict[str, list[dict[str, Any]]] = {}
+
+    for category, var_names in _ENV_VAR_CATEGORIES.items():
+        items = []
+        for var in var_names:
+            raw = os.getenv(var)
+            if raw is None:
+                continue
+            items.append({
+                "key": var,
+                "value": _mask_value(var, raw) if _is_sensitive(var) else raw,
+                "sensitive": _is_sensitive(var),
+                "restart_required": _is_restart_required(var),
+            })
+        result[category] = items
+
+    return result
+
+
+# =========================================================================
+# Credential Update Endpoint
+# =========================================================================
+
+# Whitelisted credential keys (env var name -> config dot key for in-memory update)
+_CREDENTIAL_WHITELIST: dict[str, str] = {
+    "ANTHROPIC_API_KEY": "anthropic_api_key",
+    "CLAUDE_MODEL": "claude.model",
+    "CLAUDE_DAILY_SPEND_LIMIT": "claude.daily_spend_limit",
+    "ETRADE_CONSUMER_KEY": "etrade.consumer_key",
+    "ETRADE_CONSUMER_SECRET": "etrade.consumer_secret",
+    "FMP_API_KEY": "fmp.api_key",
+    "WHATSAPP_OWNER_PHONE": "whatsapp.owner_phone",
+    "WHATSAPP_CHAT_ID": "whatsapp.chat_id",
+    "DATABASE_URL": "database.url",
+}
+
+# Keys that take effect immediately without restart
+_HOT_RELOAD_KEYS = {"CLAUDE_MODEL", "CLAUDE_DAILY_SPEND_LIMIT", "WHATSAPP_CHAT_ID", "FMP_API_KEY"}
+
+
+@router.put("/credential", response_model=CredentialUpdateResponse)
+async def update_credential(
+    request: CredentialUpdateRequest,
+    config: ConfigManager = Depends(get_config_manager),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Update a credential value.
+
+    Saves to the database (encrypted for sensitive keys) and updates
+    os.environ so the value takes effect immediately where possible.
+    """
+    if request.key not in _CREDENTIAL_WHITELIST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Key '{request.key}' is not an allowed credential key. "
+                   f"Allowed: {sorted(_CREDENTIAL_WHITELIST.keys())}",
+        )
+
+    config_key = _CREDENTIAL_WHITELIST[request.key]
+    restart_required = request.key not in _HOT_RELOAD_KEYS
+
+    # Persist to database (SettingsRepository auto-encrypts sensitive keys)
+    repo = SettingsRepository(db)
+    await repo.set(config_key, request.value)
+    await db.commit()
+
+    # Update os.environ so it's visible immediately
+    os.environ[request.key] = request.value
+
+    # Update in-memory config
+    config.set(config_key, request.value, persist=False)
+
+    # Hot-reload: apply CLAUDE_MODEL to the live AI client
+    if request.key == "CLAUDE_MODEL":
+        try:
+            from backend.main import app_state
+            if app_state.ai_client:
+                app_state.ai_client.model = request.value
+                logger.info(f"Hot-reloaded Claude model to: {request.value}")
+        except ImportError:
+            pass
+
+    # Hot-reload: reset FMP HTTP client so next call picks up new key
+    if request.key == "FMP_API_KEY":
+        try:
+            from backend.ai.tools.fmp import reset_http_client
+            reset_http_client()
+            logger.info("Hot-reloaded FMP API key")
+        except ImportError:
+            pass
+
+    logger.info(f"Credential updated: {request.key} (restart_required={restart_required})")
+
+    return CredentialUpdateResponse(
+        success=True,
+        key=request.key,
+        restart_required=restart_required,
+        message=f"Credential saved. {'Restart required for full effect.' if restart_required else 'Applied immediately.'}",
+    )

@@ -135,6 +135,8 @@ class ETradeClient:
     ORDER_CANCEL_PATH = "/v1/accounts/{account_id_key}/orders/cancel"
     QUOTE_PATH = "/v1/market/quote/{symbols}"
     LOOKUP_PATH = "/v1/market/lookup/{search}"
+    OPTION_CHAINS_PATH = "/v1/market/optionchains"
+    OPTION_EXPIRY_PATH = "/v1/market/optionexpiredate"
 
     def __init__(
         self,
@@ -478,6 +480,50 @@ class ETradeClient:
         params = {"detailFlag": detail_flag}
         return await self.get(path, params=params)
 
+    async def get_quotes(
+        self,
+        symbols: list[str],
+        detail_flag: str = "ALL",
+    ) -> list[dict]:
+        """
+        Get market quotes as a flat list of dicts.
+
+        Adapter for QuoteProvider._fetch_batch() which expects list[dict].
+        Calls get_quote() then flattens the nested E*Trade response
+        (QuoteResponse.QuoteData[].All + Product) into one dict per symbol.
+
+        Args:
+            symbols: List of symbols (max 50)
+            detail_flag: Detail level
+
+        Returns:
+            List of flattened quote dicts, one per symbol.
+        """
+        response = await self.get_quote(symbols, detail_flag=detail_flag)
+
+        quote_data = (
+            response
+            .get("QuoteResponse", {})
+            .get("QuoteData", [])
+        )
+
+        results: list[dict] = []
+        for item in quote_data:
+            flat: dict[str, Any] = {}
+            # Merge top-level fields (dateTime, etc.)
+            for key, value in item.items():
+                if not isinstance(value, dict):
+                    flat[key] = value
+            # Merge Product sub-dict (symbol, securityType, etc.)
+            if "Product" in item:
+                flat.update(item["Product"])
+            # Merge All sub-dict (lastTrade, bid, ask, volume, etc.)
+            if "All" in item:
+                flat.update(item["All"])
+            results.append(flat)
+
+        return results
+
     async def preview_order(
         self,
         account_id_key: str,
@@ -541,6 +587,8 @@ class ETradeClient:
         status: Optional[str] = None,
         from_date: Optional[str] = None,
         to_date: Optional[str] = None,
+        symbol: Optional[str] = None,
+        transaction_type: Optional[str] = None,
         count: int = 100,
     ) -> dict:
         """
@@ -549,8 +597,10 @@ class ETradeClient:
         Args:
             account_id_key: Account identifier
             status: Filter by status (OPEN, EXECUTED, CANCELLED, etc.)
-            from_date: Start date (MM/DD/YYYY)
-            to_date: End date (MM/DD/YYYY)
+            from_date: Start date (MMDDYYYY)
+            to_date: End date (MMDDYYYY)
+            symbol: Filter by symbol (up to 25 comma-separated)
+            transaction_type: Filter by transaction type
             count: Maximum orders to return
 
         Returns:
@@ -564,7 +614,116 @@ class ETradeClient:
             params["fromDate"] = from_date
         if to_date:
             params["toDate"] = to_date
+        if symbol:
+            params["symbol"] = symbol
+        if transaction_type:
+            params["transactionType"] = transaction_type
         return await self.get(path, params=params)
+
+    async def get_transactions(
+        self,
+        account_id_key: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        sort_order: str = "DESC",
+        count: int = 50,
+        marker: Optional[str] = None,
+    ) -> dict:
+        """
+        Get account transaction history.
+
+        Args:
+            account_id_key: Account identifier
+            start_date: Start date (MMDDYYYY)
+            end_date: End date (MMDDYYYY)
+            sort_order: Sort order (ASC or DESC)
+            count: Maximum transactions to return (max 50)
+            marker: Pagination marker from previous response
+
+        Returns:
+            Transaction list
+        """
+        path = self.ACCOUNT_TRANSACTIONS_PATH.format(account_id_key=account_id_key)
+        params: dict[str, Any] = {"count": min(count, 50), "sortOrder": sort_order}
+        if start_date:
+            params["startDate"] = start_date
+        if end_date:
+            params["endDate"] = end_date
+        if marker:
+            params["marker"] = marker
+        return await self.get(path, params=params)
+
+    async def get_option_chains(
+        self,
+        symbol: str,
+        expiry_year: Optional[int] = None,
+        expiry_month: Optional[int] = None,
+        expiry_day: Optional[int] = None,
+        strike_price_near: Optional[float] = None,
+        no_of_strikes: int = 10,
+        include_weekly: bool = True,
+        skip_adjusted: bool = True,
+        chain_type: str = "CALLPUT",
+    ) -> dict:
+        """
+        Get option chains for a symbol.
+
+        Args:
+            symbol: Underlying symbol
+            expiry_year: Expiration year
+            expiry_month: Expiration month
+            expiry_day: Expiration day
+            strike_price_near: Center strike price
+            no_of_strikes: Number of strikes to return
+            include_weekly: Include weekly options
+            skip_adjusted: Skip adjusted options
+            chain_type: CALL, PUT, or CALLPUT
+
+        Returns:
+            Option chain data
+        """
+        params: dict[str, Any] = {
+            "symbol": symbol.upper(),
+            "noOfStrikes": no_of_strikes,
+            "includeWeekly": str(include_weekly).lower(),
+            "skipAdjusted": str(skip_adjusted).lower(),
+            "chainType": chain_type,
+        }
+        if expiry_year:
+            params["expiryYear"] = expiry_year
+        if expiry_month:
+            params["expiryMonth"] = expiry_month
+        if expiry_day:
+            params["expiryDay"] = expiry_day
+        if strike_price_near is not None:
+            params["strikePriceNear"] = strike_price_near
+        return await self.get(self.OPTION_CHAINS_PATH, params=params)
+
+    async def get_option_expiry_dates(self, symbol: str) -> dict:
+        """
+        Get available option expiry dates for a symbol.
+
+        Args:
+            symbol: Underlying symbol
+
+        Returns:
+            Expiry dates data
+        """
+        params = {"symbol": symbol.upper()}
+        return await self.get(self.OPTION_EXPIRY_PATH, params=params)
+
+    async def lookup_symbol(self, search: str) -> dict:
+        """
+        Look up symbols by company name or partial ticker.
+
+        Args:
+            search: Search term
+
+        Returns:
+            Matching symbols
+        """
+        path = self.LOOKUP_PATH.format(search=search)
+        return await self.get(path)
 
     # Status and info
 

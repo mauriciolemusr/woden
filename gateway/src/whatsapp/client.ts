@@ -12,10 +12,7 @@
 import {
   makeWASocket,
   DisconnectReason,
-  useMultiFileAuthState,
   WASocket,
-  proto,
-  BaileysEventMap,
   ConnectionState,
   MessageUpsertType,
   WAMessage,
@@ -26,7 +23,8 @@ import {
   BufferJSON
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import pino from 'pino';
+import { mkdir, readFile, writeFile, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { logger } from '../index.js';
@@ -38,6 +36,15 @@ import {
   parseConfirmationResponse,
   OutboundMessage
 } from '../types/messages.js';
+
+/**
+ * Create a pino logger for Baileys at warn level.
+ * Baileys expects pino's (obj, msg?) signature — Winston's (msg, ...meta)
+ * causes [object Object] log spam. Using actual pino avoids format mismatches.
+ */
+function createBaileysLogger() {
+  return pino({ level: 'warn' });
+}
 
 // Backend API configuration for session persistence
 const BACKEND_API_URL = process.env.BACKEND_API_URL || 'http://localhost:8765';
@@ -79,6 +86,27 @@ async function useBackendAuthState(
   let creds: AuthenticationCreds = initAuthCreds();
   let currentPhoneNumber = phoneNumber;
 
+  // Derive gateway's own phone from local creds — allowlist phone (user's phone)
+  // differs from the gateway's WhatsApp ID used for backend session storage.
+  if (currentPhoneNumber) {
+    const credsPath = join(sessionPath, 'creds.json');
+    if (existsSync(credsPath)) {
+      try {
+        const raw = await readFile(credsPath, 'utf-8');
+        const parsed = JSON.parse(raw, BufferJSON.reviver);
+        const meId = (parsed.creds || parsed)?.me?.id;
+        if (meId) {
+          const [local, domain] = meId.split('@');
+          if (domain !== 'lid') {
+            currentPhoneNumber = local.replace(/[^\d]/g, '');
+          }
+        }
+      } catch {
+        // Ignore — will fall through to backend load with original phone
+      }
+    }
+  }
+
   // Try to load from backend first
   let loadedFromBackend = false;
   if (currentPhoneNumber) {
@@ -105,14 +133,51 @@ async function useBackendAuthState(
     if (existsSync(credsPath)) {
       try {
         const fileData = await readFile(credsPath, 'utf-8');
-        creds = JSON.parse(fileData, BufferJSON.reviver);
-        logger.info('Loaded WhatsApp session from local file');
+        const parsed = JSON.parse(fileData, BufferJSON.reviver);
+        // New format: { creds, keys }. Old format: raw creds object.
+        if (parsed.creds && typeof parsed.creds === 'object' && parsed.creds.noiseKey) {
+          creds = parsed.creds;
+          Object.assign(keys, parsed.keys || {});
+          logger.info('Loaded WhatsApp session from local file (full)');
+        } else {
+          // Backward compat: old creds-only format
+          creds = parsed;
+          logger.info('Loaded WhatsApp session from local file (creds only)');
+        }
       } catch (error) {
         logger.warn('Failed to load local session, starting fresh', { error: (error as Error).message });
         creds = initAuthCreds();
       }
     } else {
       creds = initAuthCreds();
+    }
+
+    // Keys missing from local file — try to recover from backend using
+    // the gateway's own phone (extracted from local creds), which is
+    // the phone used when saving to the backend.
+    if (Object.keys(keys).length === 0 && creds.me?.id) {
+      const [local, domain] = creds.me.id.split('@');
+      if (domain !== 'lid') {
+        const gatewayPhone = local.replace(/[^\d]/g, '');
+        try {
+          const response = await fetch(`${backendUrl}/api/whatsapp/session/${gatewayPhone}`);
+          if (response.ok) {
+            const data = await response.json() as { session_data?: string };
+            if (data.session_data) {
+              const backendParsed = JSON.parse(data.session_data, BufferJSON.reviver);
+              Object.assign(keys, backendParsed.keys || {});
+              if (Object.keys(keys).length > 0) {
+                logger.info('Recovered Signal keys from backend', {
+                  phone: gatewayPhone,
+                  keyCount: Object.keys(keys).length
+                });
+              }
+            }
+          }
+        } catch (error) {
+          logger.warn('Failed to recover keys from backend', { error: (error as Error).message });
+        }
+      }
     }
   }
 
@@ -122,15 +187,17 @@ async function useBackendAuthState(
     const credsPath = join(sessionPath, 'creds.json');
     try {
       await mkdir(sessionPath, { recursive: true });
-      await writeFile(credsPath, JSON.stringify(creds, BufferJSON.replacer, 2));
+      await writeFile(credsPath, JSON.stringify({ creds, keys }, BufferJSON.replacer, 2));
     } catch (error) {
       logger.error('Failed to save local session', { error: (error as Error).message });
     }
 
-    // Extract phone number from creds if available
+    // Extract phone number from creds if available (skip LID format)
     if (creds.me?.id) {
-      const [phone] = creds.me.id.split('@');
-      currentPhoneNumber = phone.replace(/[^\d]/g, '');
+      const [local, domain] = creds.me.id.split('@');
+      if (domain !== 'lid') {
+        currentPhoneNumber = local.replace(/[^\d]/g, '');
+      }
     }
 
     // Save to backend if we have a phone number
@@ -157,6 +224,18 @@ async function useBackendAuthState(
     }
   };
 
+  // Debounce key saves — signal key exchanges fire 30+ times during handshake.
+  // In-memory keys update immediately; persistence coalesces into one save.
+  let saveTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  function debouncedSave() {
+    if (saveTimeout) clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(() => {
+      saveTimeout = null;
+      saveCreds().catch(err => logger.error('Debounced save failed', { error: (err as Error).message }));
+    }, 2000);
+  }
+
   return {
     state: {
       creds,
@@ -182,8 +261,7 @@ async function useBackendAuthState(
               }
             }
           }
-          // Trigger save when keys change
-          await saveCreds();
+          debouncedSave();
         }
       }
     },
@@ -203,6 +281,7 @@ export class WhatsAppClient {
   private isShuttingDown: boolean = false;
   private lastMessageTime: Map<string, number> = new Map();
   private pendingProposals: Map<string, { proposalId: string; chatId: string }> = new Map();
+  private sentMessageIds: Set<string> = new Set();
   private connectionTimeout: NodeJS.Timeout | null = null;
   private currentPhoneNumber: string | undefined;
 
@@ -237,12 +316,15 @@ export class WhatsAppClient {
   }
 
   /**
-   * Extract phone number from JID
+   * Extract phone number from JID.
+   * Handles both standard format (number@s.whatsapp.net) and
+   * v7 LID format (xxx@lid) by falling back to empty string for LIDs.
    */
   private extractPhoneFromJid(jid: string): string {
-    // JID format: 1234567890@s.whatsapp.net
-    const [phone] = jid.split('@');
-    return this.normalizePhoneNumber(phone);
+    const [local, domain] = jid.split('@');
+    // LID JIDs don't contain a phone number
+    if (domain === 'lid') return '';
+    return this.normalizePhoneNumber(local);
   }
 
   /**
@@ -270,6 +352,12 @@ export class WhatsAppClient {
     this.isShuttingDown = false;
 
     try {
+      // Close previous socket if it exists to prevent overlapping connections
+      if (this.socket) {
+        this.socket.end(undefined);
+        this.socket = null;
+      }
+
       // Ensure session directory exists
       await mkdir(this.sessionPath, { recursive: true });
 
@@ -283,8 +371,7 @@ export class WhatsAppClient {
       // Create socket
       this.socket = makeWASocket({
         auth: state,
-        printQRInTerminal: false, // We handle QR display ourselves
-        logger: logger as any,
+        logger: createBaileysLogger(),
         browser: ['Woden', 'Chrome', '120.0.0'],
         connectTimeoutMs: CONNECTION_TIMEOUT_MS,
         defaultQueryTimeoutMs: 60000,
@@ -354,7 +441,8 @@ export class WhatsAppClient {
       this.clearConnectionTimeout();
 
       // Determine if we should reconnect
-      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut
+        && statusCode !== DisconnectReason.connectionReplaced;
 
       if (shouldReconnect && !this.isShuttingDown) {
         this.handleDisconnect(reason);
@@ -362,15 +450,25 @@ export class WhatsAppClient {
         logger.info('Logged out from WhatsApp, need to re-authenticate');
         this.wsServer.updatePlatformStatus('whatsapp', 'disconnected', 'Logged out');
         this.qrHandler.clear();
+      } else if (statusCode === DisconnectReason.connectionReplaced) {
+        logger.warn('Connection replaced by another session — not reconnecting');
+        this.wsServer.updatePlatformStatus('whatsapp', 'disconnected', 'Replaced by another session');
       }
     }
 
     if (connection === 'open') {
       // Extract phone number from connected user
-      if (this.socket?.user?.id) {
-        const [phone] = this.socket.user.id.split('@');
-        this.currentPhoneNumber = phone.replace(/[^\d]/g, '');
-        logger.info('WhatsApp connected successfully', { phone: this.currentPhoneNumber });
+      // v7 may return LID format for user.id — try user.id first, strip @lid if needed
+      const userId = this.socket?.user?.id;
+      if (userId) {
+        const [local, domain] = userId.split('@');
+        if (domain === 'lid') {
+          // LID doesn't contain a phone number; keep existing currentPhoneNumber
+          logger.info('WhatsApp connected successfully (LID format)', { lid: userId });
+        } else {
+          this.currentPhoneNumber = local.replace(/[^\d]/g, '');
+          logger.info('WhatsApp connected successfully', { phone: this.currentPhoneNumber });
+        }
       } else {
         logger.info('WhatsApp connected successfully');
       }
@@ -441,9 +539,14 @@ export class WhatsAppClient {
    * Handle incoming messages
    */
   private handleMessagesUpsert(messages: WAMessage[], type: MessageUpsertType): void {
-    if (type !== 'notify') return;
+    if (type !== 'notify' && type !== 'append') return;
 
     for (const msg of messages) {
+      // Skip echoes of messages we sent from this gateway
+      if (msg.key.id && this.sentMessageIds.has(msg.key.id)) {
+        this.sentMessageIds.delete(msg.key.id);
+        continue;
+      }
       this.processIncomingMessage(msg);
     }
   }
@@ -452,12 +555,32 @@ export class WhatsAppClient {
    * Process a single incoming message
    */
   private processIncomingMessage(msg: WAMessage): void {
-    // Skip messages from self
-    if (msg.key.fromMe) return;
+    logger.debug('Processing incoming message', {
+      fromMe: msg.key.fromMe,
+      remoteJid: msg.key.remoteJid,
+      id: msg.key.id,
+    });
 
-    // Get sender JID
-    const senderJid = msg.key.remoteJid;
+    // Skip messages from self — UNLESS it's the self-chat (user talking to Woden)
+    if (msg.key.fromMe) {
+      const remoteJid = msg.key.remoteJid || '';
+      const remotePhone = this.extractPhoneFromJid(remoteJid);
+      // Self-chat: remoteJid is the user's own number
+      const isSelfChat = remotePhone !== '' && (
+        remotePhone === this.currentPhoneNumber ||
+        this.allowlist.has(remotePhone)
+      );
+      if (!isSelfChat) return;
+    }
+
+    // Get sender JID — prefer standard JID, fall back from LID to participant
+    let senderJid = msg.key.remoteJid;
     if (!senderJid) return;
+
+    // v7 may send LID format; try remoteJid first, fall back to participant
+    if (senderJid.endsWith('@lid') && msg.key.participant) {
+      senderJid = msg.key.participant;
+    }
 
     // Check allowlist — reject messages from unknown senders
     if (!this.isAllowedSender(senderJid)) {
@@ -469,7 +592,15 @@ export class WhatsAppClient {
 
     // Extract message content
     const content = this.extractMessageContent(msg);
-    if (!content) return;
+    if (!content) {
+      if (this.isAllowedSender(senderJid)) {
+        logger.warn('Message from allowed sender has no content (possible decryption failure)', {
+          sender: this.extractPhoneFromJid(senderJid),
+          messageId: msg.key.id,
+        });
+      }
+      return;
+    }
 
     // Apply rate limiting per sender
     const now = Date.now();
@@ -642,7 +773,13 @@ export class WhatsAppClient {
     }
 
     try {
-      await this.socket.sendMessage(jid, { text: content });
+      const tagged = `[WODEN]:\n${content}`;
+      const sent = await this.socket.sendMessage(jid, { text: tagged });
+      // Track sent message ID to filter echoes in upsert handler
+      if (sent?.key?.id) {
+        this.sentMessageIds.add(sent.key.id);
+        setTimeout(() => this.sentMessageIds.delete(sent.key.id!), 60_000);
+      }
       logger.debug('WhatsApp message sent', { recipient: this.extractPhoneFromJid(jid) });
     } catch (error) {
       logger.error('Failed to send WhatsApp message', { error });
@@ -698,6 +835,42 @@ export class WhatsAppClient {
    */
   getQRHandler(): QRAuthHandler {
     return this.qrHandler;
+  }
+
+  /**
+   * Force reconnect by clearing stale session and starting fresh.
+   * Use when auto-reconnect has exhausted retries and the session is stale.
+   * Deletes creds.json so Baileys starts a fresh QR flow.
+   */
+  async forceReconnect(): Promise<void> {
+    // End existing socket if any
+    if (this.socket) {
+      this.socket.end(undefined);
+      this.socket = null;
+    }
+
+    this.isConnecting = false;
+    this.isShuttingDown = false;
+
+    // Delete local creds to force fresh QR
+    const credsPath = join(this.sessionPath, 'creds.json');
+    try {
+      await unlink(credsPath);
+      logger.info('Deleted stale creds.json for fresh QR flow');
+    } catch (err: any) {
+      if (err.code !== 'ENOENT') {
+        logger.warn('Failed to delete creds.json', { error: err.message });
+      }
+    }
+
+    // Reset reconnect counter so connect() doesn't bail
+    this.reconnectAttempts = 0;
+
+    // Clear old QR state
+    this.qrHandler.clear();
+
+    // Start fresh connection — Baileys will emit QR since there are no creds
+    await this.connect();
   }
 
   /**

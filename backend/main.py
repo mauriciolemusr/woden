@@ -9,14 +9,25 @@ This module provides the main FastAPI application with:
 
 import asyncio
 import logging
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
+
+from dotenv import load_dotenv
+load_dotenv()  # Load .env before any config imports
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, desc
 from sqlalchemy.orm import selectinload
+
+# When run as `python -m backend.main`, this module is loaded as "__main__".
+# Register it under "backend.main" too so that `from backend.main import ...`
+# in other modules finds the *already-loaded* module instead of reimporting it
+# (which would re-execute all router registrations and other side effects).
+if __name__ == "__main__":
+    sys.modules.setdefault("backend.main", sys.modules[__name__])
 
 # Configure logging
 logging.basicConfig(
@@ -106,28 +117,27 @@ async def _startup_config() -> Any:
         return None
 
 
-async def _startup_tokens(config: Any) -> Any:
+async def _startup_tokens() -> Any:
     """Initialize token store."""
     logger.info("Initializing token store...")
     try:
-        from backend.broker.token_store import TokenStore
+        from backend.broker.token_store import SecureTokenStore
 
-        token_store = TokenStore(config)
-        await token_store.initialize()
+        token_store = SecureTokenStore()
         logger.info("✓ Token store initialized")
         return token_store
     except ImportError:
-        logger.warning("TokenStore not available - using stub")
+        logger.warning("SecureTokenStore not available - using stub")
         return None
 
 
-async def _startup_broker(config: Any, token_store: Any) -> Any:
+async def _startup_broker(token_store: Any) -> Any:
     """Initialize broker client."""
     logger.info("Initializing broker client...")
     try:
         from backend.broker.client import ETradeClient
 
-        broker_client = ETradeClient(config, token_store)
+        broker_client = ETradeClient(token_store=token_store)
         await broker_client.initialize()
         logger.info("✓ Broker client initialized")
         return broker_client
@@ -136,13 +146,13 @@ async def _startup_broker(config: Any, token_store: Any) -> Any:
         return None
 
 
-async def _startup_market(config: Any, broker_client: Any) -> Any:
+async def _startup_market(broker_client: Any) -> Any:
     """Initialize market data provider."""
     logger.info("Initializing market data provider...")
     try:
         from backend.market.quotes import QuoteProvider
 
-        quote_provider = QuoteProvider(config, broker_client)
+        quote_provider = QuoteProvider(broker_client=broker_client)
         logger.info("✓ Market data provider initialized")
         return quote_provider
     except ImportError:
@@ -154,9 +164,9 @@ async def _startup_ai(config: Any) -> Any:
     """Initialize AI client."""
     logger.info("Initializing AI client...")
     try:
-        from backend.ai.client import ClaudeClient
+        from backend.ai.client import get_claude_client
 
-        ai_client = ClaudeClient()
+        ai_client = await get_claude_client()
         logger.info("✓ AI client initialized")
         return ai_client
     except ImportError:
@@ -379,9 +389,40 @@ async def lifespan(app: FastAPI):
 
         # 2-8. Other services
         app_state.config = await _startup_config()
-        app_state.token_store = await _startup_tokens(app_state.config)
-        app_state.broker_client = await _startup_broker(app_state.config, app_state.token_store)
-        app_state.quote_provider = await _startup_market(app_state.config, app_state.broker_client)
+
+        # Load DB-persisted settings into ConfigManager + os.environ
+        if db_connected and app_state.config:
+            try:
+                await app_state.config.load_from_db()
+            except Exception as e:
+                logger.warning(f"Failed to load DB settings: {e}")
+
+        app_state.token_store = await _startup_tokens()
+        app_state.broker_client = await _startup_broker(app_state.token_store)
+
+        # Wire broker tools to the authenticated client
+        if app_state.broker_client:
+            try:
+                from backend.broker.accounts import AccountOperations
+                from backend.ai.tools.broker import configure as configure_broker_tools
+
+                ops = AccountOperations(app_state.broker_client)
+                primary = await ops.get_primary_account()
+                if primary:
+                    configure_broker_tools(app_state.broker_client, primary.account_id_key)
+                    logger.info(f"✓ Broker tools configured (account: {primary.account_id_key[:8]}...)")
+                else:
+                    logger.warning("No E*Trade accounts found — broker tools unavailable")
+            except Exception as e:
+                logger.warning(f"Failed to configure broker tools: {e}")
+
+        app_state.quote_provider = await _startup_market(app_state.broker_client)
+
+        # Wire the module-level quote provider singleton so tools can find it
+        if app_state.quote_provider:
+            from backend.market.quotes import set_quote_provider
+            set_quote_provider(app_state.quote_provider)
+
         app_state.ai_client = await _startup_ai(app_state.config)
         app_state.message_router = await _startup_gateway(app_state.config)
 
@@ -490,7 +531,12 @@ app = FastAPI(
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:18789",
+        "http://localhost:18790",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -624,7 +670,29 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
             # Delegate to chat endpoint asynchronously
             try:
                 from backend.api.chat_router import chat, ChatRequest
-                asyncio.create_task(chat(ChatRequest(message=content)))
+                task = asyncio.create_task(chat(ChatRequest(message=content)))
+
+                def _on_chat_done(t: asyncio.Task) -> None:
+                    if t.cancelled():
+                        return
+                    exc = t.exception()
+                    if exc:
+                        from fastapi import HTTPException as _HTTPException
+                        ws = app_state.websocket_manager
+                        if isinstance(exc, _HTTPException):
+                            # Send error to frontend so it clears loading state
+                            if ws:
+                                asyncio.create_task(ws.broadcast_event("error", {
+                                    "message": exc.detail,
+                                }))
+                        else:
+                            logger.error(f"Chat task failed: {exc}")
+                            if ws:
+                                asyncio.create_task(ws.broadcast_event("error", {
+                                    "message": str(exc),
+                                }))
+
+                task.add_done_callback(_on_chat_done)
             except Exception as e:
                 logger.error(f"Failed to process user_message: {e}")
                 if app_state.websocket_manager:
@@ -704,6 +772,33 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
 
     elif msg_type == "ping":
         await websocket.send_json({"type": "pong", "timestamp": datetime.now(timezone.utc).isoformat()})
+
+    elif msg_type == "confirmation.response":
+        # WhatsApp trade confirmation → approval gate
+        proposal_id = data.get("proposalId")
+        confirmed = data.get("confirmed", False)
+        if proposal_id:
+            gate = getattr(app_state, "approval_gate", None)
+            if gate:
+                if confirmed:
+                    await gate.approve(proposal_id, source="whatsapp")
+                    logger.info(f"WhatsApp: approved {proposal_id}")
+                else:
+                    await gate.reject(proposal_id, reason="Rejected via WhatsApp", source="whatsapp")
+                    logger.info(f"WhatsApp: rejected {proposal_id}")
+
+    elif msg_type == "message.inbound":
+        # WhatsApp chat message → agent
+        msg_data = data.get("message", {})
+        content = (msg_data.get("content") or "").strip()
+        platform = msg_data.get("platform")
+        chat_id = msg_data.get("chatId", "")
+        if platform == "whatsapp" and content:
+            from backend.messaging.whatsapp_handler import handle_whatsapp_chat
+            asyncio.create_task(handle_whatsapp_chat(content, chat_id=chat_id))
+
+    elif msg_type in ("platform.status", "gateway.connect", "gateway.disconnect"):
+        logger.debug(f"Gateway message on /ws: {msg_type}")
 
     else:
         logger.warning(f"Unknown WebSocket message type: {msg_type}")
@@ -1061,10 +1156,9 @@ def main() -> None:
     import uvicorn
 
     uvicorn.run(
-        "backend.main:app",
+        app,
         host="0.0.0.0",
         port=8765,
-        reload=False,
         log_level="info",
     )
 

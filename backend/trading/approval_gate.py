@@ -361,7 +361,33 @@ def _build_message(tool_input: dict) -> str:
     ticker = tool_input.get("ticker", "???")
     order_type = tool_input.get("order_type", "market")
     limit_price = tool_input.get("limit_price")
+    stop_price = tool_input.get("stop_price")
+    duration = tool_input.get("duration", "day")
 
-    verb = "Buy" if action == "buy" else "Sell"
-    price_str = f" @ ${limit_price}" if limit_price else ""
-    return f"{verb} {quantity} shares of {ticker} ({order_type}{price_str})"
+    verb_map = {
+        "buy": "Buy",
+        "sell": "Sell",
+        "sell_short": "Short sell",
+        "buy_to_cover": "Buy to cover",
+    }
+    verb = verb_map.get(action, "Trade")
+
+    parts = [f"{verb} {quantity} shares of {ticker}"]
+
+    # Price info
+    price_parts = []
+    if limit_price:
+        price_parts.append(f"limit ${limit_price}")
+    if stop_price:
+        price_parts.append(f"stop ${stop_price}")
+
+    if price_parts:
+        parts.append(f"({order_type} — {', '.join(price_parts)})")
+    else:
+        parts.append(f"({order_type})")
+
+    # Duration if not day
+    if duration and duration != "day":
+        parts.append(f"[{duration.upper()}]")
+
+    return " ".join(parts)

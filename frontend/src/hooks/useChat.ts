@@ -3,6 +3,7 @@
 import { useCallback, useRef } from 'react';
 import { useChatStore, type Message, type ToolCall } from '@/stores/chatStore';
 import { useTradeStore } from '@/stores/tradeStore';
+import { useUIStore } from '@/stores/uiStore';
 import { useWebSocket, type ConnectionState } from './useWebSocket';
 import { notifyTradeProposal } from './useTradeNotification';
 import type { WsEvent } from '@/types/websocket';
@@ -68,14 +69,20 @@ export function useChat(): UseChatReturn {
               content: (current?.content ?? '') + text,
             });
           }
+          // Final chunk — clear loading state
+          if (payload.done) {
+            setLoading(false);
+            currentAssistantIdRef.current = null;
+          }
           break;
         }
 
         case 'tool_start': {
+          const rawInput = payload.input_summary ?? payload.input ?? '';
           const toolCall: ToolCall = {
             id: (payload.tool_call_id ?? payload.id ?? `tool-${Date.now()}`) as string,
             name: (payload.name ?? 'unknown') as string,
-            inputSummary: (payload.input_summary ?? payload.input ?? '') as string,
+            inputSummary: typeof rawInput === 'string' ? rawInput : JSON.stringify(rawInput),
             status: 'running',
             startedAt: Date.now(),
           };
@@ -97,6 +104,7 @@ export function useChat(): UseChatReturn {
           const toolId = (payload.tool_call_id ?? payload.id ?? '') as string;
           const msgId = currentAssistantIdRef.current;
           if (msgId) {
+            const rawResult = payload.result_summary ?? payload.result_preview ?? payload.result ?? payload.error ?? '';
             const messages = useChatStore.getState().messages;
             const current = messages.find((m) => m.id === msgId);
             const updatedCalls = (current?.toolCalls ?? []).map((tc) =>
@@ -104,7 +112,7 @@ export function useChat(): UseChatReturn {
                 ? {
                     ...tc,
                     status: (payload.error ? 'error' : 'completed') as ToolCall['status'],
-                    resultSummary: (payload.result_summary ?? payload.result ?? payload.error ?? '') as string,
+                    resultSummary: typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult),
                     completedAt: Date.now(),
                   }
                 : tc,
@@ -150,6 +158,16 @@ export function useChat(): UseChatReturn {
 
         case 'heartbeat': {
           // Heartbeat — no UI action needed for now
+          break;
+        }
+
+        case 'auth_status': {
+          const { status, expires_at, authorize_url } = payload;
+          useUIStore.getState().setBrokerAuth(
+            status === 'connected' ? 'connected' : 'expired',
+            expires_at ?? null,
+            authorize_url ?? null,
+          );
           break;
         }
 

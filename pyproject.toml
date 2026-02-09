@@ -33,6 +33,8 @@ dependencies = [
     # Scheduling
     "apscheduler>=3.10.0",
 
+    # Research / market data (FMP via httpx — no separate package needed)
+
     # Utilities
     "fuzzywuzzy>=0.18.0",
     "python-Levenshtein>=0.25.0",

@@ -5,13 +5,13 @@ APScheduler-based background process that runs alongside FastAPI.
 Manages all scheduled wake-ups with market calendar awareness.
 
 Weekday (market hours):
-  - position_check: every HEARTBEAT_POSITION_CHECK_INTERVAL seconds (default 60)
-  - watchlist_scan: every HEARTBEAT_WATCHLIST_SCAN_INTERVAL seconds (default 1800)
+  - position_check: every HEARTBEAT_POSITION_CHECK_INTERVAL seconds (default 900 / 15min)
+  - watchlist_scan: fixed times HEARTBEAT_WATCHLIST_SCAN_TIMES (default "10,13,15" ET)
   - morning_scan: at HEARTBEAT_MORNING_SCAN time (default "09:30" ET)
   - eod_review: at HEARTBEAT_EOD_REVIEW time (default "16:15" ET)
 
 Weekend:
-  - weekend_research: every HEARTBEAT_WEEKEND_INTERVAL seconds (default 3h)
+  - weekend_research: Sat 10:00 ET + Sun 16:00 ET (2 sessions total)
     Agent explores new opportunities, reviews past week, updates strategy.
     No trade proposals on weekends.
 
@@ -32,7 +32,6 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, SchedulerEvent
 
 from backend.heartbeat.daily_tracker import DailyTracker
@@ -81,15 +80,13 @@ class HeartbeatScheduler:
 
         # Configurable intervals and times from env vars
         self._position_check_interval = _get_interval(
-            "HEARTBEAT_POSITION_CHECK_INTERVAL", 60
-        )
-        self._watchlist_scan_interval = _get_interval(
-            "HEARTBEAT_WATCHLIST_SCAN_INTERVAL", 1800
+            "HEARTBEAT_POSITION_CHECK_INTERVAL", 900  # 15 minutes (was 60s)
         )
         self._morning_scan_time = _get_time("HEARTBEAT_MORNING_SCAN", "09:30")
         self._eod_review_time = _get_time("HEARTBEAT_EOD_REVIEW", "16:15")
-        self._weekend_interval = _get_interval(
-            "HEARTBEAT_WEEKEND_INTERVAL", 10800  # 3 hours
+        # Watchlist scan times (fixed schedule, not interval-based)
+        self._watchlist_scan_times = os.getenv(
+            "HEARTBEAT_WATCHLIST_SCAN_TIMES", "10,13,15"
         )
 
         # Health tracking
@@ -234,6 +231,60 @@ class HeartbeatScheduler:
             )
 
     # ------------------------------------------------------------------
+    # Token keep-alive
+    # ------------------------------------------------------------------
+
+    async def _run_token_keepalive(self) -> None:
+        """Proactively renew E*Trade token to prevent 2-hour inactivity expiry."""
+        try:
+            from backend.main import app_state
+
+            if not app_state.broker_client or not app_state.broker_client.oauth_manager:
+                return  # No broker configured
+
+            token_info = await app_state.token_store.get_token_info()
+            if not token_info or not token_info.get("exists"):
+                return  # No tokens stored
+
+            stored_tokens = await app_state.token_store.load_tokens()
+            if not stored_tokens:
+                return
+
+            app_state.broker_client.oauth_manager.set_tokens(stored_tokens)
+            renewed = await app_state.broker_client.oauth_manager.renew_access_token()
+            await app_state.token_store.save_tokens(renewed)
+
+            # Broadcast success
+            if app_state.websocket_manager:
+                await app_state.websocket_manager.broadcast_event("auth_status", {
+                    "status": "connected",
+                    "expires_at": renewed.expires_at.isoformat() if renewed.expires_at else None,
+                })
+            logger.info(f"Token keep-alive: renewed, expires {renewed.expires_at}")
+
+        except Exception as e:
+            logger.warning(f"Token keep-alive failed (likely midnight expiry): {e}")
+            # Token is dead — broadcast expiry so frontend shows auth banner
+            try:
+                from backend.main import app_state
+                if app_state.websocket_manager:
+                    authorize_url = None
+                    try:
+                        from backend.api.auth_router import _auth_state
+                        oauth_mgr = await _auth_state.get_oauth_manager()
+                        _, authorize_url = await oauth_mgr.get_request_token()
+                    except Exception:
+                        pass  # Frontend will call /api/auth/start manually
+
+                    await app_state.websocket_manager.broadcast_event("auth_status", {
+                        "status": "expired",
+                        "needs_reauth": True,
+                        "authorize_url": authorize_url,
+                    })
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
     # Schedule setup
     # ------------------------------------------------------------------
 
@@ -241,20 +292,30 @@ class HeartbeatScheduler:
         """Register all heartbeat jobs with APScheduler."""
         # --- Weekday jobs ---
 
-        # Position check: interval, filtered by market hours in wrapper
+        # Position check: Mon-Fri 9:00-15:59 ET (guards still catch holidays/pre-open)
         self._scheduler.add_job(
             self._run_position_check,
-            IntervalTrigger(seconds=self._position_check_interval, timezone=ET),
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour="9-15",
+                minute=f"*/{max(1, self._position_check_interval // 60)}",
+                timezone=ET,
+            ),
             id="position_check",
             name="Position check (market hours)",
             replace_existing=True,
             max_instances=1,
         )
 
-        # Watchlist scan: interval, filtered by trading day in wrapper
+        # Watchlist scan: Mon-Fri at fixed times (default 10:00, 13:00, 15:00 ET)
         self._scheduler.add_job(
             self._run_watchlist_scan,
-            IntervalTrigger(seconds=self._watchlist_scan_interval, timezone=ET),
+            CronTrigger(
+                day_of_week="mon-fri",
+                hour=self._watchlist_scan_times,
+                minute="0",
+                timezone=ET,
+            ),
             id="watchlist_scan",
             name="Watchlist scan",
             replace_existing=True,
@@ -291,14 +352,45 @@ class HeartbeatScheduler:
             max_instances=1,
         )
 
-        # --- Weekend job ---
+        # --- Token keep-alive: every 90 min, all days ---
+        self._scheduler.add_job(
+            self._run_token_keepalive,
+            "interval",
+            minutes=90,
+            id="token_keepalive",
+            name="Token keep-alive",
+            replace_existing=True,
+            max_instances=1,
+        )
 
-        # Weekend research: interval, filtered by weekend in wrapper
+        # --- Weekend jobs ---
+
+        # Saturday morning research
         self._scheduler.add_job(
             self._run_weekend_research,
-            IntervalTrigger(seconds=self._weekend_interval, timezone=ET),
-            id="weekend_research",
-            name="Weekend research",
+            CronTrigger(
+                day_of_week="sat",
+                hour="10",
+                minute="0",
+                timezone=ET,
+            ),
+            id="weekend_research_sat",
+            name="Weekend research (Saturday)",
+            replace_existing=True,
+            max_instances=1,
+        )
+
+        # Sunday evening research (prep for the week)
+        self._scheduler.add_job(
+            self._run_weekend_research,
+            CronTrigger(
+                day_of_week="sun",
+                hour="16",
+                minute="0",
+                timezone=ET,
+            ),
+            id="weekend_research_sun",
+            name="Weekend research (Sunday)",
             replace_existing=True,
             max_instances=1,
         )
@@ -336,11 +428,12 @@ class HeartbeatScheduler:
         self._started = True
 
         logger.info("Heartbeat scheduler started with APScheduler")
-        logger.info(f"  Position check: every {self._position_check_interval}s (market hours)")
-        logger.info(f"  Watchlist scan: every {self._watchlist_scan_interval}s (trading days)")
+        logger.info(f"  Position check: every {self._position_check_interval // 60}min Mon-Fri 9-16 ET")
+        logger.info(f"  Watchlist scan: {self._watchlist_scan_times}:00 ET Mon-Fri")
         logger.info(f"  Morning scan: {self._morning_scan_time.strftime('%H:%M')} ET (Mon-Fri)")
         logger.info(f"  EOD review: {self._eod_review_time.strftime('%H:%M')} ET (Mon-Fri)")
-        logger.info(f"  Weekend research: every {self._weekend_interval}s (Sat-Sun)")
+        logger.info(f"  Weekend research: Sat 10:00 + Sun 16:00 ET")
+        logger.info(f"  Token keep-alive: every 90min (all days)")
 
         # Log next run times
         for job in self._scheduler.get_jobs():
@@ -420,10 +513,10 @@ class HeartbeatScheduler:
             "jobs": jobs_status,
             "config": {
                 "position_check_interval_s": self._position_check_interval,
-                "watchlist_scan_interval_s": self._watchlist_scan_interval,
+                "watchlist_scan_times": self._watchlist_scan_times,
                 "morning_scan_time": self._morning_scan_time.strftime("%H:%M"),
                 "eod_review_time": self._eod_review_time.strftime("%H:%M"),
-                "weekend_interval_s": self._weekend_interval,
+                "weekend_research": "Sat 10:00, Sun 16:00",
             },
         }
 

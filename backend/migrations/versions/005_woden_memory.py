@@ -19,19 +19,22 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "005"
-down_revision: Union[str, None] = "002"
+down_revision: Union[str, None] = "004"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # Try to create pgvector extension if it doesn't exist
+    # Try to create pgvector extension if available
     # This is optional - the system will work without it using JSONB embeddings
+    # Use a savepoint so that a failure doesn't abort the entire transaction
+    conn = op.get_bind()
+    conn.execute(sa.text("SAVEPOINT pgvector_check"))
     try:
-        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
+        conn.execute(sa.text("RELEASE SAVEPOINT pgvector_check"))
     except Exception:
-        # Extension not available, embeddings will use JSONB fallback
-        pass
+        conn.execute(sa.text("ROLLBACK TO SAVEPOINT pgvector_check"))
 
     # =========================================================================
     # Trading Memories Table - Long-term persistent memory

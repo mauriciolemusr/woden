@@ -12,6 +12,7 @@ from sqlalchemy import select, desc, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models.conversation import ConversationMessageModel
+from backend.db.models.conversation_summary import ConversationSummaryModel
 from backend.db.repositories.base import BaseRepository
 
 
@@ -160,3 +161,44 @@ class ConversationRepository(BaseRepository[ConversationMessageModel]):
             .where(ConversationMessageModel.session_id == session_id)
         )
         return result.scalar_one()
+
+    # ---- Conversation summaries ----
+
+    async def get_session_summary(self, session_id: UUID) -> str | None:
+        """
+        Get the most recent summary for a session.
+
+        Returns:
+            The summary text, or None if no summary exists.
+        """
+        result = await self.session.execute(
+            select(ConversationSummaryModel.summary)
+            .where(ConversationSummaryModel.session_id == session_id)
+            .order_by(desc(ConversationSummaryModel.created_at))
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    async def save_session_summary(
+        self,
+        session_id: UUID,
+        summary: str,
+        messages_summarized: int,
+        token_estimate: int | None = None,
+    ) -> ConversationSummaryModel:
+        """
+        Save or append a session summary.
+
+        Creates a new summary row (multiple rows per session are fine —
+        get_session_summary returns the most recent).
+        """
+        instance = ConversationSummaryModel(
+            session_id=session_id,
+            summary=summary,
+            messages_summarized=messages_summarized,
+            token_estimate=token_estimate,
+        )
+        self.session.add(instance)
+        await self.session.flush()
+        await self.session.refresh(instance)
+        return instance

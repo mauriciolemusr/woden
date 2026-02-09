@@ -10,6 +10,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from backend.config import config
 
 
 # Where Woden's memory files live
@@ -23,6 +26,8 @@ async def build_agent_context(
     memory_files: dict[str, str] | None = None,
     recent_pnl: float | None = None,
     sizing: dict[str, Any] | None = None,
+    broker_connected: bool = False,
+    conversation_summary: str | None = None,
 ) -> str:
     """
     Build the dynamic context string for the system prompt.
@@ -50,6 +55,14 @@ async def build_agent_context(
     # -- Timestamp & market state --
     sections.append(_build_time_section(market_state))
 
+    # -- Broker status --
+    if not broker_connected:
+        sections.append(
+            "**Broker:** NOT CONNECTED — E*Trade authentication required. "
+            "Broker tools unavailable. FMP research tools (news, financials, "
+            "technicals, quotes, screener) are active."
+        )
+
     # -- Account & sizing --
     if account:
         sections.append(_build_account_section(account))
@@ -66,11 +79,27 @@ async def build_agent_context(
     if recent_pnl is not None:
         sections.append(_build_pnl_section(recent_pnl))
 
-    # -- Memory: watchlist --
+    # -- Earlier conversation summary (bridging dropped messages) --
+    if conversation_summary:
+        # Cap at ~300 tokens to stay within system prompt budget
+        if len(conversation_summary) > 1200:
+            conversation_summary = conversation_summary[:1200] + "..."
+        sections.append(
+            f"**Earlier conversation (summary)**\n{conversation_summary}"
+        )
+
+    # -- Memory: watchlist, strategy, journal --
     if memory_files:
         watchlist = _extract_memory(memory_files, "watchlist")
         if watchlist:
             sections.append(f"**Watchlist**\n{watchlist}")
+
+        strategy = _extract_memory(memory_files, "strategy")
+        if strategy:
+            # Truncate to ~400 chars to save tokens
+            if len(strategy) > 400:
+                strategy = strategy[:400] + "\n..."
+            sections.append(f"**Strategy**\n{strategy}")
 
         journal = _extract_memory(memory_files, "journal")
         if journal:
@@ -88,14 +117,39 @@ async def build_agent_context(
 
 
 def _build_time_section(market_state: dict[str, Any] | None) -> str:
-    now = datetime.now(timezone.utc)
-    time_str = now.strftime("%Y-%m-%d %H:%M UTC")
+    user_tz = ZoneInfo(config.get("user.timezone", "America/Chicago"))
+    et_tz = ZoneInfo("America/New_York")
+    now_user = datetime.now(user_tz)
+    now_et = now_user.astimezone(et_tz)
+
+    # "Sunday, Feb 9, 10:42 PM CST (11:42 PM ET)"
+    time_str = (
+        f"{now_user.strftime('%A, %b %-d, %-I:%M %p %Z')}"
+        f" ({now_et.strftime('%-I:%M %p ET')})"
+    )
 
     if market_state:
         status = "OPEN" if market_state.get("is_open") else "CLOSED"
         line = f"**Time:** {time_str} | Market: {status}"
+
+        # Show session detail if not regular hours
+        session = market_state.get("session")
+        if session and session not in ("regular", "closed"):
+            line += f" ({session.replace('_', '-')})"
+
+        # Show next open in user's local time when market is closed
         if not market_state.get("is_open") and market_state.get("next_open"):
-            line += f" | Opens: {market_state['next_open']}"
+            next_open = market_state["next_open"]
+            if isinstance(next_open, datetime):
+                next_local = next_open.astimezone(user_tz)
+                line += f" | Opens: {next_local.strftime('%a %-I:%M %p %Z')}"
+            else:
+                line += f" | Opens: {next_open}"
+
+        # Note holidays
+        if market_state.get("is_holiday") and market_state.get("holiday_name"):
+            line += f" ({market_state['holiday_name']})"
+
         return line
 
     return f"**Time:** {time_str}"

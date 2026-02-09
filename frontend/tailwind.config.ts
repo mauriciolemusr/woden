@@ -47,11 +47,16 @@ const config: Config = {
           '0%, 100%': { boxShadow: '0 0 8px 2px rgba(212,165,116,0.15)' },
           '50%': { boxShadow: '0 0 16px 4px rgba(212,165,116,0.3)' },
         },
+        'woden-slidein-right': {
+          from: { transform: 'translateX(100%)' },
+          to: { transform: 'translateX(0)' },
+        },
       },
       animation: {
         'woden-pulse': 'woden-pulse 2s ease-in-out infinite',
         'woden-fadein': 'woden-fadein 200ms ease-out',
         'woden-glow': 'woden-glow 2.5s ease-in-out infinite',
+        'woden-slidein-right': 'woden-slidein-right 250ms ease-out',
       },
     },
   },

@@ -187,8 +187,8 @@ class SessionCreateRequest(BaseModel):
 class SessionResponse(BaseModel):
     """Response containing WhatsApp session data."""
     phone_number: str
-    session_data: str
-    connected_at: datetime
+    session_data: Optional[str] = None
+    connected_at: Optional[datetime] = None
     last_active: Optional[datetime] = None
 
 
@@ -229,10 +229,7 @@ async def get_session(
     session = result.scalar_one_or_none()
 
     if not session:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No session found for phone number: {normalized}"
-        )
+        return SessionResponse(phone_number=normalized, session_data=None, connected_at=None)
 
     logger.info(f"Retrieved WhatsApp session for {normalized}")
 

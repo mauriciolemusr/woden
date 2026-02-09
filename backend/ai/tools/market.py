@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from backend.config import config
 from backend.market.indicators import get_indicator_calculator
 from backend.market.quotes import get_quote_provider
 from backend.market.watchlist import get_watchlist_manager
@@ -77,51 +78,115 @@ MARKET_TOOL_SCHEMAS = [
 
 
 async def execute_get_technicals(input: dict) -> dict:
-    """Calculate technical indicators for a ticker."""
+    """Calculate technical indicators for a ticker.
+
+    Uses FMP pre-computed indicators when available (RSI-14, SMA-20, SMA-50,
+    SMA-200, EMA-12, EMA-26). Falls back to a basic quote snapshot if FMP
+    is not configured.
+    """
     ticker = input["ticker"].upper().strip()
     provider = get_quote_provider()
-    calculator = get_indicator_calculator()
 
     # Get quote for current price
     quote = await provider.get_quote(ticker)
     if quote is None:
         return {"error": f"No quote data available for {ticker}"}
 
-    # We need price history for indicator calculations.
-    # The QuoteProvider caches single quotes; for technicals we need
-    # historical closes.  If a broker client is attached, use its raw
-    # API.  Otherwise, return what we can from the single quote.
-    # For now, attempt to build a minimal result from what's available.
-
     result: dict[str, Any] = {
         "symbol": ticker,
         "current_price": float(quote.last_price),
-    }
-
-    # Try to compute indicators if we can get historical data via the
-    # broker client.  The QuoteProvider holds a broker_client reference.
-    try:
-        broker = provider.broker_client
-        if broker and hasattr(broker, "get_quotes"):
-            # E*Trade doesn't provide historical OHLC via the quote
-            # endpoint, so we report what we have and note the gap.
-            pass
-    except Exception:
-        pass
-
-    # If there's no historical data path, return the available snapshot
-    result.update({
         "change": float(quote.change) if quote.change else None,
         "change_percent": float(quote.change_percent) if quote.change_percent else None,
         "volume": quote.volume,
         "pe_ratio": float(quote.pe_ratio) if quote.pe_ratio else None,
         "week_52_high": float(quote.week_52_high) if quote.week_52_high else None,
         "week_52_low": float(quote.week_52_low) if quote.week_52_low else None,
-        "note": (
-            "Full RSI/MACD/SMA require historical price bars. "
-            "Connect a historical data source to enable these."
-        ),
-    })
+    }
+
+    # Fetch real technical indicators from FMP if configured
+    if config.get("fmp.api_key"):
+        try:
+            from backend.ai.tools.fmp import _fmp_get
+
+            # Fetch RSI-14, SMA-20, SMA-50, SMA-200, EMA-12, EMA-26 in parallel
+            import asyncio
+            rsi_task = _fmp_get(
+                "/technical-indicators/rsi",
+                params={"symbol": ticker, "periodLength": 14, "timeframe": "1day"},
+            )
+            sma20_task = _fmp_get(
+                "/technical-indicators/sma",
+                params={"symbol": ticker, "periodLength": 20, "timeframe": "1day"},
+            )
+            sma50_task = _fmp_get(
+                "/technical-indicators/sma",
+                params={"symbol": ticker, "periodLength": 50, "timeframe": "1day"},
+            )
+            sma200_task = _fmp_get(
+                "/technical-indicators/sma",
+                params={"symbol": ticker, "periodLength": 200, "timeframe": "1day"},
+            )
+            ema12_task = _fmp_get(
+                "/technical-indicators/ema",
+                params={"symbol": ticker, "periodLength": 12, "timeframe": "1day"},
+            )
+            ema26_task = _fmp_get(
+                "/technical-indicators/ema",
+                params={"symbol": ticker, "periodLength": 26, "timeframe": "1day"},
+            )
+
+            rsi_data, sma20_data, sma50_data, sma200_data, ema12_data, ema26_data = (
+                await asyncio.gather(
+                    rsi_task, sma20_task, sma50_task, sma200_task,
+                    ema12_task, ema26_task,
+                    return_exceptions=True,
+                )
+            )
+
+            technicals: dict[str, Any] = {}
+
+            if isinstance(rsi_data, list) and rsi_data:
+                technicals["rsi_14"] = rsi_data[0].get("rsi")
+            if isinstance(sma20_data, list) and sma20_data:
+                technicals["sma_20"] = sma20_data[0].get("sma")
+            if isinstance(sma50_data, list) and sma50_data:
+                technicals["sma_50"] = sma50_data[0].get("sma")
+            if isinstance(sma200_data, list) and sma200_data:
+                technicals["sma_200"] = sma200_data[0].get("sma")
+            if isinstance(ema12_data, list) and ema12_data:
+                technicals["ema_12"] = ema12_data[0].get("ema")
+            if isinstance(ema26_data, list) and ema26_data:
+                technicals["ema_26"] = ema26_data[0].get("ema")
+
+            # Compute MACD from EMA-12 and EMA-26
+            if technicals.get("ema_12") is not None and technicals.get("ema_26") is not None:
+                technicals["macd"] = round(technicals["ema_12"] - technicals["ema_26"], 4)
+
+            # Generate a signal summary
+            price = float(quote.last_price)
+            signals = []
+            if technicals.get("rsi_14") is not None:
+                rsi = technicals["rsi_14"]
+                if rsi > 70:
+                    signals.append("RSI overbought")
+                elif rsi < 30:
+                    signals.append("RSI oversold")
+            if technicals.get("sma_50") and technicals.get("sma_200"):
+                if technicals["sma_50"] > technicals["sma_200"]:
+                    signals.append("Golden cross (SMA50 > SMA200)")
+                else:
+                    signals.append("Death cross (SMA50 < SMA200)")
+            if technicals.get("sma_20") and price > technicals["sma_20"]:
+                signals.append("Price above SMA20")
+            elif technicals.get("sma_20"):
+                signals.append("Price below SMA20")
+
+            result["technicals"] = technicals
+            result["signals"] = signals
+
+        except Exception as e:
+            logger.warning(f"FMP technicals fetch failed for {ticker}: {e}")
+            result["technicals_error"] = str(e)
 
     return result
 

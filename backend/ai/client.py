@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 # Default model for cost-effective analysis
-DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
+DEFAULT_MODEL = "claude-sonnet-4-20250514"
 MAX_TOKENS_DEFAULT = 4096
 
 
@@ -54,6 +54,7 @@ class ClaudeResponse:
     stop_reason: str
     latency_ms: float
     tool_calls: list[ToolCall] = field(default_factory=list)
+    thinking: str | None = None  # Extended thinking content, if enabled
 
     @property
     def total_tokens(self) -> int:
@@ -71,6 +72,11 @@ class ClaudeClientError(Exception):
 
 class ClaudeRateLimitError(ClaudeClientError):
     """Rate limit exceeded after all retries."""
+    pass
+
+
+class ClaudeContextOverflowError(ClaudeClientError):
+    """Context window exceeded — messages too large for the model."""
     pass
 
 
@@ -160,9 +166,10 @@ class ClaudeClient:
         return max(0.1, delay)  # Minimum 100ms delay
 
     def _parse_response(self, response: Any, latency_ms: float) -> ClaudeResponse:
-        """Parse an API response into a ClaudeResponse, extracting text and tool_use blocks."""
+        """Parse an API response into a ClaudeResponse, extracting text, tool_use, and thinking blocks."""
         content = ""
         tool_calls: list[ToolCall] = []
+        thinking_parts: list[str] = []
 
         for block in response.content:
             if block.type == "text":
@@ -173,6 +180,8 @@ class ClaudeClient:
                     name=block.name,
                     input=block.input,
                 ))
+            elif block.type == "thinking":
+                thinking_parts.append(block.thinking)
 
         return ClaudeResponse(
             content=content,
@@ -182,6 +191,7 @@ class ClaudeClient:
             stop_reason=response.stop_reason or "unknown",
             latency_ms=latency_ms,
             tool_calls=tool_calls,
+            thinking="\n".join(thinking_parts) if thinking_parts else None,
         )
 
     async def complete(
@@ -194,6 +204,7 @@ class ClaudeClient:
         temperature: float = 0.7,
         stop_sequences: list[str] | None = None,
         tools: list[dict] | None = None,
+        thinking: dict | None = None,
     ) -> ClaudeResponse:
         """
         Send a completion request to Claude with retry logic.
@@ -206,6 +217,7 @@ class ClaudeClient:
             temperature: Sampling temperature (0-1).
             stop_sequences: Sequences that stop generation.
             tools: Tool definitions for Claude's tool_use feature.
+            thinking: Extended thinking config (see send_messages).
 
         Returns:
             ClaudeResponse with the completion result.
@@ -223,6 +235,7 @@ class ClaudeClient:
             temperature=temperature,
             stop_sequences=stop_sequences,
             tools=tools,
+            thinking=thinking,
         )
 
     async def send_messages(
@@ -235,6 +248,7 @@ class ClaudeClient:
         temperature: float = 0.7,
         stop_sequences: list[str] | None = None,
         tools: list[dict] | None = None,
+        thinking: dict | None = None,
     ) -> ClaudeResponse:
         """
         Send messages to Claude with retry logic. Core method for all API calls.
@@ -250,9 +264,12 @@ class ClaudeClient:
             temperature: Sampling temperature (0-1).
             stop_sequences: Sequences that stop generation.
             tools: Tool definitions for Claude's tool_use feature.
+            thinking: Extended thinking config, e.g.
+                      {"type": "enabled", "budget_tokens": 10000}.
+                      When enabled, temperature is removed (not allowed with thinking).
 
         Returns:
-            ClaudeResponse with text content and any tool_calls.
+            ClaudeResponse with text content, any tool_calls, and optional thinking.
         """
         model = model or self.model
         max_tokens = max_tokens or self.max_tokens
@@ -268,14 +285,30 @@ class ClaudeClient:
                 kwargs: dict[str, Any] = {
                     "model": model,
                     "max_tokens": max_tokens,
-                    "system": system_prompt,
+                    "system": [
+                        {
+                            "type": "text",
+                            "text": system_prompt,
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
                     "messages": messages,
-                    "temperature": temperature,
                 }
+                # Extended thinking and temperature are mutually exclusive
+                if thinking:
+                    kwargs["thinking"] = thinking
+                else:
+                    kwargs["temperature"] = temperature
                 if stop_sequences:
                     kwargs["stop_sequences"] = stop_sequences
                 if tools:
-                    kwargs["tools"] = tools
+                    # Cache tool definitions — last tool gets cache_control
+                    tools_copy = [dict(t) for t in tools]
+                    tools_copy[-1] = {
+                        **tools_copy[-1],
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                    kwargs["tools"] = tools_copy
 
                 response = await self._client.messages.create(**kwargs)
 
@@ -323,6 +356,11 @@ class ClaudeClient:
             except APIStatusError as e:
                 # Don't retry on 4xx errors (except 429 which is RateLimitError)
                 if 400 <= e.status_code < 500:
+                    # Detect context length overflow
+                    err_msg = str(e.message).lower()
+                    if "too long" in err_msg or "context length" in err_msg or "token" in err_msg and "limit" in err_msg:
+                        logger.error(f"Context overflow: {e.message}")
+                        raise ClaudeContextOverflowError(e.message) from e
                     logger.error(f"API error (no retry): {e.status_code} - {e.message}")
                     raise ClaudeAPIError(e.message, e.status_code) from e
 
