@@ -1,7 +1,7 @@
 """
-WhatsApp Trade Confirmation Handler
+Trade Confirmation Handler
 
-Routes incoming WhatsApp confirmation replies back to the ApprovalGate.
+Routes incoming Telegram confirmation replies back to the ApprovalGate.
 Handles parsing, autocorrect, proposal matching, and approval routing.
 """
 
@@ -45,9 +45,9 @@ _PREFIX_PATTERN = re.compile(
 )
 
 
-def parse_whatsapp_reply(content: str) -> dict[str, Any]:
+def parse_confirmation_reply(content: str) -> dict[str, Any]:
     """
-    Parse a WhatsApp reply into a structured confirmation response.
+    Parse a confirmation reply into a structured response.
 
     Returns:
         {
@@ -88,33 +88,33 @@ def parse_whatsapp_reply(content: str) -> dict[str, Any]:
     return {"is_confirmation": False, "approved": False, "proposal_number": None}
 
 
-async def handle_whatsapp_chat(content: str, chat_id: str = "") -> None:
-    """Route a WhatsApp message through the agent and reply."""
+async def handle_telegram_chat(content: str, chat_id: str = "") -> None:
+    """Route a Telegram message through the agent and reply."""
     # Skip if it looks like a confirmation (gateway already handles those
     # via confirmation.response, but guard against duplicates)
-    parsed = parse_whatsapp_reply(content)
+    parsed = parse_confirmation_reply(content)
     if parsed["is_confirmation"]:
         return
 
     from backend.api.chat_router import chat, ChatRequest
     from fastapi import HTTPException
 
-    # Tag so Woden knows it's from WhatsApp
-    tagged = f"[WhatsApp] {content}"
+    # Tag so Woden knows it's from Telegram
+    tagged = f"[Telegram] {content}"
 
     try:
         response = await chat(ChatRequest(message=tagged))
     except HTTPException as e:
         if e.status_code == 429:
-            await _wa_reply("I'm working on something right now. Give me a moment.", chat_id=chat_id)
+            await _tg_reply("I'm working on something right now. Give me a moment.", chat_id=chat_id)
         else:
-            logger.error(f"WhatsApp chat failed: {e.detail}")
+            logger.error(f"Telegram chat failed: {e.detail}")
         return
     except Exception as e:
-        logger.error(f"WhatsApp chat error: {e}")
+        logger.error(f"Telegram chat error: {e}")
         return
 
-    # Fetch the agent's response and relay to WhatsApp
+    # Fetch the agent's response and relay to Telegram
     try:
         import uuid
 
@@ -125,25 +125,25 @@ async def handle_whatsapp_chat(content: str, chat_id: str = "") -> None:
             repo = ConversationRepository(session)
             msg = await repo.get_by_id(uuid.UUID(response.message_id))
             if msg and msg.content:
-                await _wa_reply(msg.content, chat_id=chat_id)
+                await _tg_reply(msg.content, chat_id=chat_id)
     except Exception as e:
-        logger.error(f"Failed to relay response to WhatsApp: {e}")
+        logger.error(f"Failed to relay response to Telegram: {e}")
 
 
-async def _wa_reply(text: str, chat_id: str = "") -> None:
-    """Send a message to WhatsApp using the existing outbound tool."""
-    from backend.ai.tools.messaging import execute_send_whatsapp
+async def _tg_reply(text: str, chat_id: str = "") -> None:
+    """Send a message to Telegram using the existing outbound tool."""
+    from backend.ai.tools.messaging import execute_send_telegram
 
-    result = await execute_send_whatsapp({"message": text}, chat_id=chat_id)
+    result = await execute_send_telegram({"message": text}, chat_id=chat_id)
     if "error" in result:
-        logger.error(f"WhatsApp reply failed: {result['error']}")
+        logger.error(f"Telegram reply failed: {result['error']}")
 
 
-class WhatsAppConfirmationRouter:
+class ConfirmationRouter:
     """
-    Routes WhatsApp confirmation replies to the ApprovalGate.
+    Routes Telegram confirmation replies to the ApprovalGate.
 
-    Wired into the MessageRouter as a message callback. When a WhatsApp
+    Wired into the MessageRouter as a message callback. When a Telegram
     message arrives that looks like a trade confirmation (y/n), this
     handler matches it to a pending proposal and calls approve/reject.
     """
@@ -153,17 +153,17 @@ class WhatsAppConfirmationRouter:
 
     async def handle_inbound(self, message: Any) -> bool:
         """
-        Process an inbound WhatsApp message. If it's a confirmation,
+        Process an inbound message. If it's a confirmation,
         route it to the approval gate.
 
         Returns True if the message was handled as a confirmation.
         """
         from .router import Platform
 
-        if message.platform != Platform.WHATSAPP:
+        if message.platform not in (Platform.TELEGRAM, Platform.WHATSAPP):
             return False
 
-        parsed = parse_whatsapp_reply(message.content)
+        parsed = parse_confirmation_reply(message.content)
         if not parsed["is_confirmation"]:
             return False
 
@@ -178,25 +178,26 @@ class WhatsAppConfirmationRouter:
                 )
             else:
                 logger.warning(
-                    "WhatsApp confirmation received but no pending proposals"
+                    "Confirmation received but no pending proposals"
                 )
             return False
 
         # Route to approval gate
+        source = message.platform.value  # "telegram" or "whatsapp"
         if parsed["approved"]:
-            success = await self._gate.approve(proposal_id, source="whatsapp")
+            success = await self._gate.approve(proposal_id, source=source)
             logger.info(
-                f"WhatsApp: approved proposal {proposal_id[:8]} "
+                f"{source}: approved proposal {proposal_id[:8]} "
                 f"(success={success})"
             )
         else:
             success = await self._gate.reject(
                 proposal_id,
-                reason="Rejected via WhatsApp",
-                source="whatsapp",
+                reason=f"Rejected via {source}",
+                source=source,
             )
             logger.info(
-                f"WhatsApp: rejected proposal {proposal_id[:8]} "
+                f"{source}: rejected proposal {proposal_id[:8]} "
                 f"(success={success})"
             )
 

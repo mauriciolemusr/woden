@@ -253,7 +253,7 @@ async def _shutdown_gateway(message_router: Any, timeout: float = 5.0) -> None:
         return
     logger.info("Stopping messaging gateway...")
     try:
-        await asyncio.wait_for(message_router.shutdown(), timeout=timeout)
+        await asyncio.wait_for(message_router.stop(), timeout=timeout)
         logger.info("✓ Messaging gateway stopped")
     except asyncio.TimeoutError:
         logger.warning("Gateway shutdown timed out")
@@ -426,31 +426,31 @@ async def lifespan(app: FastAPI):
         app_state.ai_client = await _startup_ai(app_state.config)
         app_state.message_router = await _startup_gateway(app_state.config)
 
-        # Wire WhatsApp forwarding into the approval gate
+        # Wire Telegram forwarding into the approval gate
         if app_state.message_router and app_state.approval_gate:
-            app_state.approval_gate.set_whatsapp_forward(
-                app_state.message_router.forward_proposal_to_whatsapp
+            app_state.approval_gate.set_mobile_forward(
+                app_state.message_router.forward_proposal_to_telegram
             )
 
-            # Wire WhatsApp confirmation routing (replies → approval gate)
+            # Wire confirmation routing (Telegram replies → approval gate)
             try:
-                from backend.messaging.whatsapp_handler import WhatsAppConfirmationRouter
-                wa_router = WhatsAppConfirmationRouter(app_state.approval_gate)
+                from backend.messaging.confirmation_handler import ConfirmationRouter
+                confirm_router = ConfirmationRouter(app_state.approval_gate)
                 app_state.message_router.register_message_callback(
-                    lambda msg: asyncio.create_task(wa_router.handle_inbound(msg))
+                    lambda msg: asyncio.create_task(confirm_router.handle_inbound(msg))
                 )
-                logger.info("WhatsApp confirmation router wired")
+                logger.info("Telegram confirmation router wired")
             except ImportError as e:
-                logger.warning(f"WhatsApp handler not available: {e}")
+                logger.warning(f"Confirmation handler not available: {e}")
 
-            # Start WhatsApp alert service
+            # Start Telegram alert service
             try:
-                from backend.messaging.alert_service import WhatsAppAlertService
-                app_state.alert_service = WhatsAppAlertService(app_state.message_router)
+                from backend.messaging.alert_service import TelegramAlertService
+                app_state.alert_service = TelegramAlertService(app_state.message_router)
                 await app_state.alert_service.start()
-                logger.info("WhatsApp alert service started")
+                logger.info("Telegram alert service started")
             except ImportError as e:
-                logger.warning(f"WhatsApp alert service not available: {e}")
+                logger.warning(f"Telegram alert service not available: {e}")
 
         app_state.scheduler = await _startup_scheduler(app_state.config)
 
@@ -541,6 +541,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Global exception handlers — convert broker exceptions to JSON responses
+# *inside* the CORS boundary so CORSMiddleware can add headers.
+from fastapi.responses import JSONResponse
+from backend.broker.client import AuthenticationError as BrokerAuthError, ETradeAPIError
+
+@app.exception_handler(BrokerAuthError)
+async def broker_auth_error_handler(request, exc):
+    return JSONResponse(status_code=401, content={"detail": str(exc), "error": "broker_auth_required"})
+
+@app.exception_handler(ETradeAPIError)
+async def broker_api_error_handler(request, exc):
+    return JSONResponse(status_code=502, content={"detail": str(exc), "error": "broker_error"})
+
+@app.exception_handler(Exception)
+async def generic_error_handler(request, exc):
+    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
 # =============================================================================
@@ -774,30 +792,49 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
         await websocket.send_json({"type": "pong", "timestamp": datetime.now(timezone.utc).isoformat()})
 
     elif msg_type == "confirmation.response":
-        # WhatsApp trade confirmation → approval gate
+        # Telegram trade confirmation → approval gate
         proposal_id = data.get("proposalId")
         confirmed = data.get("confirmed", False)
+        platform = data.get("platform", "telegram")
         if proposal_id:
             gate = getattr(app_state, "approval_gate", None)
             if gate:
                 if confirmed:
-                    await gate.approve(proposal_id, source="whatsapp")
-                    logger.info(f"WhatsApp: approved {proposal_id}")
+                    await gate.approve(proposal_id, source=platform)
+                    logger.info(f"{platform}: approved {proposal_id}")
                 else:
-                    await gate.reject(proposal_id, reason="Rejected via WhatsApp", source="whatsapp")
-                    logger.info(f"WhatsApp: rejected {proposal_id}")
+                    await gate.reject(proposal_id, reason=f"Rejected via {platform}", source=platform)
+                    logger.info(f"{platform}: rejected {proposal_id}")
 
     elif msg_type == "message.inbound":
-        # WhatsApp chat message → agent
+        # Telegram chat message → agent
         msg_data = data.get("message", {})
         content = (msg_data.get("content") or "").strip()
         platform = msg_data.get("platform")
         chat_id = msg_data.get("chatId", "")
-        if platform == "whatsapp" and content:
-            from backend.messaging.whatsapp_handler import handle_whatsapp_chat
-            asyncio.create_task(handle_whatsapp_chat(content, chat_id=chat_id))
+        if platform in ("telegram", "whatsapp") and content:
+            from backend.messaging.confirmation_handler import handle_telegram_chat
+            asyncio.create_task(handle_telegram_chat(content, chat_id=chat_id))
 
-    elif msg_type in ("platform.status", "gateway.connect", "gateway.disconnect"):
+    elif msg_type == "platform.status":
+        # Update message_router's platform status cache so other code can query it
+        if app_state.message_router:
+            try:
+                from backend.messaging.router import Platform, ConnectionStatus, PlatformStatus
+                status_data = data.get("status", {})
+                platform = Platform(status_data.get("platform"))
+                conn_status = ConnectionStatus(status_data.get("status"))
+                app_state.message_router._platform_statuses[platform] = PlatformStatus(
+                    platform=platform,
+                    status=conn_status,
+                    last_seen=datetime.now(),
+                    error=status_data.get("error"),
+                )
+                logger.debug(f"Platform status updated: {platform.value} → {conn_status.value}")
+            except Exception as e:
+                logger.debug(f"Could not update platform status: {e}")
+
+    elif msg_type in ("gateway.connect", "gateway.disconnect"):
         logger.debug(f"Gateway message on /ws: {msg_type}")
 
     else:

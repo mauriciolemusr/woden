@@ -121,12 +121,38 @@ class HeartbeatScheduler:
                         "E*Trade auth token expired — skipping heartbeat. "
                         "Re-authenticate via /api/auth/start"
                     )
+                    # Don't call get_request_token() here — it overwrites
+                    # _request_token on the shared singleton, breaking any
+                    # in-progress user auth flow. The formatter handles
+                    # authorize_url=None by telling the user to reply "reauth".
+                    await self._notify_broker_disconnected(
+                        "Token expired", authorize_url=None
+                    )
                     return False
 
             return True
         except Exception as e:
             logger.debug(f"Auth check error (non-critical): {e}")
             return True
+
+    # ------------------------------------------------------------------
+    # Telegram broker-down notification
+    # ------------------------------------------------------------------
+
+    async def _notify_broker_disconnected(
+        self, reason: str, authorize_url: str | None = None
+    ) -> None:
+        """Send a Telegram alert that the broker is unreachable."""
+        try:
+            from backend.main import app_state
+
+            if app_state.alert_service is not None:
+                await app_state.alert_service.alert_broker_disconnected(
+                    reason=reason,
+                    authorize_url=authorize_url,
+                )
+        except Exception as e:
+            logger.debug(f"Could not send broker-down Telegram alert: {e}")
 
     # ------------------------------------------------------------------
     # Job wrappers (market-aware + auth-guarded)
@@ -188,6 +214,16 @@ class HeartbeatScheduler:
                 source=source,
                 metadata={"tools_called": result.tools_called, "usage": result.usage},
             )
+            # Forward to Telegram
+            try:
+                from backend.main import app_state
+                if app_state.alert_service and result.response:
+                    await app_state.alert_service.alert_heartbeat_summary(
+                        schedule_type="morning_scan",
+                        content=result.response,
+                    )
+            except Exception as e:
+                logger.debug(f"Telegram forward failed (non-critical): {e}")
 
     async def _run_eod_review(self) -> None:
         """EOD review — only on trading days."""
@@ -207,6 +243,16 @@ class HeartbeatScheduler:
                 source=source,
                 metadata={"tools_called": result.tools_called, "usage": result.usage},
             )
+            # Forward to Telegram
+            try:
+                from backend.main import app_state
+                if app_state.alert_service and result.response:
+                    await app_state.alert_service.alert_heartbeat_summary(
+                        schedule_type="eod_review",
+                        content=result.response,
+                    )
+            except Exception as e:
+                logger.debug(f"Telegram forward failed (non-critical): {e}")
 
     async def _run_weekend_research(self) -> None:
         """Weekend research — only on weekends (Sat/Sun). No trade proposals."""
@@ -229,6 +275,16 @@ class HeartbeatScheduler:
                     "usage": result.usage,
                 },
             )
+            # Forward to Telegram
+            try:
+                from backend.main import app_state
+                if app_state.alert_service and result.response:
+                    await app_state.alert_service.alert_heartbeat_summary(
+                        schedule_type="weekend_research",
+                        content=result.response,
+                    )
+            except Exception as e:
+                logger.debug(f"Telegram forward failed (non-critical): {e}")
 
     # ------------------------------------------------------------------
     # Token keep-alive
@@ -265,24 +321,23 @@ class HeartbeatScheduler:
         except Exception as e:
             logger.warning(f"Token keep-alive failed (likely midnight expiry): {e}")
             # Token is dead — broadcast expiry so frontend shows auth banner
+            # Don't call get_request_token() here — it overwrites the shared
+            # singleton's _request_token, breaking any in-progress user auth.
             try:
                 from backend.main import app_state
                 if app_state.websocket_manager:
-                    authorize_url = None
-                    try:
-                        from backend.api.auth_router import _auth_state
-                        oauth_mgr = await _auth_state.get_oauth_manager()
-                        _, authorize_url = await oauth_mgr.get_request_token()
-                    except Exception:
-                        pass  # Frontend will call /api/auth/start manually
-
                     await app_state.websocket_manager.broadcast_event("auth_status", {
                         "status": "expired",
                         "needs_reauth": True,
-                        "authorize_url": authorize_url,
+                        "authorize_url": None,
                     })
             except Exception:
                 pass
+
+            await self._notify_broker_disconnected(
+                f"Token renewal failed: {e}",
+                authorize_url=None,
+            )
 
     # ------------------------------------------------------------------
     # Schedule setup

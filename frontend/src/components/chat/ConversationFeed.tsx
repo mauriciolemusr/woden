@@ -78,7 +78,7 @@ function MessageContent({ message, onTradeApprove, onTradeReject }: MessageConte
               {formatTime(message.createdAt)}
             </span>
           </div>
-          <div className="rounded-lg border-l-2 border-woden-accent/50 bg-woden-surface/50 px-3 py-2 text-sm leading-relaxed">
+          <div className="rounded-lg border border-woden-accent/40 bg-woden-surface/50 px-3 py-2 text-sm leading-relaxed">
             <div className="prose-woden">
               <MarkdownContent content={message.content} variant="assistant" />
             </div>

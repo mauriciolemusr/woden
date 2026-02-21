@@ -86,25 +86,23 @@ export function ChatInput({ onSend, disabled = false }: ChatInputProps) {
   return (
     <div className="flex-shrink-0 border-t border-woden-border bg-woden-bg px-4 py-3">
       <div className="flex items-end gap-2 max-w-4xl mx-auto">
-        <div className="flex-1 relative">
-          <textarea
-            ref={textareaRef}
-            value={value}
-            onChange={(e) => {
-              setValue(e.target.value);
-              setHistoryIndex(-1);
-            }}
-            onKeyDown={handleKeyDown}
-            disabled={isDisabled}
-            placeholder={isLoading ? 'Woden is thinking...' : 'Message Woden...'}
-            rows={1}
-            className="w-full resize-none rounded-lg bg-woden-surface border border-woden-border px-4 py-2.5 text-sm text-woden-text placeholder:text-woden-muted focus:outline-none focus:border-woden-accent/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          />
-        </div>
+        <textarea
+          ref={textareaRef}
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setHistoryIndex(-1);
+          }}
+          onKeyDown={handleKeyDown}
+          disabled={isDisabled}
+          placeholder={isLoading ? 'Woden is thinking...' : 'Message Woden...'}
+          rows={1}
+          className="flex-1 min-w-0 resize-none rounded-lg bg-woden-surface border border-woden-border px-4 py-2.5 text-sm text-woden-text placeholder:text-woden-muted focus:outline-none focus:border-woden-accent/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        />
         <button
           onClick={handleSend}
           disabled={isDisabled || !value.trim()}
-          className="flex-shrink-0 h-10 w-10 rounded-lg bg-woden-accent text-woden-bg flex items-center justify-center hover:bg-woden-accent-dim disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          className="flex-shrink-0 h-10 w-10 rounded-lg bg-woden-accent text-woden-bg flex items-center justify-center border border-transparent hover:bg-woden-accent-dim disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           aria-label="Send message"
         >
           {isLoading ? (

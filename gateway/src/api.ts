@@ -8,6 +8,7 @@
 import { createServer, IncomingMessage, ServerResponse } from 'http';
 import { logger } from './index.js';
 import type { WhatsAppClient } from './whatsapp/client.js';
+import type { TelegramBot } from './telegram/bot.js';
 import { generateQRString } from './whatsapp/qr.js';
 
 // CORS headers for frontend access
@@ -21,18 +22,21 @@ const CORS_HEADERS = {
 interface APIServerConfig {
   port: number;
   whatsappClient: WhatsAppClient | null;
+  telegramBot?: TelegramBot | null;
 }
 
 export class APIServer {
   private port: number;
   private server: ReturnType<typeof createServer> | null = null;
   private whatsappClient: WhatsAppClient | null = null;
+  private telegramBot: TelegramBot | null = null;
   private currentQRData: string | null = null;
   private qrTimestamp: number = 0;
 
   constructor(config: APIServerConfig) {
     this.port = config.port;
     this.whatsappClient = config.whatsappClient;
+    this.telegramBot = config.telegramBot ?? null;
   }
 
   /**
@@ -40,6 +44,13 @@ export class APIServer {
    */
   setWhatsAppClient(client: WhatsAppClient | null): void {
     this.whatsappClient = client;
+  }
+
+  /**
+   * Update the Telegram bot reference (set after bot is created)
+   */
+  setTelegramBot(bot: TelegramBot | null): void {
+    this.telegramBot = bot;
   }
 
   /**
@@ -265,6 +276,12 @@ export class APIServer {
       whatsapp: {
         enabled: this.whatsappClient !== null,
         status: this.whatsappClient?.getState() || 'disabled',
+      },
+      telegram: {
+        enabled: this.telegramBot !== null,
+        status: this.telegramBot
+          ? (this.telegramBot.isRunning() ? 'connected' : 'disconnected')
+          : 'disabled',
       },
     });
   }

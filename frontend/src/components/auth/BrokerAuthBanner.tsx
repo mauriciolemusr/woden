@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useUIStore } from '@/stores/uiStore';
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8765';
+
 type BannerStep = 'idle' | 'loading' | 'awaiting_verifier' | 'submitting';
 
 export function BrokerAuthBanner() {
@@ -20,7 +22,7 @@ export function BrokerAuthBanner() {
     let cancelled = false;
     async function checkStatus() {
       try {
-        const res = await fetch('/api/auth/status');
+        const res = await fetch(`${API_BASE}/api/auth/status`);
         if (cancelled) return;
         const data = await res.json();
         if (data.authenticated) {
@@ -58,7 +60,7 @@ export function BrokerAuthBanner() {
     setStep('loading');
     setError(null);
     try {
-      const res = await fetch('/api/auth/start', { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/auth/start`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail ?? 'Failed to start auth');
       setAuthorizeUrl(data.authorize_url);
@@ -74,7 +76,7 @@ export function BrokerAuthBanner() {
     setStep('submitting');
     setError(null);
     try {
-      const res = await fetch('/api/auth/complete', {
+      const res = await fetch(`${API_BASE}/api/auth/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ verifier: verifier.trim() }),

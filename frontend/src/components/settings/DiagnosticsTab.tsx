@@ -2,7 +2,6 @@
 
 import { useEffect } from 'react';
 import { useSystemHealth, type DiagnosticComponent, type HealthStatus } from '@/hooks/useSystemHealth';
-import { WhatsAppPairing } from './WhatsAppPairing';
 
 const STATUS_COLORS: Record<HealthStatus, string> = {
   healthy: 'bg-emerald-400',
@@ -182,12 +181,10 @@ export function DiagnosticsTab({ active }: DiagnosticsTabProps) {
         <DiagnosticCard label="Claude AI" icon={<BrainIcon />} component={data?.claude_ai ?? fallback} />
         <DiagnosticCard label="Market Data (FMP)" icon={<ChartIcon />} component={data?.market_data ?? fallback} />
         <DiagnosticCard label="Heartbeat Engine" icon={<HeartbeatIcon />} component={data?.heartbeat ?? fallback} />
-        <DiagnosticCard label="WhatsApp Gateway" icon={<PhoneIcon />} component={data?.whatsapp_gateway ?? fallback} />
+        <DiagnosticCard label="Messaging Gateway" icon={<PhoneIcon />} component={data?.messaging_gateway ?? fallback} />
         <DiagnosticCard label="Env Completeness" icon={<ChecklistIcon />} component={data?.env_completeness ?? fallback} />
       </div>
 
-      {/* WhatsApp Pairing */}
-      <WhatsAppPairing active={active} />
 
       {/* Missing env vars detail */}
       {data?.env_completeness?.details?.missing_required ? (

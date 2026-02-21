@@ -37,6 +37,7 @@ class AuthCompleteResponse(BaseModel):
     success: bool
     message: str
     token_info: Optional[dict] = None
+    broker_connected: Optional[bool] = None
 
 
 class AuthStatusResponse(BaseModel):
@@ -191,7 +192,7 @@ async def complete_oauth_flow(
         token_info = await state.token_store.get_token_info()
 
         # Reinitialize broker client + tools so agent sees broker as connected
-        broker_msg = await _reconnect_broker(state.token_store)
+        broker_ok, broker_msg = await _reconnect_broker(state.token_store)
 
         # Broadcast auth_status so frontend hides auth banner immediately
         try:
@@ -200,16 +201,18 @@ async def complete_oauth_flow(
                 await app_state.websocket_manager.broadcast_event("auth_status", {
                     "status": "connected",
                     "expires_at": token_info.get("expires_at") if token_info else None,
+                    "broker_connected": broker_ok,
                 })
         except Exception:
             pass  # Non-critical — frontend will poll status anyway
 
         return AuthCompleteResponse(
-            success=True,
+            success=True,  # OAuth tokens ARE valid
             message=f"Authentication successful. {broker_msg}",
             token_info={
                 "expires_at": token_info.get("expires_at") if token_info else None,
-            }
+            },
+            broker_connected=broker_ok,
         )
 
     except ETradeOAuthError as e:
@@ -333,12 +336,16 @@ async def oauth_callback(
     )
 
 
-async def _reconnect_broker(token_store: SecureTokenStore) -> str:
+async def _reconnect_broker(token_store: SecureTokenStore) -> tuple[bool, str]:
     """
     Re-initialize the broker client and wire up agent tools after re-auth.
 
     Mirrors the startup sequence in main.py: create ETradeClient, find the
     primary account, and call configure_broker_tools().
+
+    Returns:
+        (success, message) tuple so callers can distinguish broker failures
+        from auth success.
     """
     try:
         from backend.broker.client import ETradeClient
@@ -357,7 +364,7 @@ async def _reconnect_broker(token_store: SecureTokenStore) -> str:
         primary = await ops.get_primary_account()
         if not primary:
             logger.warning("Broker reconnected but no accounts found")
-            return "Broker connected, but no accounts found."
+            return False, "Broker connected, but no accounts found."
 
         configure_broker_tools(broker_client, primary.account_id_key)
 
@@ -367,8 +374,8 @@ async def _reconnect_broker(token_store: SecureTokenStore) -> str:
         set_quote_provider(quote_provider)
 
         logger.info(f"Broker reconnected (account: {primary.account_id_key[:8]}...)")
-        return "Broker tools connected."
+        return True, "Broker tools connected."
 
     except Exception as e:
         logger.error(f"Broker reconnect failed: {e}")
-        return f"Broker reconnect failed: {e}"
+        return False, f"Broker reconnect failed: {e}"

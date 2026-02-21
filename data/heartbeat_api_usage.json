@@ -1,0 +1,470 @@
+{
+  "2026-02-09": {
+    "input_tokens": 95601,
+    "output_tokens": 6538,
+    "estimated_cost_usd": 0.384873,
+    "heartbeat_cycles": 3,
+    "suggestions_count": 0,
+    "cycles": [
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 21333,
+        "output_tokens": 1573,
+        "suggestions": 0,
+        "cost_usd": 0.0876,
+        "timestamp": "2026-02-09T15:00:40.824632+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 32649,
+        "output_tokens": 2555,
+        "suggestions": 0,
+        "cost_usd": 0.1363,
+        "timestamp": "2026-02-09T18:01:00.518934+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 41619,
+        "output_tokens": 2410,
+        "suggestions": 0,
+        "cost_usd": 0.161,
+        "timestamp": "2026-02-09T20:01:02.688668+00:00"
+      }
+    ]
+  },
+  "2026-02-10": {
+    "input_tokens": 740086,
+    "output_tokens": 39528,
+    "estimated_cost_usd": 4.68863,
+    "heartbeat_cycles": 15,
+    "suggestions_count": 0,
+    "cycles": [
+      {
+        "type": "position_check",
+        "input_tokens": 13719,
+        "output_tokens": 1307,
+        "suggestions": 0,
+        "cost_usd": 0.1013,
+        "timestamp": "2026-02-10T14:30:35.508043+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 7425,
+        "output_tokens": 1037,
+        "suggestions": 0,
+        "cost_usd": 0.063,
+        "timestamp": "2026-02-10T15:00:31.832296+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 91279,
+        "output_tokens": 5305,
+        "suggestions": 0,
+        "cost_usd": 0.589,
+        "timestamp": "2026-02-10T15:02:38.436286+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 6860,
+        "output_tokens": 1225,
+        "suggestions": 0,
+        "cost_usd": 0.0649,
+        "timestamp": "2026-02-10T17:15:35.113520+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 6702,
+        "output_tokens": 1075,
+        "suggestions": 0,
+        "cost_usd": 0.0604,
+        "timestamp": "2026-02-10T18:00:29.762549+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 222241,
+        "output_tokens": 8490,
+        "suggestions": 0,
+        "cost_usd": 1.3235,
+        "timestamp": "2026-02-10T18:02:56.311727+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 15375,
+        "output_tokens": 1243,
+        "suggestions": 0,
+        "cost_usd": 0.1079,
+        "timestamp": "2026-02-10T18:30:32.631105+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 7654,
+        "output_tokens": 1187,
+        "suggestions": 0,
+        "cost_usd": 0.0679,
+        "timestamp": "2026-02-10T18:45:31.125753+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 15579,
+        "output_tokens": 1712,
+        "suggestions": 0,
+        "cost_usd": 0.1207,
+        "timestamp": "2026-02-10T19:15:42.539872+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 12368,
+        "output_tokens": 1635,
+        "suggestions": 0,
+        "cost_usd": 0.1027,
+        "timestamp": "2026-02-10T19:45:42.108050+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 9381,
+        "output_tokens": 1599,
+        "suggestions": 0,
+        "cost_usd": 0.0869,
+        "timestamp": "2026-02-10T20:00:38.905495+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 215854,
+        "output_tokens": 6400,
+        "suggestions": 0,
+        "cost_usd": 1.2393,
+        "timestamp": "2026-02-10T20:02:22.714181+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 14358,
+        "output_tokens": 1703,
+        "suggestions": 0,
+        "cost_usd": 0.1144,
+        "timestamp": "2026-02-10T20:30:49.275020+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 9442,
+        "output_tokens": 1324,
+        "suggestions": 0,
+        "cost_usd": 0.0803,
+        "timestamp": "2026-02-10T20:45:33.197183+00:00"
+      },
+      {
+        "type": "eod_review",
+        "input_tokens": 91849,
+        "output_tokens": 4286,
+        "suggestions": 0,
+        "cost_usd": 0.5664,
+        "timestamp": "2026-02-10T21:16:46.675961+00:00"
+      }
+    ]
+  },
+  "2026-02-11": {
+    "input_tokens": 890241,
+    "output_tokens": 54211,
+    "estimated_cost_usd": 5.80648,
+    "heartbeat_cycles": 22,
+    "suggestions_count": 1,
+    "cycles": [
+      {
+        "type": "position_check",
+        "input_tokens": 16137,
+        "output_tokens": 1542,
+        "suggestions": 0,
+        "cost_usd": 0.1192,
+        "timestamp": "2026-02-11T14:30:45.510017+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13174,
+        "output_tokens": 1473,
+        "suggestions": 0,
+        "cost_usd": 0.1027,
+        "timestamp": "2026-02-11T15:00:43.058136+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 231027,
+        "output_tokens": 7832,
+        "suggestions": 0,
+        "cost_usd": 1.3509,
+        "timestamp": "2026-02-11T15:02:26.317730+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 17215,
+        "output_tokens": 1459,
+        "suggestions": 0,
+        "cost_usd": 0.1226,
+        "timestamp": "2026-02-11T15:15:37.226529+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13667,
+        "output_tokens": 1620,
+        "suggestions": 0,
+        "cost_usd": 0.1088,
+        "timestamp": "2026-02-11T15:30:49.925376+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 12932,
+        "output_tokens": 1534,
+        "suggestions": 0,
+        "cost_usd": 0.103,
+        "timestamp": "2026-02-11T15:45:40.724801+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13314,
+        "output_tokens": 1519,
+        "suggestions": 0,
+        "cost_usd": 0.1045,
+        "timestamp": "2026-02-11T16:00:47.880044+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 12752,
+        "output_tokens": 1469,
+        "suggestions": 0,
+        "cost_usd": 0.1005,
+        "timestamp": "2026-02-11T16:15:42.357196+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 12996,
+        "output_tokens": 1574,
+        "suggestions": 0,
+        "cost_usd": 0.1043,
+        "timestamp": "2026-02-11T16:45:38.674053+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13393,
+        "output_tokens": 1452,
+        "suggestions": 0,
+        "cost_usd": 0.1033,
+        "timestamp": "2026-02-11T17:15:35.694827+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 14887,
+        "output_tokens": 1561,
+        "suggestions": 0,
+        "cost_usd": 0.1135,
+        "timestamp": "2026-02-11T17:45:41.338424+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 122150,
+        "output_tokens": 7182,
+        "suggestions": 0,
+        "cost_usd": 0.7903,
+        "timestamp": "2026-02-11T18:02:11.292038+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 18042,
+        "output_tokens": 1731,
+        "suggestions": 0,
+        "cost_usd": 0.1335,
+        "timestamp": "2026-02-11T18:15:52.098835+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13283,
+        "output_tokens": 1547,
+        "suggestions": 0,
+        "cost_usd": 0.1051,
+        "timestamp": "2026-02-11T18:30:40.938336+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13018,
+        "output_tokens": 1548,
+        "suggestions": 0,
+        "cost_usd": 0.1038,
+        "timestamp": "2026-02-11T18:45:40.224402+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 12941,
+        "output_tokens": 1577,
+        "suggestions": 0,
+        "cost_usd": 0.1041,
+        "timestamp": "2026-02-11T19:00:44.717324+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 24123,
+        "output_tokens": 1655,
+        "suggestions": 1,
+        "cost_usd": 0.162,
+        "timestamp": "2026-02-11T19:40:44.845911+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 15558,
+        "output_tokens": 1469,
+        "suggestions": 0,
+        "cost_usd": 0.1145,
+        "timestamp": "2026-02-11T19:45:38.696966+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13785,
+        "output_tokens": 1520,
+        "suggestions": 0,
+        "cost_usd": 0.1069,
+        "timestamp": "2026-02-11T20:00:46.293335+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 192218,
+        "output_tokens": 6815,
+        "suggestions": 0,
+        "cost_usd": 1.1315,
+        "timestamp": "2026-02-11T20:02:22.655444+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 16455,
+        "output_tokens": 1632,
+        "suggestions": 0,
+        "cost_usd": 0.1231,
+        "timestamp": "2026-02-11T20:15:42.285531+00:00"
+      },
+      {
+        "type": "eod_review",
+        "input_tokens": 77174,
+        "output_tokens": 4500,
+        "suggestions": 0,
+        "cost_usd": 0.4984,
+        "timestamp": "2026-02-11T21:16:44.565692+00:00"
+      }
+    ]
+  },
+  "2026-02-12": {
+    "input_tokens": 642536,
+    "output_tokens": 37878,
+    "estimated_cost_usd": 4.15963,
+    "heartbeat_cycles": 14,
+    "suggestions_count": 0,
+    "cycles": [
+      {
+        "type": "position_check",
+        "input_tokens": 17202,
+        "output_tokens": 1702,
+        "suggestions": 0,
+        "cost_usd": 0.1286,
+        "timestamp": "2026-02-12T16:45:45.353345+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13151,
+        "output_tokens": 1568,
+        "suggestions": 0,
+        "cost_usd": 0.105,
+        "timestamp": "2026-02-12T17:00:38.279654+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13299,
+        "output_tokens": 1557,
+        "suggestions": 0,
+        "cost_usd": 0.1054,
+        "timestamp": "2026-02-12T17:30:42.747076+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 14232,
+        "output_tokens": 1536,
+        "suggestions": 0,
+        "cost_usd": 0.1096,
+        "timestamp": "2026-02-12T17:45:52.045362+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 13593,
+        "output_tokens": 1643,
+        "suggestions": 0,
+        "cost_usd": 0.109,
+        "timestamp": "2026-02-12T18:00:41.106978+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 127099,
+        "output_tokens": 7236,
+        "suggestions": 0,
+        "cost_usd": 0.8164,
+        "timestamp": "2026-02-12T18:02:39.363738+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 14294,
+        "output_tokens": 1464,
+        "suggestions": 0,
+        "cost_usd": 0.1081,
+        "timestamp": "2026-02-12T18:15:37.362148+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 19535,
+        "output_tokens": 1713,
+        "suggestions": 0,
+        "cost_usd": 0.1405,
+        "timestamp": "2026-02-12T18:30:55.361758+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 12002,
+        "output_tokens": 1602,
+        "suggestions": 0,
+        "cost_usd": 0.1001,
+        "timestamp": "2026-02-12T19:15:42.271748+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 14613,
+        "output_tokens": 1744,
+        "suggestions": 0,
+        "cost_usd": 0.1167,
+        "timestamp": "2026-02-12T19:45:42.834217+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 14437,
+        "output_tokens": 1808,
+        "suggestions": 0,
+        "cost_usd": 0.1174,
+        "timestamp": "2026-02-12T20:00:46.726634+00:00"
+      },
+      {
+        "type": "watchlist_scan",
+        "input_tokens": 242749,
+        "output_tokens": 7497,
+        "suggestions": 0,
+        "cost_usd": 1.4012,
+        "timestamp": "2026-02-12T20:02:31.688600+00:00"
+      },
+      {
+        "type": "position_check",
+        "input_tokens": 16351,
+        "output_tokens": 1528,
+        "suggestions": 0,
+        "cost_usd": 0.12,
+        "timestamp": "2026-02-12T20:30:40.964053+00:00"
+      },
+      {
+        "type": "eod_review",
+        "input_tokens": 109979,
+        "output_tokens": 5280,
+        "suggestions": 0,
+        "cost_usd": 0.6819,
+        "timestamp": "2026-02-12T21:17:04.133260+00:00"
+      }
+    ]
+  }
+}

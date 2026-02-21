@@ -144,6 +144,16 @@ class ConfigManager:
             "user": {
                 "timezone": "America/Chicago",  # Shiner, TX
             },
+            "regime": {
+                "enabled": True,
+                "n_regimes": 3,
+                "lookback_days": 504,
+                "confidence_threshold": 0.65,
+                "model_dir": "data/models/regime_hmm",
+                "cache_dir": "data/cache/prices",
+                "retrain_trigger_accuracy": 0.55,
+                "auto_inject_schedules": ["morning_scan", "eod_review"],
+            },
             "logging": {
                 "level": os.getenv("LOG_LEVEL", "INFO"),
                 "format": "json",
@@ -304,7 +314,7 @@ class ConfigManager:
         "claude.model",
         "claude.daily_spend_limit",
         "fmp.api_key",
-        "whatsapp.chat_id",
+        "telegram.chat_id",
     }
 
     _CONFIG_KEY_TO_ENV: dict[str, str] = {
@@ -314,8 +324,8 @@ class ConfigManager:
         "etrade.consumer_key": "ETRADE_CONSUMER_KEY",
         "etrade.consumer_secret": "ETRADE_CONSUMER_SECRET",
         "fmp.api_key": "FMP_API_KEY",
-        "whatsapp.owner_phone": "WHATSAPP_OWNER_PHONE",
-        "whatsapp.chat_id": "WHATSAPP_CHAT_ID",
+        "telegram.chat_id": "TELEGRAM_CHAT_ID",
+        "telegram.token": "TELEGRAM_TOKEN",
         "database.url": "DATABASE_URL",
     }
 

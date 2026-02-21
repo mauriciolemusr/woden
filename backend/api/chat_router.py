@@ -121,9 +121,9 @@ async def _build_context(conversation_summary: str | None = None) -> dict:
     # Positions, account, market state — best-effort from broker
     try:
         from backend.main import app_state
-        from backend.ai.tools.broker import _etrade_client
+        from backend.ai.tools.broker import is_broker_connected
 
-        context["broker_connected"] = _etrade_client is not None
+        context["broker_connected"] = await is_broker_connected()
 
         if app_state.broker_client:
             try:
@@ -132,10 +132,47 @@ async def _build_context(conversation_summary: str | None = None) -> dict:
             except Exception:
                 pass
             try:
-                positions = await app_state.broker_client.get_positions()
-                context["positions"] = positions
+                from backend.broker.accounts import AccountOperations
+                from backend.ai.tools.broker import _account_id_key
+                if _account_id_key:
+                    ops = AccountOperations(app_state.broker_client)
+                    portfolio = await ops.get_portfolio(_account_id_key)
+                    context["positions"] = [
+                        {
+                            "symbol": p.symbol,
+                            "quantity": float(p.quantity),
+                            "current_price": float(p.current_price),
+                            "avg_cost": float(p.average_cost),
+                            "unrealized_pnl": float(p.pnl),
+                            "pnl_percent": float(p.pnl_percent),
+                            "market_value": float(p.market_value),
+                            "day_pnl": float(p.day_pnl),
+                        }
+                        for p in portfolio.positions
+                    ]
             except Exception:
                 pass
+
+            # Enrich positions with days_held from DB
+            if "positions" in context and context["positions"]:
+                try:
+                    from datetime import datetime, timezone
+                    from backend.db.repositories.position_repo import PositionRepository
+                    async with get_db() as db_session:
+                        repo = PositionRepository(db_session)
+                        db_positions = await repo.get_open()
+                        ages = {}
+                        now = datetime.now(timezone.utc)
+                        for p in db_positions:
+                            if p.opened_at:
+                                opened = p.opened_at if p.opened_at.tzinfo else p.opened_at.replace(tzinfo=timezone.utc)
+                                ages[p.symbol] = (now - opened).days
+                        for pos in context["positions"]:
+                            sym = pos.get("symbol")
+                            if sym and sym in ages:
+                                pos["days_held"] = ages[sym]
+                except Exception:
+                    pass
 
         # Market status — use calendar directly (quote_provider has no get_market_status)
         try:
@@ -353,8 +390,8 @@ async def chat(req: ChatRequest):
         ai_client = app_state.ai_client
 
         # Only include broker tools when broker is authenticated
-        from backend.ai.tools.broker import _etrade_client
-        broker_ok = _etrade_client is not None
+        from backend.ai.tools.broker import is_broker_connected
+        broker_ok = await is_broker_connected()
         tools, tool_executors = get_available_tools(broker_connected=broker_ok)
 
         try:
@@ -366,6 +403,7 @@ async def chat(req: ChatRequest):
                 tool_executors=tool_executors,
                 on_event=on_event,
                 client=ai_client,
+                approval_gate=app_state.approval_gate,
             )
         except Exception as e:
             logger.exception("Agent run failed")

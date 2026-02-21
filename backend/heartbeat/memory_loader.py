@@ -15,6 +15,24 @@ MEMORY_DIR = Path("data/woden_memory")
 
 # Seed file contents — created on first run
 SEED_FILES: dict[str, str] = {
+    "playbook.md": """\
+# Playbook
+
+_Core principles. Always in context. Keep this under 15 rules._
+
+## Trade Rules
+- Don't chase 8%+ daily rips — momentum ≠ edge
+- Insider buying = strongest conviction signal
+- Risk/reward 1:2 minimum, ideally 1:3
+- Max 30-40% of liquid capital per new position
+- Always define stop loss before entry
+- Data gaps = risk — no beat/miss history = guessing
+
+## Mindset
+- Patience is a position. Don't force trades.
+- Own losses directly. No hedging, no excuses.
+- Cut losers fast, let winners run.
+""",
     "journal.md": """\
 # Woden's Trading Journal
 
@@ -63,6 +81,33 @@ _I own my losses. This file tracks what went wrong and what I learned._
 
 ---
 """,
+    "next_actions.md": """\
+# Next Actions
+
+_My task queue between cycles. I write items here, future cycles execute and remove them._
+_Format: - ACTION [target_schedule] (YYYY-MM-DD)_
+_Discard items older than 48 hours. Remove after completing._
+""",
+    "track_record.md": """\
+# Track Record
+
+_My performance scoreboard. I update this after every closed trade._
+
+## Aggregate Stats
+- Total closed trades: 0
+- Wins: 0 | Losses: 0
+- Win rate: —
+- Avg winner: —
+- Avg loser: —
+- Best trade: —
+- Worst trade: —
+- Current streak: —
+
+## Recent Trades (last 20)
+_Format: DATE | TICKER | SIDE | ENTRY → EXIT | P&L | THESIS GRADE (A/B/C/F)_
+
+---
+""",
 }
 
 
@@ -74,25 +119,27 @@ def ensure_memory_directory() -> Path:
 
 def seed_memory_files() -> list[str]:
     """
-    Create seed memory files if the memory directory is empty.
+    Create any missing seed memory files.
+
+    Only creates files that don't already exist, so new seed files
+    (e.g. next_actions.md, track_record.md) appear on existing installs
+    without wiping user-modified files.
 
     Returns:
         List of file names that were created.
     """
     ensure_memory_directory()
 
-    existing = list(MEMORY_DIR.glob("*.md"))
-    if existing:
-        logger.info(f"Memory bank already has {len(existing)} files, skipping seed")
-        return []
-
     created: list[str] = []
     for filename, content in SEED_FILES.items():
         path = MEMORY_DIR / filename
-        path.write_text(content, encoding="utf-8")
-        created.append(filename)
-        logger.info(f"Created seed memory file: {filename}")
+        if not path.exists():
+            path.write_text(content, encoding="utf-8")
+            created.append(filename)
+            logger.info(f"Created seed memory file: {filename}")
 
+    if created:
+        logger.info(f"Seeded {len(created)} new memory files: {created}")
     return created
 
 
@@ -130,12 +177,14 @@ def load_memory_files(subset: list[str] | None = None) -> dict[str, str]:
 
 
 # Memory file subsets relevant to each heartbeat schedule type
+# next_actions.md and last_cycle.md are in every schedule for cross-cycle continuity.
+# track_record.md only in eod_review and weekend_research (reflection time).
 MEMORY_SUBSETS: dict[str, list[str]] = {
-    "position_check": ["watchlist.md"],
-    "morning_scan": ["watchlist.md", "strategy.md", "journal.md"],
-    "eod_review": ["journal.md", "strategy.md", "mistakes.md"],
-    "watchlist_scan": ["watchlist.md", "strategy.md"],
-    "weekend_research": ["watchlist.md", "strategy.md", "journal.md", "mistakes.md"],
+    "position_check": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md"],
+    "morning_scan": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md", "regime_analysis.md"],
+    "eod_review": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md", "track_record.md", "regime_analysis.md"],
+    "watchlist_scan": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md"],
+    "weekend_research": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md", "track_record.md", "regime_analysis.md"],
 }
 
 

@@ -492,9 +492,9 @@ _ENV_VAR_CATEGORIES: dict[str, list[str]] = {
         "HEARTBEAT_CHECK_INTERVAL", "HEARTBEAT_MORNING_SCAN",
         "HEARTBEAT_EOD_REVIEW", "HEARTBEAT_WEEKEND_INTERVAL",
     ],
-    "whatsapp": [
-        "WHATSAPP_OWNER_PHONE", "WHATSAPP_CHAT_ID",
-        "WHATSAPP_ENABLED",
+    "telegram": [
+        "TELEGRAM_CHAT_ID", "TELEGRAM_TOKEN",
+        "TELEGRAM_ENABLED", "TELEGRAM_USERS",
     ],
     "connections": [
         "DATABASE_URL", "ETRADE_CONSUMER_KEY", "ETRADE_CONSUMER_SECRET",
@@ -536,7 +536,7 @@ def _is_restart_required(key: str) -> bool:
         "SERVER_HOST", "SERVER_PORT",
         "HEARTBEAT_CHECK_INTERVAL", "HEARTBEAT_MORNING_SCAN",
         "HEARTBEAT_EOD_REVIEW", "HEARTBEAT_WEEKEND_INTERVAL",
-        "WHATSAPP_OWNER_PHONE",
+        "TELEGRAM_TOKEN",
     }
     return key in restart_keys
 
@@ -581,13 +581,13 @@ _CREDENTIAL_WHITELIST: dict[str, str] = {
     "ETRADE_CONSUMER_KEY": "etrade.consumer_key",
     "ETRADE_CONSUMER_SECRET": "etrade.consumer_secret",
     "FMP_API_KEY": "fmp.api_key",
-    "WHATSAPP_OWNER_PHONE": "whatsapp.owner_phone",
-    "WHATSAPP_CHAT_ID": "whatsapp.chat_id",
+    "TELEGRAM_CHAT_ID": "telegram.chat_id",
+    "TELEGRAM_TOKEN": "telegram.token",
     "DATABASE_URL": "database.url",
 }
 
 # Keys that take effect immediately without restart
-_HOT_RELOAD_KEYS = {"CLAUDE_MODEL", "CLAUDE_DAILY_SPEND_LIMIT", "WHATSAPP_CHAT_ID", "FMP_API_KEY"}
+_HOT_RELOAD_KEYS = {"CLAUDE_MODEL", "CLAUDE_DAILY_SPEND_LIMIT", "TELEGRAM_CHAT_ID", "FMP_API_KEY"}
 
 
 @router.put("/credential", response_model=CredentialUpdateResponse)

@@ -109,6 +109,13 @@ class OrderRequest:
     stop_price: Optional[Decimal] = None
     market_session: ETradeMarketSession = ETradeMarketSession.REGULAR
     all_or_none: bool = False
+    # Option fields
+    security_type: str = "EQ"  # "EQ" or "OPTN"
+    call_put: Optional[str] = None  # "CALL" or "PUT"
+    expiry_year: Optional[int] = None
+    expiry_month: Optional[int] = None
+    expiry_day: Optional[int] = None
+    strike_price: Optional[float] = None
 
     def validate(self) -> list[str]:
         """Validate order request."""
@@ -125,6 +132,14 @@ class OrderRequest:
 
         if self.order_type in (OrderType.STOP, OrderType.STOP_LIMIT) and not self.stop_price:
             errors.append(f"Stop price required for {self.order_type.value} orders")
+
+        if self.security_type == "OPTN":
+            if self.call_put not in ("CALL", "PUT"):
+                errors.append("call_put must be CALL or PUT for option orders")
+            if not all([self.expiry_year, self.expiry_month, self.expiry_day]):
+                errors.append("expiry_year, expiry_month, expiry_day required for option orders")
+            if self.strike_price is None:
+                errors.append("strike_price required for option orders")
 
         return errors
 
@@ -156,6 +171,10 @@ class OrderOperations:
             OrderSide.SELL: "SELL",
             OrderSide.BUY_TO_COVER: "BUY_TO_COVER",
             OrderSide.SELL_SHORT: "SELL_SHORT",
+            OrderSide.BUY_OPEN: "BUY_OPEN",
+            OrderSide.SELL_CLOSE: "SELL_CLOSE",
+            OrderSide.BUY_CLOSE: "BUY_CLOSE",
+            OrderSide.SELL_OPEN: "SELL_OPEN",
         }
         return mapping.get(side, "BUY")
 
@@ -204,11 +223,21 @@ class OrderOperations:
         # Generate unique client order ID
         client_order_id = str(uuid.uuid4())[:20]
 
+        product: dict = {
+            "securityType": order.security_type,
+            "symbol": order.symbol.upper(),
+        }
+
+        # Add option-specific product fields
+        if order.security_type == "OPTN":
+            product["callPut"] = order.call_put
+            product["expiryYear"] = order.expiry_year
+            product["expiryMonth"] = order.expiry_month
+            product["expiryDay"] = order.expiry_day
+            product["strikePrice"] = order.strike_price
+
         instrument = {
-            "Product": {
-                "securityType": ETradeSecurityType.EQ.value,
-                "symbol": order.symbol.upper(),
-            },
+            "Product": product,
             "orderAction": self._map_side_to_etrade(order.side),
             "quantityType": "QUANTITY",
             "quantity": order.quantity,
@@ -229,8 +258,9 @@ class OrderOperations:
         if order.stop_price is not None:
             order_detail["stopPrice"] = float(order.stop_price)
 
+        # Top-level orderType matches security type (EQ or OPTN)
         request = {
-            "orderType": ETradeOrderType.EQ.value,
+            "orderType": order.security_type,
             "clientOrderId": client_order_id,
             "Order": [order_detail],
         }

@@ -28,6 +28,11 @@ class OrderSide(str, Enum):
     SELL = "sell"
     BUY_TO_COVER = "buy_to_cover"
     SELL_SHORT = "sell_short"
+    # Option actions
+    BUY_OPEN = "buy_open"
+    SELL_CLOSE = "sell_close"
+    BUY_CLOSE = "buy_close"
+    SELL_OPEN = "sell_open"
 
 
 class OrderType(str, Enum):

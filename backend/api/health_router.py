@@ -656,7 +656,7 @@ class DiagnosticsResponse(BaseModel):
     claude_ai: DiagnosticComponent
     market_data: DiagnosticComponent
     heartbeat: DiagnosticComponent
-    whatsapp_gateway: DiagnosticComponent
+    messaging_gateway: DiagnosticComponent
     env_completeness: DiagnosticComponent
 
 
@@ -690,8 +690,8 @@ async def diagnostics_check() -> DiagnosticsResponse:
     # Heartbeat
     heartbeat_component = await _check_heartbeat_health()
 
-    # WhatsApp Gateway
-    whatsapp_component = await _check_whatsapp_health()
+    # Messaging Gateway
+    gateway_component = await _check_gateway_health()
 
     # Env completeness
     env_component = _check_env_completeness()
@@ -705,7 +705,7 @@ async def diagnostics_check() -> DiagnosticsResponse:
         claude_ai=claude_component,
         market_data=market_data_component,
         heartbeat=heartbeat_component,
-        whatsapp_gateway=whatsapp_component,
+        messaging_gateway=gateway_component,
         env_completeness=env_component,
     )
 
@@ -812,7 +812,7 @@ async def _check_fmp_health() -> DiagnosticComponent:
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(
                 "https://financialmodelingprep.com/stable/sector-performance-snapshot",
-                params={"apikey": api_key},
+                params={"apikey": api_key, "date": datetime.now(ET).strftime("%Y-%m-%d")},
             )
         latency = (datetime.now(ET) - start).total_seconds() * 1000
 
@@ -894,10 +894,10 @@ async def _check_heartbeat_health() -> DiagnosticComponent:
         )
 
 
-async def _check_whatsapp_health() -> DiagnosticComponent:
-    """Ping the WhatsApp gateway."""
+async def _check_gateway_health() -> DiagnosticComponent:
+    """Ping the messaging gateway."""
     import os
-    gateway_url = os.getenv("WHATSAPP_GATEWAY_URL", "http://localhost:18790")
+    gateway_url = os.getenv("GATEWAY_API_URL", "http://localhost:18790")
 
     try:
         import httpx
@@ -933,7 +933,7 @@ def _check_env_completeness() -> DiagnosticComponent:
         "ETRADE_CONSUMER_KEY", "ETRADE_CONSUMER_SECRET",
     ]
     optional = [
-        "FMP_API_KEY", "WHATSAPP_OWNER_PHONE",
+        "FMP_API_KEY", "TELEGRAM_CHAT_ID",
         "CLAUDE_MODEL", "CLAUDE_DAILY_SPEND_LIMIT",
     ]
 

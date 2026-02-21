@@ -35,11 +35,11 @@ const CREDENTIAL_GROUPS: CredentialGroup[] = [
     ],
   },
   {
-    label: 'WhatsApp',
+    label: 'Telegram',
     icon: <PhoneSvg />,
     keys: [
-      { envKey: 'WHATSAPP_OWNER_PHONE', label: 'Owner Phone' },
-      { envKey: 'WHATSAPP_CHAT_ID', label: 'Chat ID' },
+      { envKey: 'TELEGRAM_TOKEN', label: 'Bot Token' },
+      { envKey: 'TELEGRAM_CHAT_ID', label: 'Chat ID' },
     ],
   },
   {

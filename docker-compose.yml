@@ -38,7 +38,7 @@ services:
       - PYTHONUNBUFFERED=1
       - DB_HOST=postgres
       - DB_PASSWORD=${POSTGRES_PASSWORD:-woden_dev_password}
-      - WHATSAPP_GATEWAY_URL=http://gateway:18790
+      - GATEWAY_API_URL=http://gateway:18790
     env_file:
       - .env
     volumes:
@@ -78,13 +78,9 @@ services:
       - GATEWAY_PORT=18789
       - BACKEND_URL=ws://backend:8765/ws
       - BACKEND_API_URL=http://backend:8765
-      - WHATSAPP_ENABLED=true
-      - WHATSAPP_SESSION_PATH=/app/data/whatsapp-session
+      - TELEGRAM_ENABLED=true
     env_file:
       - .env
-    volumes:
-      # WhatsApp session storage
-      - ./data/whatsapp-session:/app/data/whatsapp-session
     networks:
       - woden-network
     healthcheck:
@@ -112,7 +108,7 @@ services:
     networks:
       - woden-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000"]
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000', (r) => process.exit(r.statusCode === 200 ? 0 : 1))"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -129,4 +125,3 @@ volumes:
   postgres-data:
   woden-data:
   woden-memory:
-  whatsapp-auth:

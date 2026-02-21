@@ -123,6 +123,23 @@ class ETradeOAuthManager:
             signature_method="HMAC-SHA1",
         )
 
+    def _calc_expiry(self) -> datetime:
+        """Calculate token expiry, capped at midnight ET (E*Trade hard cutoff)."""
+        from zoneinfo import ZoneInfo
+
+        now = datetime.now()
+        natural_expiry = now + timedelta(hours=self._token_expiry_hours)
+
+        # E*Trade kills all tokens at midnight ET
+        et = ZoneInfo("America/New_York")
+        now_et = datetime.now(et)
+        midnight_et = now_et.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) + timedelta(days=1)
+        midnight_local = midnight_et.astimezone().replace(tzinfo=None)
+
+        return min(natural_expiry, midnight_local)
+
     async def get_request_token(self, callback_url: str = "oob") -> tuple[str, str]:
         """
         Step 1: Get a request token (unauthorized token).
@@ -232,8 +249,8 @@ class ETradeOAuthManager:
         if not oauth_token or not oauth_token_secret:
             raise ETradeOAuthError(f"Invalid access token response: {response.text}")
 
-        # Calculate expiration (E*Trade tokens expire in 2 hours)
-        expires_at = datetime.now() + timedelta(hours=self._token_expiry_hours)
+        # Calculate expiration, capped at midnight ET
+        expires_at = self._calc_expiry()
 
         self._access_token = OAuthTokens(
             oauth_token=oauth_token,
@@ -283,8 +300,8 @@ class ETradeOAuthManager:
                 logger.error(f"Request error renewing access token: {e}")
                 raise ETradeOAuthError(f"Network error: {e}")
 
-        # Update expiration time
-        self._access_token.expires_at = datetime.now() + timedelta(hours=self._token_expiry_hours)
+        # Update expiration time, capped at midnight ET
+        self._access_token.expires_at = self._calc_expiry()
 
         logger.info(f"Access token renewed, expires at {self._access_token.expires_at}")
         return self._access_token

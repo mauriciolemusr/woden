@@ -17,16 +17,16 @@ from typing import Any, Callable, Awaitable
 logger = logging.getLogger(__name__)
 
 # Tools that require user approval before execution
-GATED_TOOLS: set[str] = {"place_order"}
+GATED_TOOLS: set[str] = {"place_order", "place_option_order"}
 
 # Timeout from env — cannot be changed via API or agent
 TRADE_APPROVAL_TIMEOUT_MINUTES = int(
     os.environ.get("TRADE_APPROVAL_TIMEOUT_MINUTES", "10")
 )
 
-# Delay before forwarding unanswered proposals to WhatsApp (minutes)
-WHATSAPP_FORWARD_DELAY_MINUTES = int(
-    os.environ.get("WHATSAPP_FORWARD_DELAY_MINUTES", "2")
+# Delay before forwarding unanswered proposals to mobile (minutes)
+MOBILE_FORWARD_DELAY_MINUTES = int(
+    os.environ.get("MOBILE_FORWARD_DELAY_MINUTES", "2")
 )
 
 
@@ -40,14 +40,14 @@ class Proposal:
     created_at: float
     expires_at: float
     status: str = "pending"  # pending | approved | rejected | expired
-    approved_by: str | None = None  # 'ui' | 'whatsapp' | None
+    approved_by: str | None = None  # 'ui' | 'telegram' | None
     approved_at: float | None = None
     rejection_reason: str | None = None
-    whatsapp_forwarded: bool = False
+    mobile_forwarded: bool = False
     # asyncio.Event set when user responds (approve/reject) or timeout fires
     _resolved: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-    # Task handle for the WhatsApp forward timer (so it can be cancelled)
-    _whatsapp_timer: asyncio.Task | None = field(default=None, repr=False)
+    # Task handle for the mobile forward timer (so it can be cancelled)
+    _mobile_timer: asyncio.Task | None = field(default=None, repr=False)
 
 
 class ApprovalGate:
@@ -57,17 +57,17 @@ class ApprovalGate:
     Every tool call passes through `requires_approval()`. If gated,
     `create_proposal()` stores the request, emits an approval_required
     event via WebSocket, and returns an asyncio.Event the caller can
-    await. The user approves/rejects via the UI or WhatsApp.
+    await. The user approves/rejects via the UI or Telegram.
     """
 
     def __init__(
         self,
         websocket_broadcast: Callable[[str, dict], Awaitable[None]] | None = None,
-        whatsapp_forward: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
+        mobile_forward: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self._proposals: dict[str, Proposal] = {}
         self._broadcast = websocket_broadcast
-        self._whatsapp_forward = whatsapp_forward
+        self._mobile_forward = mobile_forward
 
     # ------------------------------------------------------------------
     # Core API
@@ -107,10 +107,10 @@ class ApprovalGate:
         # Start background timeout task
         asyncio.create_task(self._timeout_watcher(proposal_id))
 
-        # Start WhatsApp forward timer (fires if UI doesn't respond in time)
-        if self._whatsapp_forward:
-            proposal._whatsapp_timer = asyncio.create_task(
-                self._whatsapp_forward_timer(proposal_id)
+        # Start mobile forward timer (fires if UI doesn't respond in time)
+        if self._mobile_forward:
+            proposal._mobile_timer = asyncio.create_task(
+                self._mobile_forward_timer(proposal_id)
             )
 
         # Broadcast approval_required event via WebSocket
@@ -187,7 +187,7 @@ class ApprovalGate:
 
         Args:
             proposal_id: The proposal UUID.
-            source: Who approved — 'ui' or 'whatsapp'.
+            source: Who approved — 'ui' or 'telegram'.
 
         Returns False if proposal not found or not pending.
         """
@@ -200,9 +200,9 @@ class ApprovalGate:
         proposal.approved_at = time.time()
         proposal._resolved.set()
 
-        # Cancel pending WhatsApp forward if UI responded first
-        if proposal._whatsapp_timer and not proposal._whatsapp_timer.done():
-            proposal._whatsapp_timer.cancel()
+        # Cancel pending mobile forward if UI responded first
+        if proposal._mobile_timer and not proposal._mobile_timer.done():
+            proposal._mobile_timer.cancel()
 
         logger.info(
             f"Approval gate: proposal {proposal_id} approved by {source}"
@@ -243,9 +243,9 @@ class ApprovalGate:
         proposal.approved_at = time.time()
         proposal._resolved.set()
 
-        # Cancel pending WhatsApp forward if UI responded first
-        if proposal._whatsapp_timer and not proposal._whatsapp_timer.done():
-            proposal._whatsapp_timer.cancel()
+        # Cancel pending mobile forward if UI responded first
+        if proposal._mobile_timer and not proposal._mobile_timer.done():
+            proposal._mobile_timer.cancel()
 
         logger.info(
             f"Approval gate: proposal {proposal_id} rejected by {source}: {reason}"
@@ -325,10 +325,10 @@ class ApprovalGate:
             except Exception as e:
                 logger.error(f"Failed to broadcast approval expiry: {e}")
 
-    async def _whatsapp_forward_timer(self, proposal_id: str) -> None:
-        """Wait WHATSAPP_FORWARD_DELAY_MINUTES, then forward to WhatsApp if still pending."""
+    async def _mobile_forward_timer(self, proposal_id: str) -> None:
+        """Wait MOBILE_FORWARD_DELAY_MINUTES, then forward to mobile if still pending."""
         try:
-            await asyncio.sleep(WHATSAPP_FORWARD_DELAY_MINUTES * 60)
+            await asyncio.sleep(MOBILE_FORWARD_DELAY_MINUTES * 60)
         except asyncio.CancelledError:
             return
 
@@ -336,33 +336,71 @@ class ApprovalGate:
         if proposal is None or proposal.status != "pending":
             return
 
-        if self._whatsapp_forward:
+        if self._mobile_forward:
             try:
-                await self._whatsapp_forward(proposal_id, proposal.tool_input)
-                proposal.whatsapp_forwarded = True
+                await self._mobile_forward(proposal_id, proposal.tool_input)
+                proposal.mobile_forwarded = True
                 logger.info(
-                    f"Approval gate: forwarded proposal {proposal_id} to WhatsApp "
-                    f"(no UI response after {WHATSAPP_FORWARD_DELAY_MINUTES}m)"
+                    f"Approval gate: forwarded proposal {proposal_id} to Telegram "
+                    f"(no UI response after {MOBILE_FORWARD_DELAY_MINUTES}m)"
                 )
             except Exception as e:
-                logger.error(f"Failed to forward proposal to WhatsApp: {e}")
+                logger.error(f"Failed to forward proposal to Telegram: {e}")
 
-    def set_whatsapp_forward(
+    def set_mobile_forward(
         self, callback: Callable[[str, dict[str, Any]], Awaitable[None]]
     ) -> None:
-        """Set the WhatsApp forward callback (for late wiring during startup)."""
-        self._whatsapp_forward = callback
+        """Set the mobile forward callback (for late wiring during startup)."""
+        self._mobile_forward = callback
 
 
 def _build_message(tool_input: dict) -> str:
     """Build a human-readable summary from order input."""
     action = tool_input.get("action", "trade")
     quantity = tool_input.get("quantity", "?")
-    ticker = tool_input.get("ticker", "???")
     order_type = tool_input.get("order_type", "market")
     limit_price = tool_input.get("limit_price")
     stop_price = tool_input.get("stop_price")
     duration = tool_input.get("duration", "day")
+
+    # Option order (has call_put key)
+    if "call_put" in tool_input:
+        symbol = tool_input.get("symbol", "???")
+        call_put = tool_input.get("call_put", "").upper()
+        strike = tool_input.get("strike_price", "?")
+        expiry_y = tool_input.get("expiry_year", "?")
+        expiry_m = tool_input.get("expiry_month", "?")
+        expiry_d = tool_input.get("expiry_day", "?")
+        expiry_str = f"{expiry_y}-{int(expiry_m):02d}-{int(expiry_d):02d}" if isinstance(expiry_m, int) else f"{expiry_y}-{expiry_m}-{expiry_d}"
+
+        verb_map = {
+            "buy_open": "Buy to open",
+            "sell_close": "Sell to close",
+            "buy_close": "Buy to close",
+            "sell_open": "Sell to open",
+        }
+        verb = verb_map.get(action, "Trade")
+
+        parts = [f"{verb} {quantity} {symbol} ${strike} {call_put} exp {expiry_str}"]
+
+        price_parts = []
+        if limit_price:
+            price_parts.append(f"limit ${limit_price}")
+        if stop_price:
+            price_parts.append(f"stop ${stop_price}")
+
+        if price_parts:
+            parts.append(f"({order_type} — {', '.join(price_parts)})")
+        else:
+            parts.append(f"({order_type})")
+
+        if duration and duration != "day":
+            parts.append(f"[{duration.upper()}]")
+
+        return " ".join(parts)
+
+    # Stock order
+    ticker = tool_input.get("ticker", "???")
 
     verb_map = {
         "buy": "Buy",
@@ -374,7 +412,6 @@ def _build_message(tool_input: dict) -> str:
 
     parts = [f"{verb} {quantity} shares of {ticker}"]
 
-    # Price info
     price_parts = []
     if limit_price:
         price_parts.append(f"limit ${limit_price}")
@@ -386,7 +423,6 @@ def _build_message(tool_input: dict) -> str:
     else:
         parts.append(f"({order_type})")
 
-    # Duration if not day
     if duration and duration != "day":
         parts.append(f"[{duration.upper()}]")
 

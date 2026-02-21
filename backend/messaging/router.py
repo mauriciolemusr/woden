@@ -463,21 +463,21 @@ class MessageRouter:
         await self._message_queue.put(notification)
         logger.info(f"Sent trade proposal {proposal_id} to {len(recipients)} recipients")
 
-    async def forward_proposal_to_whatsapp(
+    async def forward_proposal_to_telegram(
         self,
         proposal_id: str,
         tool_input: dict[str, Any],
     ) -> None:
         """
-        Forward an unanswered trade proposal to WhatsApp.
+        Forward an unanswered trade proposal to Telegram.
 
         Called by ApprovalGate's timer when no UI response is received
-        within WHATSAPP_FORWARD_DELAY_MINUTES.
+        within MOBILE_FORWARD_DELAY_MINUTES.
         """
-        whatsapp_chat_id = os.environ.get("WHATSAPP_CHAT_ID", "")
-        if not whatsapp_chat_id:
+        telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+        if not telegram_chat_id:
             logger.warning(
-                "Cannot forward proposal to WhatsApp: WHATSAPP_CHAT_ID not set"
+                "Cannot forward proposal to Telegram: TELEGRAM_CHAT_ID not set"
             )
             return
 
@@ -508,13 +508,27 @@ class MessageRouter:
 
         content = "\n".join(lines)
 
-        await self.send_message(
-            platform=Platform.WHATSAPP,
-            recipient_id=whatsapp_chat_id,
-            chat_id=whatsapp_chat_id,
-            content=content,
-        )
-        logger.info(f"Forwarded proposal {proposal_id[:8]} to WhatsApp")
+        import time
+        from uuid import uuid4
+        from backend.main import app_state
+
+        ws = app_state.websocket_manager
+        if ws:
+            await ws.broadcast({
+                "type": "message.outbound",
+                "message": {
+                    "id": f"prop_{uuid4().hex[:12]}",
+                    "timestamp": int(time.time() * 1000),
+                    "platform": "telegram",
+                    "direction": "outbound",
+                    "recipientId": telegram_chat_id,
+                    "chatId": telegram_chat_id,
+                    "content": content,
+                },
+            })
+            logger.info(f"Forwarded proposal {proposal_id[:8]} to Telegram")
+        else:
+            logger.warning("Cannot forward proposal: WebSocket manager not available")
 
     async def send_execution_result(
         self,

@@ -2,7 +2,8 @@
 Woden Trading Assistant - Memory Tool Definitions
 
 Claude tool_use schemas and executors for Woden's memory bank:
-read_memory, write_memory, list_memory_files, get_trade_history.
+read_memory, write_memory, list_memory_files, get_trade_history,
+search_memory, append_memory.
 
 Memory is a directory of .md files that Woden reads, writes, and
 references for continuity between sessions.
@@ -96,11 +97,58 @@ GET_TRADE_HISTORY_SCHEMA: dict[str, Any] = {
     },
 }
 
+SEARCH_MEMORY_SCHEMA: dict[str, Any] = {
+    "name": "search_memory",
+    "description": (
+        "Search across all memory files for a keyword or phrase. "
+        "Returns matching lines with file path and line numbers. "
+        "Use this to find notes, lessons, or prior analysis without reading entire files."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Keyword or phrase to search for (case-insensitive)",
+            },
+            "max_results": {
+                "type": "integer",
+                "description": "Maximum matching lines to return (default 20)",
+            },
+        },
+        "required": ["query"],
+    },
+}
+
+APPEND_MEMORY_SCHEMA: dict[str, Any] = {
+    "name": "append_memory",
+    "description": (
+        "Append content to a memory file without reading or rewriting it. "
+        "Use for journal entries and incremental notes. Creates file if needed."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "file_path": {
+                "type": "string",
+                "description": "Relative path within memory directory",
+            },
+            "content": {
+                "type": "string",
+                "description": "Content to append",
+            },
+        },
+        "required": ["file_path", "content"],
+    },
+}
+
 MEMORY_TOOL_SCHEMAS = [
     READ_MEMORY_SCHEMA,
     WRITE_MEMORY_SCHEMA,
     LIST_MEMORY_FILES_SCHEMA,
     GET_TRADE_HISTORY_SCHEMA,
+    SEARCH_MEMORY_SCHEMA,
+    APPEND_MEMORY_SCHEMA,
 ]
 
 # ---------------------------------------------------------------------------
@@ -228,9 +276,61 @@ async def execute_get_trade_history(input: dict) -> dict:
         return {"error": str(e), "trades": [], "count": 0}
 
 
+async def execute_search_memory(input: dict) -> dict:
+    """Search across all memory files for a keyword or phrase."""
+    query = input["query"].lower()
+    max_results = input.get("max_results", 20)
+
+    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+
+    matches: list[dict[str, Any]] = []
+    for md_file in sorted(MEMORY_DIR.rglob("*.md")):
+        rel = md_file.relative_to(MEMORY_DIR).as_posix()
+        try:
+            lines = md_file.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines, start=1):
+            if query in line.lower():
+                matches.append({"file": rel, "line_number": i, "text": line.strip()})
+                if len(matches) >= max_results:
+                    break
+        if len(matches) >= max_results:
+            break
+
+    return {
+        "query": input["query"],
+        "matches": matches,
+        "count": len(matches),
+        "truncated": len(matches) >= max_results,
+    }
+
+
+async def execute_append_memory(input: dict) -> dict:
+    """Append content to a memory file without rewriting it."""
+    file_path = input["file_path"]
+    content = input["content"]
+    target = _safe_path(file_path)
+
+    # Ensure parent directories exist
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    existed = target.exists()
+    with open(target, "a", encoding="utf-8") as f:
+        f.write(content)
+
+    return {
+        "file_path": file_path,
+        "action": "appended" if existed else "created",
+        "size_bytes": target.stat().st_size,
+    }
+
+
 MEMORY_TOOL_EXECUTORS: dict[str, Any] = {
     "read_memory": execute_read_memory,
     "write_memory": execute_write_memory,
     "list_memory_files": execute_list_memory_files,
     "get_trade_history": execute_get_trade_history,
+    "search_memory": execute_search_memory,
+    "append_memory": execute_append_memory,
 }

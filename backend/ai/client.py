@@ -134,6 +134,7 @@ class ClaudeClient:
         self._client = anthropic.AsyncAnthropic(
             api_key=self.api_key,
             timeout=self.timeout,
+            default_headers={"anthropic-beta": "context-1m-2025-08-07"},
         )
 
         # Request tracking for rate limiting
@@ -248,6 +249,7 @@ class ClaudeClient:
         temperature: float = 0.7,
         stop_sequences: list[str] | None = None,
         tools: list[dict] | None = None,
+        tool_choice: dict | None = None,
         thinking: dict | None = None,
     ) -> ClaudeResponse:
         """
@@ -309,6 +311,8 @@ class ClaudeClient:
                         "cache_control": {"type": "ephemeral"},
                     }
                     kwargs["tools"] = tools_copy
+                    if tool_choice:
+                        kwargs["tool_choice"] = tool_choice
 
                 response = await self._client.messages.create(**kwargs)
 

@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8765';
+const POLL_INTERVAL = 60_000;
 
 export type HealthStatus = 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
 
@@ -22,7 +23,7 @@ export interface DiagnosticsData {
   claude_ai: DiagnosticComponent;
   market_data: DiagnosticComponent;
   heartbeat: DiagnosticComponent;
-  whatsapp_gateway: DiagnosticComponent;
+  messaging_gateway: DiagnosticComponent;
   env_completeness: DiagnosticComponent;
 }
 
@@ -33,7 +34,7 @@ export interface UseSystemHealthReturn {
   refresh: () => Promise<void>;
 }
 
-export function useSystemHealth(): UseSystemHealthReturn {
+export function useSystemHealth(autoPoll = true): UseSystemHealthReturn {
   const [data, setData] = useState<DiagnosticsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +53,13 @@ export function useSystemHealth(): UseSystemHealthReturn {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!autoPoll) return;
+    refresh();
+    const id = setInterval(refresh, POLL_INTERVAL);
+    return () => clearInterval(id);
+  }, [autoPoll, refresh]);
 
   return { data, loading, error, refresh };
 }

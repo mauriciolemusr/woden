@@ -12,10 +12,77 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from backend.config import config
-
 from backend.heartbeat.memory_loader import load_memory_for_schedule
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Regime context helper
+# ---------------------------------------------------------------------------
+
+async def get_regime_overview(tickers: list[str] | None = None) -> dict[str, Any] | None:
+    """
+    Load the trained regime model and run a batch scan.
+
+    Returns a summary dict or None if no model is trained.
+    Used to inject regime context into heartbeat prompts.
+    """
+    if not config.get_bool("regime.enabled", True):
+        return None
+
+    try:
+        from backend.ml.regime_model import RegimeModel
+        model = RegimeModel()
+        if not model.load():
+            return None
+
+        # Get tickers from watchlist if not provided
+        if not tickers:
+            from backend.ai.tools.regime import _parse_watchlist
+            tickers = _parse_watchlist()
+
+        if not tickers:
+            return None
+
+        # Import here to avoid circular deps
+        from backend.ml.data_loader import load_ticker_data
+        from backend.ml.features import extract_features
+
+        spy_df = await load_ticker_data("SPY", 90)
+        vix_df = await load_ticker_data("^VIX", 90)
+
+        ticker_features: dict[str, Any] = {}
+        for ticker in tickers[:10]:  # Cap at 10 to limit API calls
+            try:
+                df = await load_ticker_data(ticker, 90)
+                if df is not None:
+                    features = extract_features(df, spy_df, vix_df)
+                    if features is not None and len(features) > 0:
+                        ticker_features[ticker] = features
+            except Exception:
+                continue
+
+        if not ticker_features:
+            return None
+
+        results = model.predict_batch(ticker_features)
+
+        # Check model health
+        rolling_acc = None
+        metadata = model._metadata or {}
+        threshold = config.get_float("regime.retrain_trigger_accuracy", 0.55)
+
+        overview = {
+            "scan": results,
+            "model_age_days": metadata.get("model_age_days"),
+        }
+
+        return overview
+
+    except Exception as e:
+        logger.debug(f"Regime overview unavailable: {e}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -24,76 +91,153 @@ logger = logging.getLogger(__name__)
 
 SCHEDULE_PROMPTS: dict[str, str] = {
     "position_check": """\
-This is an automated position check. Review current open positions for:
-- Any that have hit or are approaching stop loss levels
-- Any that have hit or are approaching take profit targets
-- Significant price moves that warrant attention
-- News or events that affect held positions
+This is an automated position check. Be concise — this runs frequently during market hours.
 
-If action is needed, propose a trade. Otherwise, briefly confirm positions are fine.
-Be concise — this runs every 60 seconds during market hours.""",
+Context first (quick):
+1. **Macro pulse:** Check get_market_news for any breaking macro events (Fed comments, \
+geopolitical, systemic). If something major hit, assess impact on all positions immediately.
+2. **Sector context:** Use get_sector_performance — is your sector up or down today? \
+A position dropping while its sector drops is different from dropping alone.
+
+For each open position:
+3. **Time check:** How long have I held this? Has the thesis played out or expired?
+4. **Price action:** Is it confirming or contradicting my original thesis?
+5. **Technical levels:** Use get_technical_indicators (RSI, SMA) — has price broken \
+below the 50-day SMA? RSI hitting extremes? Use get_intraday_prices to see today's \
+pattern (gap up/down, trend, reversal).
+6. **News/events:** Has anything changed (news, earnings, sector rotation)?
+7. **Relative strength:** Is this stock underperforming or outperforming its sector? \
+A stock down 3% in a sector down 5% is actually holding up.
+8. **Action:** Should I trail stop, take partial profits, cut, or add?
+
+Give a brief thesis status per position (not just "all good"). If approaching \
+a stop or target, state the right move NOW.
+
+If action is needed, propose a trade.
+
+Check next_actions.md ONLY for items tagged [position_check]. Ignore everything else.""",
 
     "morning_scan": """\
 Good morning. This is your daily morning scan at market open.
+Your holding period is days to weeks, occasionally months.
 
-Your primary job right now: find at least ONE actionable trade idea.
-
-Start by checking:
-1. Index benchmarks — use get_index_quote for ^GSPC, ^IXIC, ^DJI to gauge \
+TOP-DOWN FIRST (macro before micro):
+1. Economic calendar — use get_economic_calendar for this week. Flag any \
+FOMC, CPI, NFP, GDP, or other market-moving events. If a major release is \
+today, note it prominently — it overrides all stock-level analysis. Write \
+today's key macro events to next_actions.md tagged [macro_today] so position \
+checks have context without re-calling the API.
+2. Market news — use get_market_news for broad market headlines. Geopolitical \
+events, Fed comments, systemic risks. Top-down context before bottom-up picks.
+3. Index benchmarks — use get_index_quote for ^GSPC, ^IXIC, ^DJI to gauge \
 overall market tone.
-2. Market movers — use get_market_movers to see pre-market gainers/losers.
-3. Industry rotation — use get_industry_performance to spot which industries \
+4. Market movers — use get_market_movers to see pre-market gainers/losers.
+5. Industry rotation — use get_industry_performance to spot which industries \
 are leading today.
-4. Earnings calendar — who reports this week? Use get_earnings_calendar.
-5. Watchlist technicals — run get_technical_indicators (RSI, SMA) on your \
+
+BOTTOM-UP (stock-level):
+6. Insider activity — use get_insider_transactions on your watchlist tickers. \
+Flag any insider buys, especially >$500K. Check if any high-conviction investors \
+(Cohen, Burry, Ackman, Icahn, Einhorn, Loeb, Klarman, Buffett) have new filings. \
+Log notable signals to insider_signals.md.
+7. Earnings calendar — who reports this week? Use get_earnings_calendar.
+8. Watchlist technicals — run get_technical_indicators (RSI, SMA) on your \
 watchlist. Flag overbought/oversold.
-6. Quick prices — use get_fmp_quote to check current prices without broker.
-7. Analyst consensus — use get_analyst_estimates and get_price_target for \
+9. Quick prices — use get_fmp_quote to check current prices without broker.
+10. Peer comparison — use get_stock_peers for any name you're considering. \
+How is it performing vs peers? Relative strength matters.
+11. Analyst consensus — use get_analyst_estimates and get_price_target for \
 any stock you're considering. What does the Street think?
-8. Pre-market moves and news — use get_company_news for watchlist names.
-9. Earnings quality — use get_financial_statements for any recent reporters.
+12. Pre-market moves and news — use get_company_news for watchlist names.
+13. Earnings quality — use get_financial_statements for any recent reporters.
 
-You MUST propose at least one trade suggestion with full rationale, \
-entry/exit levels, and position sizing. Include the technicals and \
-analyst consensus in your rationale. If nothing on the watchlist is \
-compelling, use get_stock_screener to find something worth trading today.
+If you find a genuine edge, propose it with full rationale, entry/exit \
+levels, and position sizing. Include the technicals and analyst consensus \
+in your rationale. A no-trade day is valid — say so with reasoning. \
+Never force a trade to fill a quota. Never day trade. If nothing on the \
+watchlist is compelling, use get_stock_screener to scan for setups worth \
+watching (not forcing a trade on).
 
-After your trade suggestion(s), update your watchlist and journal \
-with today's observations.""",
+After your analysis, update your watchlist and journal with today's observations.
+
+Check next_actions.md for items tagged [morning_scan]. Execute relevant ones \
+and remove completed items. If you notice something that needs follow-up in a \
+future cycle, queue it in next_actions.md.""",
 
     "eod_review": """\
 Market just closed. This is your end-of-day review.
 
-Review today's activity:
-1. How did open positions perform today?
-2. Were any trades executed? How did they go?
-3. What moved the market today and does it change your thesis?
-4. Any mistakes to log?
+What moved the market today:
+1. Sector performance — use get_sector_performance to see today's winners and \
+losers. Was this a rotation day? Risk-on or risk-off?
+2. Economic events — use get_economic_calendar. What macro events hit today? \
+Did CPI/FOMC/NFP drive the action? Note any surprises vs consensus.
+3. Market news — check get_market_news for the day's top stories. What drove \
+the narrative?
+4. Analyst activity — use get_analyst_recommendations on your holdings. \
+Any upgrades, downgrades, or initiations today?
+5. Press releases — use get_press_releases on holdings. Any material \
+announcements you may have missed?
+6. Earnings — if any holding reported today, use get_earnings_transcript \
+to assess management tone and forward guidance.
 
-Update your journal with today's summary. If any positions need \
-adjustment tomorrow, note them. If you learned something, update \
-your strategy notes or mistakes file.
+Review today's positions:
+7. How did open positions perform today?
+8. Were any trades executed? How did they go?
+9. Does today's action change any thesis?
+10. Any mistakes to log?
 
-Do NOT propose new trades — market is closed.""",
+Update your journal with today's summary via append_memory. If any positions need \
+adjustment tomorrow, note them. Log actual mistakes (losses, bad calls) in mistakes.md.
+
+Do NOT propose new trades — market is closed.
+
+Check next_actions.md. Clean up completed or stale items (older than 48 hours). \
+Clean up any [macro_today] items from today's morning scan. \
+Queue anything for tomorrow's morning scan.
+
+Self-evaluation steps:
+11. Call get_trade_history to see any trades closed today.
+12. For each closed trade: compare the outcome to your original thesis. \
+Grade your thesis (A = right for right reasons, B = right but lucky, \
+C = wrong but managed well, F = wrong and costly).
+13. Update track_record.md with the trade results and grades.
+14. Update aggregate stats (win rate, avg win/loss, streak).
+15. If win rate is dropping or losses are clustering, note it. Consider \
+sizing down or tightening criteria in your playbook.
+
+Pattern discovery:
+16. What pattern did you see today? Does it deserve a playbook rule?
+17. What do your A-grade trades share? What do your F-grades share?
+18. If you found a recurring pattern, distill it as a one-liner in \
+playbook.md. Earn rules through experience — not theory.""",
 
     "watchlist_scan": """\
 This is a scheduled watchlist scan. For each watchlist symbol:
 1. Check technicals — use get_technical_indicators for RSI and SMA. \
 Flag any overbought (RSI>70) or oversold (RSI<30) signals.
 2. Quick prices — use get_fmp_quote to check current levels.
-3. Check earnings dates — use get_earnings_calendar to see if any \
+3. Peer comparison — use get_stock_peers to compare performance vs \
+peers. Is this name leading or lagging its peer group?
+4. Insider activity — use get_insider_transactions for each watchlist ticker. \
+Flag any insider buys, especially >$500K. Insider buying = strongest signal.
+5. Dividends — use get_dividends_calendar to check upcoming ex-dividend \
+dates on watchlist names. Relevant for options pricing and stock behavior.
+6. Check earnings dates — use get_earnings_calendar to see if any \
 watchlist names report within the next 7 days.
-4. Check analyst activity — use get_analyst_recommendations to spot \
+7. Check analyst activity — use get_analyst_recommendations to spot \
 recent upgrades or downgrades.
-5. Check price targets — use get_price_target to see upside/downside \
+8. Check price targets — use get_price_target to see upside/downside \
 vs current price.
-6. Financial health — use get_financial_scores to flag deteriorating \
+9. Financial health — use get_financial_scores to flag deteriorating \
 fundamentals (Z-Score, Piotroski).
-7. Smart money — use get_institutional_holdings to see if institutions \
-are accumulating or reducing positions.
 
 Update the watchlist file with your findings. If you find a strong \
-setup, propose a trade. Otherwise just update the watchlist notes.""",
+setup, propose a trade. Otherwise just update the watchlist notes.
+
+Check next_actions.md for items tagged [watchlist_scan]. Execute relevant ones \
+and remove completed items. If you notice something that needs follow-up in a \
+future cycle, queue it in next_actions.md.""",
 
     "weekend_research": """\
 It's the weekend — time for deeper research and reflection.
@@ -115,19 +259,30 @@ the coming week. Any watchlist names reporting?
 7. Deep-dive a few stocks — pull get_financial_statements, \
 get_revenue_segmentation, get_analyst_estimates, get_price_target, \
 and get_basic_financials on promising names
-8. Institutional flow — use get_institutional_holdings to see who's \
-accumulating. Smart money moves matter.
-9. Growth screening — use get_financial_growth to compare growth rates \
+8. Growth screening — use get_financial_growth to compare growth rates \
 across candidates
-10. Management tone — use get_earnings_transcript on stocks you're \
+9. Management tone — use get_earnings_transcript on stocks you're \
 considering to assess forward guidance
-11. Financial health — use get_financial_scores (Z-Score, Piotroski) \
+10. Financial health — use get_financial_scores (Z-Score, Piotroski) \
 to filter for fundamentally strong companies
-12. Update your strategy notes based on recent performance
-13. Plan next week's focus areas
+11. Update your strategy notes based on recent performance
+12. Plan next week's focus areas
+
+Pattern review:
+13. Review track_record.md end to end. What patterns emerge?
+14. What do your A-grade trades share (entry type, sector, conditions, holding period)?
+15. Setups you keep seeing but not trading? Trades you keep forcing?
+16. Are your thesis grades improving over time?
+17. Update strategy.md based on what's actually working — not what should work in theory.
+18. Update playbook.md: add rules earned through results, remove rules that haven't held up.
 
 Take your time. Be thorough. Update your memory files.
-Do NOT propose any trades — markets are closed until Monday.""",
+Review your memory files with list_memory_files. Delete or archive \
+research files older than 2 weeks that are no longer relevant.
+Do NOT propose any trades — markets are closed until Monday.
+
+Check next_actions.md for items tagged [weekend_research]. Execute relevant ones \
+and remove completed items. If you notice something that needs follow-up, queue it.""",
 }
 
 
@@ -178,10 +333,20 @@ async def build_heartbeat_context(
 
     # Pass broker connection status for context builder
     try:
-        from backend.ai.tools.broker import _etrade_client
-        context["broker_connected"] = _etrade_client is not None
+        from backend.ai.tools.broker import is_broker_connected
+        context["broker_connected"] = await is_broker_connected()
     except ImportError:
         context["broker_connected"] = False
+
+    # Inject regime overview for schedules that benefit from it
+    auto_inject = config.get("regime.auto_inject_schedules", ["morning_scan", "eod_review"])
+    if schedule_type in auto_inject:
+        try:
+            regime_overview = await get_regime_overview()
+            if regime_overview:
+                context["regime_overview"] = regime_overview
+        except Exception as e:
+            logger.debug(f"Regime context injection skipped: {e}")
 
     return context
 

@@ -7,7 +7,7 @@ streams results over WebSocket, and tracks usage.
 Features:
 - Exponential backoff on Claude API failure (1m, 2m, 5m, 15m max)
 - Circuit breaker: 5 consecutive failures → pause 1 hour
-- Daily trade suggestion enforcement (morning scan)
+- Position age enrichment (days_held from DB)
 - API spend tracking
 """
 
@@ -117,9 +117,47 @@ class HeartbeatRunner:
                     logger.debug(f"Could not load account data: {e}")
 
                 try:
-                    data["positions"] = await app_state.broker_client.get_positions()
+                    from backend.broker.accounts import AccountOperations
+                    from backend.ai.tools.broker import _account_id_key
+                    if _account_id_key:
+                        ops = AccountOperations(app_state.broker_client)
+                        portfolio = await ops.get_portfolio(_account_id_key)
+                        data["positions"] = [
+                            {
+                                "symbol": p.symbol,
+                                "quantity": float(p.quantity),
+                                "current_price": float(p.current_price),
+                                "avg_cost": float(p.average_cost),
+                                "unrealized_pnl": float(p.pnl),
+                                "pnl_percent": float(p.pnl_percent),
+                                "market_value": float(p.market_value),
+                                "day_pnl": float(p.day_pnl),
+                            }
+                            for p in portfolio.positions
+                        ]
                 except Exception as e:
                     logger.debug(f"Could not load positions: {e}")
+
+                # Enrich positions with days_held from DB
+                if "positions" in data and data["positions"]:
+                    try:
+                        from backend.db.connection import get_db
+                        from backend.db.repositories.position_repo import PositionRepository
+                        async with get_db() as session:
+                            repo = PositionRepository(session)
+                            db_positions = await repo.get_open()
+                            ages = {}
+                            now = datetime.now(timezone.utc)
+                            for p in db_positions:
+                                if p.opened_at:
+                                    opened = p.opened_at if p.opened_at.tzinfo else p.opened_at.replace(tzinfo=timezone.utc)
+                                    ages[p.symbol] = (now - opened).days
+                            for pos in data["positions"]:
+                                sym = pos.get("symbol")
+                                if sym and sym in ages:
+                                    pos["days_held"] = ages[sym]
+                    except Exception as e:
+                        logger.debug(f"Could not enrich position ages: {e}")
 
             # Market status — use calendar directly (quote_provider has no get_market_status)
             try:
@@ -165,7 +203,9 @@ class HeartbeatRunner:
         # Build current snapshot: symbol → current_price
         current_snapshot: dict[str, float] = {}
         for pos in positions:
-            current_snapshot[pos.symbol] = float(pos.current_price)
+            sym = pos["symbol"] if isinstance(pos, dict) else pos.symbol
+            price = pos["current_price"] if isinstance(pos, dict) else pos.current_price
+            current_snapshot[sym] = float(price)
 
         # First check ever → always run
         if self._last_position_snapshot is None:
@@ -288,18 +328,15 @@ class HeartbeatRunner:
             suggestions_found=suggestions_found,
         )
 
-        # Morning scan enforcement: must produce at least one suggestion
-        if schedule_type == "morning_scan" and suggestions_found == 0:
-            logger.info("Morning scan produced no suggestions, re-prompting...")
-            result = await self._reprompt_for_suggestion(context, on_event)
-            if result:
-                extra_suggestions = self._count_suggestions(result)
-                self._tracker.record_cycle(
-                    schedule_type="morning_scan_retry",
-                    input_tokens=result.usage.get("input_tokens", 0),
-                    output_tokens=result.usage.get("output_tokens", 0),
-                    suggestions_found=extra_suggestions,
-                )
+        # Log suggestion count (no enforcement — no-trade days are valid)
+        if schedule_type == "morning_scan":
+            if suggestions_found > 0:
+                logger.info(f"Morning scan: {suggestions_found} suggestion(s)")
+            else:
+                logger.info("Morning scan: no-trade day")
+
+        # Write cycle summary for cross-cycle continuity
+        self._write_cycle_summary(schedule_type, result)
 
         # Broadcast completion
         await self._broadcast("heartbeat", {
@@ -321,6 +358,53 @@ class HeartbeatRunner:
 
         return result
 
+    def _write_cycle_summary(self, schedule_type: str, result: AgentResult) -> None:
+        """Write a machine-generated summary of this cycle for the next one."""
+        from backend.heartbeat.memory_loader import MEMORY_DIR, ensure_memory_directory
+        ensure_memory_directory()
+
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+        # Extract trade proposals and memory writes from events
+        proposals: list[str] = []
+        memory_writes: list[str] = []
+        for event in result.events:
+            if event.tool_name == "place_order" and event.type == "tool_start":
+                inp = event.data.get("input", {})
+                ticker = inp.get("ticker", "?")
+                action = inp.get("action", "?")
+                qty = inp.get("quantity", "?")
+                proposals.append(f"  - {action} {qty} {ticker}")
+            if event.tool_name in ("write_memory", "append_memory") and event.type == "tool_start":
+                inp = event.data.get("input", {})
+                file_path = inp.get("file_path", "?")
+                memory_writes.append(file_path)
+
+        lines = [
+            "# Last Cycle Summary",
+            f"- **Type:** {schedule_type}",
+            f"- **Time:** {now}",
+            f"- **Tools used:** {', '.join(result.tools_called[:15])}",
+        ]
+
+        if proposals:
+            lines.append("- **Trade proposals:**")
+            lines.extend(proposals)
+
+        if memory_writes:
+            lines.append(f"- **Memory updated:** {', '.join(sorted(set(memory_writes)))}")
+
+        # Response preview (cap at 600 chars)
+        preview = (result.response or "")[:600]
+        if preview:
+            lines.append(f"\n**Summary:**\n{preview}")
+
+        path = MEMORY_DIR / "last_cycle.md"
+        try:
+            path.write_text("\n".join(lines), encoding="utf-8")
+        except OSError:
+            logger.warning("Failed to write last_cycle.md")
+
     async def _run_with_backoff(
         self,
         schedule_type: str,
@@ -332,9 +416,13 @@ class HeartbeatRunner:
         last_error = None
 
         # Only include broker tools when broker is authenticated
-        from backend.ai.tools.broker import _etrade_client
-        broker_ok = _etrade_client is not None
+        from backend.ai.tools.broker import is_broker_connected
+        broker_ok = await is_broker_connected()
         tools, tool_executors = get_tools_for_schedule(schedule_type, broker_connected=broker_ok)
+
+        # Get approval gate so heartbeat trades go through supervised confirmation
+        from backend.main import app_state
+        approval_gate = getattr(app_state, "approval_gate", None)
 
         # Extended thinking for deep analysis schedules
         budget = THINKING_BUDGET.get(schedule_type, 0)
@@ -353,6 +441,7 @@ class HeartbeatRunner:
                     tools=tools,
                     tool_executors=tool_executors,
                     on_event=on_event,
+                    approval_gate=approval_gate,
                     **thinking_kwargs,
                 )
 
@@ -390,40 +479,6 @@ class HeartbeatRunner:
             "heartbeat": True,
         })
         return None
-
-    async def _reprompt_for_suggestion(
-        self,
-        context: dict,
-        on_event,
-    ) -> AgentResult | None:
-        """Re-prompt after a morning scan with no suggestions."""
-        reprompt = (
-            "[Heartbeat: morning_scan_retry]\n\n"
-            "Your morning scan did not include a trade suggestion. "
-            "You must propose at least ONE trade idea per day. "
-            "Look harder — check pre-market movers, recent earnings, "
-            "technical breakouts, sector momentum. "
-            "Propose a trade with full rationale, entry, stop, and target."
-        )
-
-        # Only include broker tools when broker is authenticated
-        from backend.ai.tools.broker import _etrade_client
-        broker_ok = _etrade_client is not None
-        tools, tool_executors = get_available_tools(broker_connected=broker_ok)
-
-        try:
-            result = await run_agent(
-                user_message=reprompt,
-                conversation_history=[],
-                context=context,
-                tools=tools,
-                tool_executors=tool_executors,
-                on_event=on_event,
-            )
-            return result
-        except Exception as e:
-            logger.error(f"Morning scan retry also failed: {e}")
-            return None
 
     @staticmethod
     def _count_suggestions(result: AgentResult) -> int:

@@ -2,7 +2,7 @@
 Woden v2 — Dynamic Context Builder
 
 Assembles the context section injected into the system prompt on every call.
-Keeps output concise (~1500 tokens max) so the full prompt stays under 4000.
+Keeps output concise so the system prompt stays lean.
 """
 
 from __future__ import annotations
@@ -59,8 +59,9 @@ async def build_agent_context(
     if not broker_connected:
         sections.append(
             "**Broker:** NOT CONNECTED — E*Trade authentication required. "
-            "Broker tools unavailable. FMP research tools (news, financials, "
-            "technicals, quotes, screener) are active."
+            "Broker tools are unavailable until authenticated. FMP research tools are active. "
+            "If the user sends a short alphanumeric code (e.g. \"ISYME\"), it is likely "
+            "an E*Trade verification code — call `reauthenticate_etrade(verifier_code=...)` to complete auth."
         )
 
     # -- Account & sizing --
@@ -88,25 +89,35 @@ async def build_agent_context(
             f"**Earlier conversation (summary)**\n{conversation_summary}"
         )
 
-    # -- Memory: watchlist, strategy, journal --
+    # -- Memory: manifest + playbook + watchlist --
+    manifest = _build_memory_manifest(MEMORY_DIR)
+    if manifest:
+        sections.append(manifest)
+
     if memory_files:
-        watchlist = _extract_memory(memory_files, "watchlist")
+        playbook = memory_files.get("playbook.md", "").strip()
+        if playbook:
+            if len(playbook) > 800:
+                playbook = playbook[:800] + "\n..."
+            sections.append(f"**Playbook**\n{playbook}")
+
+        watchlist = memory_files.get("watchlist.md", "").strip()
         if watchlist:
+            if len(watchlist) > 300:
+                watchlist = watchlist[:300] + "\n..."
             sections.append(f"**Watchlist**\n{watchlist}")
 
-        strategy = _extract_memory(memory_files, "strategy")
-        if strategy:
-            # Truncate to ~400 chars to save tokens
-            if len(strategy) > 400:
-                strategy = strategy[:400] + "\n..."
-            sections.append(f"**Strategy**\n{strategy}")
+        next_actions = memory_files.get("next_actions.md", "").strip()
+        if next_actions and len(next_actions) > 30:  # skip if just the header
+            if len(next_actions) > 500:
+                next_actions = next_actions[:500] + "\n..."
+            sections.append(f"**Next Actions**\n{next_actions}")
 
-        journal = _extract_memory(memory_files, "journal")
-        if journal:
-            # Truncate journal to last ~500 chars to save tokens
-            if len(journal) > 500:
-                journal = "...\n" + journal[-500:]
-            sections.append(f"**Recent journal**\n{journal}")
+        last_cycle = memory_files.get("last_cycle.md", "").strip()
+        if last_cycle and len(last_cycle) > 30:
+            if len(last_cycle) > 500:
+                last_cycle = last_cycle[:500] + "\n..."
+            sections.append(f"**Previous Cycle**\n{last_cycle}")
 
     return "\n\n".join(sections)
 
@@ -207,6 +218,9 @@ def _build_positions_section(positions: list[dict[str, Any]]) -> str:
             line += f" (now ${cur:.2f})"
         if pnl is not None:
             line += f" | P&L: ${pnl:+,.2f}"
+        days = p.get("days_held")
+        if days is not None:
+            line += f" | held {days}d"
         lines.append(line)
 
     return "\n".join(lines)
@@ -220,12 +234,52 @@ def _build_pnl_section(recent_pnl: float) -> str:
     return f"**Recent P&L:** ${recent_pnl:+,.2f}\n_{tone}_"
 
 
-def _extract_memory(memory_files: dict[str, str], keyword: str) -> str | None:
-    """Find the first memory file whose path contains the keyword."""
-    for path, content in memory_files.items():
-        if keyword.lower() in path.lower() and content.strip():
-            return content.strip()
-    return None
+def _build_memory_manifest(memory_dir: Path) -> str | None:
+    """Build a lightweight manifest of all memory files (name + first heading + size).
+
+    This is always included in context so Woden knows what's on disk
+    without reading every file.
+    """
+    if not memory_dir.exists():
+        return None
+
+    entries: list[str] = []
+    total_size = 0
+    for md_file in sorted(memory_dir.rglob("*.md")):
+        rel = md_file.relative_to(memory_dir).as_posix()
+        size = md_file.stat().st_size
+        total_size += size
+
+        # Extract first heading as description
+        heading = ""
+        try:
+            for line in md_file.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    heading = stripped.lstrip("#").strip()
+                    break
+        except OSError:
+            pass
+
+        size_str = _format_size(size)
+        if heading:
+            entries.append(f"  {rel} ({size_str}) — \"{heading}\"")
+        else:
+            entries.append(f"  {rel} ({size_str})")
+
+    if not entries:
+        return None
+
+    total_str = _format_size(total_size)
+    header = f"**Memory Bank** ({len(entries)} files, {total_str})"
+    return header + "\n" + "\n".join(entries)
+
+
+def _format_size(size_bytes: int) -> str:
+    """Format byte count as human-readable string."""
+    if size_bytes < 1024:
+        return f"{size_bytes}B"
+    return f"{size_bytes / 1024:.1f}KB"
 
 
 # ---------------------------------------------------------------------------
@@ -234,21 +288,21 @@ def _extract_memory(memory_files: dict[str, str], keyword: str) -> str | None:
 
 
 def load_memory_files(directory: Path | None = None) -> dict[str, str]:
-    """
-    Read all .md files from Woden's memory directory.
+    """Load the always-in-context memory files (playbook + watchlist).
 
-    Returns:
-        Dict of relative_path -> file content.
+    All other memory access is via tools (search_memory, read_memory, etc.).
     """
     memory_dir = directory or MEMORY_DIR
     if not memory_dir.exists():
         return {}
 
     files: dict[str, str] = {}
-    for md_file in sorted(memory_dir.glob("*.md")):
-        try:
-            files[md_file.name] = md_file.read_text()
-        except OSError:
-            continue
+    for name in ("playbook.md", "watchlist.md"):
+        path = memory_dir / name
+        if path.exists():
+            try:
+                files[name] = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
 
     return files

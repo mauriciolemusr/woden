@@ -6,6 +6,7 @@ import { BrokerAuthBanner } from '@/components/auth/BrokerAuthBanner';
 import { ConversationFeed } from '@/components/chat/ConversationFeed';
 import { ChatInput } from '@/components/chat/ChatInput';
 import { SettingsPanel } from '@/components/settings/SettingsPanel';
+import DashboardGrid from '@/components/dashboard/DashboardGrid';
 import { useChat } from '@/hooks/useChat';
 import { useFirstRun } from '@/hooks/useFirstRun';
 import { useTradeStore } from '@/stores/tradeStore';
@@ -47,8 +48,15 @@ export default function HomeClient() {
     <div className="flex h-screen flex-col bg-woden-bg">
       <StatusLine connectionState={connectionState} />
       <BrokerAuthBanner />
-      <ConversationFeed onTradeApprove={handleTradeApprove} onTradeReject={handleTradeReject} />
-      <ChatInput onSend={handleSend} />
+      <div className="flex flex-1 min-h-0 flex-col lg:flex-row">
+        {/* Left: Chat (1/3) */}
+        <div className="flex w-full lg:w-1/3 flex-col border-r border-woden-border">
+          <ConversationFeed onTradeApprove={handleTradeApprove} onTradeReject={handleTradeReject} />
+          <ChatInput onSend={handleSend} />
+        </div>
+        {/* Right: Dashboard (2/3) */}
+        <DashboardGrid />
+      </div>
       <SettingsPanel />
     </div>
   );

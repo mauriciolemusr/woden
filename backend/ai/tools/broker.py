@@ -28,6 +28,21 @@ _etrade_client: ETradeClient | None = None
 _account_id_key: str | None = None
 
 
+async def is_broker_connected() -> bool:
+    """Check broker connectivity: singleton first, then token store fallback."""
+    if _etrade_client is not None:
+        return True
+    # Tokens may be valid but client not initialized (e.g., after re-auth)
+    try:
+        from backend.api.auth_router import _auth_state
+        info = await _auth_state.token_store.get_token_info()
+        if info and not info.get("is_expired"):
+            return True  # Tokens valid — don't trigger re-auth
+    except Exception:
+        pass
+    return False
+
+
 def configure(client: ETradeClient, account_id_key: str) -> None:
     """Wire the broker tools to an authenticated ETradeClient and account."""
     global _etrade_client, _account_id_key
@@ -89,9 +104,9 @@ GET_ACCOUNT_BALANCE_SCHEMA: dict[str, Any] = {
 PLACE_ORDER_SCHEMA: dict[str, Any] = {
     "name": "place_order",
     "description": (
-        "Place a stock order. Supports market, limit, stop, stop_limit, and trailing_stop orders. "
-        "This will go through the approval gate — the user must confirm before execution. "
-        "Returns a pending_approval status."
+        "Place an equity/stock order (buy, sell, short, cover). For options use place_option_order. "
+        "Supports market, limit, stop, stop_limit, and trailing_stop orders. "
+        "Goes through the approval gate — the user must confirm before execution."
     ),
     "input_schema": {
         "type": "object",
@@ -274,11 +289,80 @@ CANCEL_ORDER_SCHEMA: dict[str, Any] = {
     },
 }
 
+PLACE_OPTION_ORDER_SCHEMA: dict[str, Any] = {
+    "name": "place_option_order",
+    "description": (
+        "Place an option order (open or close). Supports calls and puts. "
+        "Use get_option_chain to find strikes/expiries first. "
+        "buy_open opens a long, sell_close closes it. sell_open writes/shorts, buy_close closes a short. "
+        "Goes through the approval gate — the user must confirm before execution."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "symbol": {
+                "type": "string",
+                "description": "Underlying stock ticker symbol (e.g. AAPL)",
+            },
+            "call_put": {
+                "type": "string",
+                "enum": ["call", "put"],
+                "description": "Option type: call or put",
+            },
+            "expiry_year": {
+                "type": "integer",
+                "description": "Expiration year (e.g. 2026)",
+            },
+            "expiry_month": {
+                "type": "integer",
+                "description": "Expiration month (1-12)",
+            },
+            "expiry_day": {
+                "type": "integer",
+                "description": "Expiration day of month",
+            },
+            "strike_price": {
+                "type": "number",
+                "description": "Strike price",
+            },
+            "action": {
+                "type": "string",
+                "enum": ["buy_open", "sell_close", "buy_close", "sell_open"],
+                "description": "Option action: buy_open (open long), sell_close (close long), sell_open (write/short), buy_close (close short)",
+            },
+            "quantity": {
+                "type": "integer",
+                "description": "Number of contracts",
+            },
+            "order_type": {
+                "type": "string",
+                "enum": ["market", "limit", "stop", "stop_limit"],
+                "description": "Order type",
+            },
+            "limit_price": {
+                "type": "number",
+                "description": "Limit price (required for limit and stop_limit orders)",
+            },
+            "stop_price": {
+                "type": "number",
+                "description": "Stop/trigger price (required for stop and stop_limit orders)",
+            },
+            "duration": {
+                "type": "string",
+                "enum": ["day", "gtc"],
+                "description": "Time in force (default: day)",
+            },
+        },
+        "required": ["symbol", "call_put", "expiry_year", "expiry_month", "expiry_day", "strike_price", "action", "quantity", "order_type"],
+    },
+}
+
 BROKER_TOOL_SCHEMAS = [
     GET_QUOTE_SCHEMA,
     GET_POSITIONS_SCHEMA,
     GET_ACCOUNT_BALANCE_SCHEMA,
     PLACE_ORDER_SCHEMA,
+    PLACE_OPTION_ORDER_SCHEMA,
     GET_ORDER_HISTORY_SCHEMA,
     GET_TRANSACTIONS_SCHEMA,
     GET_OPTION_CHAIN_SCHEMA,
@@ -365,15 +449,20 @@ async def execute_get_account_balance(input: dict) -> dict:
 
 async def execute_place_order(input: dict) -> dict:
     """
-    Build an order and return pending_approval status.
+    Build an equity order and execute it via E*Trade preview+place.
 
-    The agent loop in agent.py detects {"status": "pending_approval"}
-    and pauses execution until the user confirms.
+    This runs AFTER the approval gate in agent.py has already obtained
+    user confirmation. It previews then places the order with E*Trade.
     """
+    from decimal import Decimal
+
+    client = _require_client()
+    account = _require_account()
+
     ticker = input["ticker"].upper().strip()
     action = input["action"].lower()
     quantity = int(input["quantity"])
-    order_type = input["order_type"].lower()
+    order_type_str = input["order_type"].lower()
     limit_price = input.get("limit_price")
     stop_price = input.get("stop_price")
     duration = input.get("duration", "day").lower()
@@ -386,22 +475,140 @@ async def execute_place_order(input: dict) -> dict:
     }
     side = side_map.get(action, OrderSide.BUY)
 
-    order_data = {
-        "ticker": ticker,
-        "action": action,
-        "quantity": quantity,
-        "order_type": order_type,
-        "limit_price": limit_price,
-        "stop_price": stop_price,
-        "duration": duration,
-        "side": side.value,
+    ot_map = {
+        "market": OrderType.MARKET,
+        "limit": OrderType.LIMIT,
+        "stop": OrderType.STOP,
+        "stop_limit": OrderType.STOP_LIMIT,
+        "trailing_stop": OrderType.TRAILING_STOP,
+    }
+    dur_map = {
+        "day": OrderDuration.DAY,
+        "gtc": OrderDuration.GTC,
+        "ioc": OrderDuration.IOC,
+        "fok": OrderDuration.FOK,
     }
 
-    # Return pending_approval — agent.py will pause and wait for user
-    return {
-        "status": "pending_approval",
-        "order": order_data,
+    order = OrderRequest(
+        symbol=ticker,
+        quantity=quantity,
+        side=side,
+        order_type=ot_map.get(order_type_str, OrderType.MARKET),
+        duration=dur_map.get(duration, OrderDuration.DAY),
+        limit_price=Decimal(str(limit_price)) if limit_price is not None else None,
+        stop_price=Decimal(str(stop_price)) if stop_price is not None else None,
+        security_type="EQ",
+    )
+
+    errors = order.validate()
+    if errors:
+        return {"error": f"Invalid order: {', '.join(errors)}"}
+
+    ops = OrderOperations(client)
+    try:
+        result = await ops.preview_and_place(account, order)
+        return {
+            "status": "filled" if result.status == "EXECUTED" else "submitted",
+            "order_id": result.order_id,
+            "symbol": result.symbol,
+            "action": action,
+            "quantity": result.quantity,
+            "price_type": result.price_type,
+            "limit_price": float(result.limit_price) if result.limit_price else None,
+            "stop_price": float(result.stop_price) if result.stop_price else None,
+            "message": result.message or f"Order placed: {action} {quantity} {ticker}",
+        }
+    except Exception as e:
+        logger.error(f"Order execution failed for {ticker}: {e}")
+        return {"error": f"Order execution failed: {e}"}
+
+
+async def execute_place_option_order(input: dict) -> dict:
+    """
+    Build an option order and execute it via E*Trade preview+place.
+
+    This runs AFTER the approval gate in agent.py has already obtained
+    user confirmation.
+    """
+    from decimal import Decimal
+
+    client = _require_client()
+    account = _require_account()
+
+    symbol = input["symbol"].upper().strip()
+    call_put = input["call_put"].upper()  # "CALL" or "PUT"
+    expiry_year = int(input["expiry_year"])
+    expiry_month = int(input["expiry_month"])
+    expiry_day = int(input["expiry_day"])
+    strike_price = float(input["strike_price"])
+    action = input["action"].lower()
+    quantity = int(input["quantity"])
+    order_type_str = input["order_type"].lower()
+    limit_price = input.get("limit_price")
+    stop_price = input.get("stop_price")
+    duration = input.get("duration", "day").lower()
+
+    side_map = {
+        "buy_open": OrderSide.BUY_OPEN,
+        "sell_close": OrderSide.SELL_CLOSE,
+        "buy_close": OrderSide.BUY_CLOSE,
+        "sell_open": OrderSide.SELL_OPEN,
     }
+    side = side_map.get(action)
+    if side is None:
+        return {"error": f"Invalid option action: {action}"}
+
+    ot_map = {
+        "market": OrderType.MARKET,
+        "limit": OrderType.LIMIT,
+        "stop": OrderType.STOP,
+        "stop_limit": OrderType.STOP_LIMIT,
+    }
+    dur_map = {
+        "day": OrderDuration.DAY,
+        "gtc": OrderDuration.GTC,
+    }
+
+    order = OrderRequest(
+        symbol=symbol,
+        quantity=quantity,
+        side=side,
+        order_type=ot_map.get(order_type_str, OrderType.MARKET),
+        duration=dur_map.get(duration, OrderDuration.DAY),
+        limit_price=Decimal(str(limit_price)) if limit_price is not None else None,
+        stop_price=Decimal(str(stop_price)) if stop_price is not None else None,
+        security_type="OPTN",
+        call_put=call_put,
+        expiry_year=expiry_year,
+        expiry_month=expiry_month,
+        expiry_day=expiry_day,
+        strike_price=strike_price,
+    )
+
+    errors = order.validate()
+    if errors:
+        return {"error": f"Invalid option order: {', '.join(errors)}"}
+
+    ops = OrderOperations(client)
+    try:
+        result = await ops.preview_and_place(account, order)
+        return {
+            "status": "filled" if result.status == "EXECUTED" else "submitted",
+            "order_id": result.order_id,
+            "symbol": symbol,
+            "call_put": call_put.lower(),
+            "strike_price": strike_price,
+            "expiry": f"{expiry_year}-{expiry_month:02d}-{expiry_day:02d}",
+            "action": action,
+            "quantity": result.quantity,
+            "price_type": result.price_type,
+            "limit_price": float(result.limit_price) if result.limit_price else None,
+            "stop_price": float(result.stop_price) if result.stop_price else None,
+            "message": result.message or f"Option order placed: {action} {quantity} {symbol} ${strike_price} {call_put}",
+        }
+    except Exception as e:
+        logger.error(f"Option order execution failed for {symbol}: {e}")
+        return {"error": f"Option order execution failed: {e}"}
 
 
 async def execute_get_order_history(input: dict) -> dict:
@@ -632,6 +839,7 @@ BROKER_TOOL_EXECUTORS: dict[str, Any] = {
     "get_positions": execute_get_positions,
     "get_account_balance": execute_get_account_balance,
     "place_order": execute_place_order,
+    "place_option_order": execute_place_option_order,
     "get_order_history": execute_get_order_history,
     "get_transactions": execute_get_transactions,
     "get_option_chain": execute_get_option_chain,

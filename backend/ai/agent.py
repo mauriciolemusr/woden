@@ -29,12 +29,12 @@ MAX_TOOL_ITERATIONS = 10
 MAX_TOOL_RESULT_CHARS = 8000
 
 # Tools whose successful execution triggers a post-trade memory update
-TRADE_EXECUTION_TOOLS: set[str] = {"place_order"}
+TRADE_EXECUTION_TOOLS: set[str] = {"place_order", "place_option_order"}
 
 # Tools that already deliver the response to the user (e.g. via WhatsApp).
 # When these are the last tool in an iteration, skip the follow-up Claude call
 # to avoid a redundant chat reply.
-TERMINAL_TOOLS: set[str] = {"send_whatsapp_message"}
+TERMINAL_TOOLS: set[str] = {"send_telegram_message"}
 
 
 @dataclass
@@ -148,11 +148,14 @@ async def run_agent(
                 )
                 messages = _trim_preserving_tool_loop(messages)
 
+        iter_tool_choice = None
+
         try:
             response: ClaudeResponse = await client.send_messages(
                 system_prompt=system_prompt,
                 messages=messages,
                 tools=tools if tools else None,
+                tool_choice=iter_tool_choice,
                 thinking=thinking_config,
             )
         except ClaudeContextOverflowError:
@@ -162,6 +165,7 @@ async def run_agent(
                 system_prompt=system_prompt,
                 messages=messages,
                 tools=tools if tools else None,
+                tool_choice=iter_tool_choice,
                 thinking=thinking_config,
             )
 
@@ -270,7 +274,7 @@ async def run_agent(
                 "content": result_content,
             })
 
-        # If a terminal tool (e.g. send_whatsapp_message) was called this
+        # If a terminal tool (e.g. send_telegram_message) was called this
         # iteration, the response was already delivered to the user externally.
         # Skip the follow-up Claude call to avoid a redundant chat reply.
         iteration_tools = {tc.name for tc in response.tool_calls}
@@ -425,6 +429,7 @@ async def post_trade_memory_update(
     tool_executors: dict[str, Callable[..., Awaitable]],
     on_event: Callable[[AgentEvent], Awaitable[None]] | None = None,
     client: ClaudeClient | None = None,
+    approval_gate: ApprovalGate | None = None,
 ) -> AgentResult | None:
     """
     Post-trade hook: prompt the agent to reflect and update memory.
@@ -447,6 +452,7 @@ async def post_trade_memory_update(
         tool_executors: Tool executor map.
         on_event: Event streaming callback.
         client: ClaudeClient instance.
+        approval_gate: ApprovalGate instance (defense in depth).
 
     Returns:
         AgentResult from the reflection turn, or None if skipped.
@@ -468,4 +474,5 @@ async def post_trade_memory_update(
         tool_executors=tool_executors,
         on_event=on_event,
         client=client,
+        approval_gate=approval_gate,
     )

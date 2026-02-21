@@ -16,10 +16,22 @@ logger = logging.getLogger(__name__)
 
 USAGE_FILE = Path("data/heartbeat_api_usage.json")
 
-# Anthropic pricing (per million tokens) — claude-sonnet-4-20250514
-# These are rough estimates; adjust as pricing changes.
-INPUT_COST_PER_MILLION = 3.00
-OUTPUT_COST_PER_MILLION = 15.00
+# Anthropic pricing (per million tokens) by model family
+_MODEL_PRICING: dict[str, tuple[float, float]] = {
+    "claude-opus-4": (5.00, 25.00),
+    "claude-sonnet-4": (3.00, 15.00),
+    "claude-haiku-4": (0.80, 4.00),
+}
+
+
+def _get_pricing() -> tuple[float, float]:
+    """Return (input_cost, output_cost) per million tokens for the configured model."""
+    from backend.config import config
+    model = config.get("claude.model", "claude-sonnet-4-20250514")
+    for prefix, pricing in _MODEL_PRICING.items():
+        if model.startswith(prefix):
+            return pricing
+    return (3.00, 15.00)  # fallback to Sonnet
 
 
 class DailyTracker:
@@ -99,10 +111,11 @@ class DailyTracker:
         day["heartbeat_cycles"] += 1
         day["suggestions_count"] += suggestions_found
 
-        # Estimate cost
+        # Estimate cost using configured model's pricing
+        input_rate, output_rate = _get_pricing()
         cost = (
-            (input_tokens / 1_000_000) * INPUT_COST_PER_MILLION
-            + (output_tokens / 1_000_000) * OUTPUT_COST_PER_MILLION
+            (input_tokens / 1_000_000) * input_rate
+            + (output_tokens / 1_000_000) * output_rate
         )
         day["estimated_cost_usd"] += cost
 

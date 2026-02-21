@@ -1,7 +1,7 @@
 """
 Woden Messaging Module
 
-Provides messaging integration for WhatsApp, Discord, and Telegram
+Provides messaging integration for Telegram, WhatsApp, and Discord
 through a WebSocket connection to the TypeScript gateway.
 """
 
@@ -32,8 +32,8 @@ from .formatters import (
     format_error_message,
     format_for_platform
 )
-from .whatsapp_handler import WhatsAppConfirmationRouter
-from .alert_service import WhatsAppAlertService
+from .confirmation_handler import ConfirmationRouter
+from .alert_service import TelegramAlertService
 
 __all__ = [
     # Router
@@ -50,9 +50,9 @@ __all__ = [
     "UserSession",
     "NotificationPreferences",
 
-    # WhatsApp handler
-    "WhatsAppConfirmationRouter",
-    "WhatsAppAlertService",
+    # Confirmation handler
+    "ConfirmationRouter",
+    "TelegramAlertService",
 
     # Formatters
     "format_trade_proposal",

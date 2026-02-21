@@ -194,6 +194,9 @@ class Gateway {
           );
           await this.telegramBot.start();
           logger.info('Telegram bot started');
+
+          // Wire Telegram bot into API server for health reporting
+          this.apiServer?.setTelegramBot(this.telegramBot);
         }
       }
 

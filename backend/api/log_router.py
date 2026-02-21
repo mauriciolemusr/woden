@@ -2,14 +2,19 @@
 Woden Trading Assistant - Log Router API
 
 REST API endpoints for log retrieval and filtering.
+Reads activity from conversation_messages (tool calls, heartbeats, etc.).
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from enum import Enum
 import logging
 
-from fastapi import APIRouter, HTTPException, Depends, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
+from sqlalchemy import select, desc, func
+
+from backend.db.connection import get_db
+from backend.db.models.conversation import ConversationMessageModel
 
 
 logger = logging.getLogger(__name__)
@@ -95,18 +100,56 @@ class LogEntry:
         self.proposal_id = proposal_id
 
 
+_TOOL_CATEGORY_MAP = {
+    "read_memory": "ai",
+    "write_memory": "ai",
+    "search_memory": "ai",
+    "append_memory": "ai",
+    "get_positions": "broker",
+    "get_quote": "broker",
+    "place_order": "broker",
+    "get_account_balance": "broker",
+    "get_order_history": "broker",
+    "get_transactions": "broker",
+    "get_option_chain": "broker",
+    "get_option_expiry_dates": "broker",
+    "lookup_symbol": "broker",
+    "cancel_order": "broker",
+    "reauthenticate_etrade": "broker",
+    "send_telegram_message": "messaging",
+}
+
+
+def _categorize_tools(tool_names: list[str]) -> str:
+    """Pick the most specific category from a list of tool names."""
+    cats = {_TOOL_CATEGORY_MAP.get(t, "system") for t in tool_names}
+    for priority in ("broker", "messaging", "ai"):
+        if priority in cats:
+            return priority
+    return "system"
+
+
+def _level_from_message_type(message_type: str) -> str:
+    if message_type == "heartbeat":
+        return "info"
+    if message_type == "error":
+        return "error"
+    return "info"
+
+
+def _build_message(tool_names: list[str], content: str | None, message_type: str) -> str:
+    """Build a human-readable summary for the log entry."""
+    if tool_names:
+        return f"Called: {', '.join(tool_names)}"
+    if content and len(content) > 120:
+        return content[:120] + "…"
+    return content or message_type
+
+
 class LogProvider:
     """
-    Log provider that aggregates logs from various sources.
-
-    In a full implementation, this would integrate with:
-    - Python logging handlers
-    - Audit hash chain
-    - File-based logs
+    Log provider that reads activity from conversation_messages.
     """
-
-    def __init__(self):
-        self._logs: list[LogEntry] = []
 
     async def get_logs(
         self,
@@ -118,86 +161,79 @@ class LogProvider:
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[LogEntry], int]:
-        """
-        Get logs with optional filtering.
-
-        Returns tuple of (logs, total_count).
-        """
-        # In production, this would query actual log sources
-        # For now, try to get logs from the audit logger if available
+        """Query conversation_messages for assistant actions."""
         try:
-            from backend.audit.logger import get_audit_logger
-            audit_logger = get_audit_logger()
-            audit_entries = await audit_logger.get_latest_entries(count=500)
-
-            # Convert audit entries to log entries
-            self._logs = []
-            for entry in audit_entries:
-                log_entry = LogEntry(
-                    id=entry.hash[:12] if hasattr(entry, 'hash') else str(entry.sequence_number),
-                    timestamp=entry.timestamp,
-                    level=entry.data.get("level", "info") if hasattr(entry, 'data') else "info",
-                    category=self._map_event_type_to_category(entry.event_type.value if hasattr(entry.event_type, 'value') else str(entry.event_type)),
-                    message=entry.data.get("message", str(entry.event_type)) if hasattr(entry, 'data') else str(entry.event_type),
-                    source=entry.actor if hasattr(entry, 'actor') else None,
-                    details=entry.data if hasattr(entry, 'data') else None,
-                    trade_id=entry.data.get("trade_id") if hasattr(entry, 'data') else None,
-                    proposal_id=entry.data.get("proposal_id") if hasattr(entry, 'data') else None,
+            async with get_db() as session:
+                # Base: assistant messages with tool_calls, or heartbeat messages
+                query = (
+                    select(ConversationMessageModel)
+                    .where(
+                        ConversationMessageModel.role == "assistant",
+                    )
+                    .where(
+                        (ConversationMessageModel.tool_calls.isnot(None))
+                        | (ConversationMessageModel.message_type == "heartbeat")
+                    )
                 )
-                self._logs.append(log_entry)
-        except (RuntimeError, ImportError):
-            # Audit logger not initialized - return empty or sample data
-            pass
 
-        # Apply filters
-        filtered = self._logs
+                if start_time:
+                    query = query.where(ConversationMessageModel.created_at >= start_time)
+                if end_time:
+                    query = query.where(ConversationMessageModel.created_at <= end_time)
 
-        if level:
-            filtered = [l for l in filtered if l.level.lower() == level.value]
+                # Count before pagination
+                count_q = select(func.count()).select_from(query.subquery())
+                total = (await session.execute(count_q)).scalar() or 0
 
-        if category and category != LogCategory.ALL:
-            filtered = [l for l in filtered if l.category.lower() == category.value]
+                query = query.order_by(desc(ConversationMessageModel.created_at))
+                query = query.offset(offset).limit(limit)
 
-        if start_time:
-            filtered = [l for l in filtered if l.timestamp >= start_time]
+                result = await session.execute(query)
+                messages = result.scalars().all()
+        except Exception as e:
+            logger.warning(f"Failed to query conversation_messages: {e}")
+            return [], 0
 
-        if end_time:
-            filtered = [l for l in filtered if l.timestamp <= end_time]
+        entries: list[LogEntry] = []
+        for msg in messages:
+            tool_names: list[str] = []
+            if msg.tool_calls and isinstance(msg.tool_calls, dict):
+                tool_names = msg.tool_calls.get("tools", [])
+            elif msg.tool_calls and isinstance(msg.tool_calls, list):
+                tool_names = [tc.get("name", "") for tc in msg.tool_calls if isinstance(tc, dict)]
 
-        if search:
-            search_lower = search.lower()
-            filtered = [
-                l for l in filtered
-                if search_lower in l.message.lower()
-                or (l.source and search_lower in l.source.lower())
-            ]
+            entry_category = "system"
+            if msg.message_type == "heartbeat":
+                entry_category = "system"
+            elif tool_names:
+                entry_category = _categorize_tools(tool_names)
 
-        # Sort by timestamp descending
-        filtered.sort(key=lambda l: l.timestamp, reverse=True)
+            entry_level = _level_from_message_type(msg.message_type)
+            message_text = _build_message(tool_names, msg.content, msg.message_type)
 
-        total = len(filtered)
+            entry = LogEntry(
+                id=str(msg.id)[:12],
+                timestamp=msg.created_at,
+                level=entry_level,
+                category=entry_category,
+                message=message_text,
+                source="woden",
+                details={"tool_calls": msg.tool_calls} if msg.tool_calls else None,
+            )
 
-        # Apply pagination
-        paginated = filtered[offset:offset + limit]
+            # Apply post-query filters
+            if level and entry.level != level.value:
+                continue
+            if category and category != LogCategory.ALL and entry.category != category.value:
+                continue
+            if search:
+                sl = search.lower()
+                if sl not in entry.message.lower() and not (entry.source and sl in entry.source.lower()):
+                    continue
 
-        return paginated, total
+            entries.append(entry)
 
-    def _map_event_type_to_category(self, event_type: str) -> str:
-        """Map audit event types to log categories."""
-        event_type_lower = event_type.lower()
-
-        if "proposal" in event_type_lower or "order" in event_type_lower or "position" in event_type_lower:
-            return "trading"
-        elif "broker" in event_type_lower or "auth" in event_type_lower:
-            return "broker"
-        elif "persona" in event_type_lower or "rule" in event_type_lower or "reflection" in event_type_lower:
-            return "persona"
-        elif "system" in event_type_lower or "config" in event_type_lower or "mode" in event_type_lower:
-            return "system"
-        elif "error" in event_type_lower or "guardrail" in event_type_lower:
-            return "audit"
-        else:
-            return "system"
+        return entries, total
 
     async def get_summary(
         self,
@@ -207,7 +243,7 @@ class LogProvider:
         """Get summary of log counts."""
         logs, _ = await self.get_logs(start_time=start_time, end_time=end_time, limit=10000)
 
-        summary = {
+        summary: dict[str, Any] = {
             "total": len(logs),
             "debug": 0,
             "info": 0,
@@ -218,9 +254,9 @@ class LogProvider:
         }
 
         for log in logs:
-            level = log.level.lower()
-            if level in summary:
-                summary[level] += 1
+            lvl = log.level.lower()
+            if lvl in summary:
+                summary[lvl] += 1
 
             cat = log.category.lower()
             summary["categories"][cat] = summary["categories"].get(cat, 0) + 1

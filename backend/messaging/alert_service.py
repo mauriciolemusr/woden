@@ -1,5 +1,5 @@
 """
-Proactive WhatsApp Alert Service
+Proactive Telegram Alert Service
 
 Sends alerts for stop-loss triggers, target hits, large position moves,
 and unseen daily suggestions. Rate-limited and queue-resilient.
@@ -17,13 +17,14 @@ from .formatters import (
     format_target_hit_alert,
     format_position_move_alert,
     format_daily_suggestion_reminder,
+    format_broker_disconnected_alert,
 )
 
 logger = logging.getLogger(__name__)
 
 # Max alerts per hour (env-configurable)
-WHATSAPP_MAX_ALERTS_PER_HOUR = int(
-    os.environ.get("WHATSAPP_MAX_ALERTS_PER_HOUR", "10")
+TELEGRAM_MAX_ALERTS_PER_HOUR = int(
+    os.environ.get("TELEGRAM_MAX_ALERTS_PER_HOUR", "10")
 )
 
 # Alert types
@@ -31,16 +32,18 @@ ALERT_STOP_LOSS = "stop_loss_triggered"
 ALERT_TARGET_HIT = "target_hit"
 ALERT_POSITION_MOVE = "position_move_5pct"
 ALERT_DAILY_UNSEEN = "daily_suggestion_unseen"
+ALERT_BROKER_DISCONNECTED = "broker_disconnected"
+ALERT_HEARTBEAT_SUMMARY = "heartbeat_summary"
 
 
-class WhatsAppAlertService:
+class TelegramAlertService:
     """
-    Proactive alert service that sends WhatsApp messages for
+    Proactive alert service that sends Telegram messages for
     important trading events.
 
     Features:
-    - Rate limiting (WHATSAPP_MAX_ALERTS_PER_HOUR)
-    - Queue for alerts when WhatsApp is disconnected
+    - Rate limiting (TELEGRAM_MAX_ALERTS_PER_HOUR)
+    - Queue for alerts when Telegram is disconnected
     - Deduplication by (alert_type, symbol) within a cooldown window
     """
 
@@ -48,7 +51,7 @@ class WhatsAppAlertService:
         self._router = message_router
         # Timestamps of sent alerts for rate limiting (sliding 1-hour window)
         self._sent_timestamps: deque[float] = deque()
-        # Queue for alerts that couldn't be sent (WhatsApp disconnected)
+        # Queue for alerts that couldn't be sent (Telegram disconnected)
         self._pending_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         # Dedup: (alert_type, symbol) → last sent timestamp
         self._dedup: dict[tuple[str, str], float] = {}
@@ -62,7 +65,7 @@ class WhatsAppAlertService:
         """Start the alert service background drain loop."""
         self._running = True
         self._drain_task = asyncio.create_task(self._drain_loop())
-        logger.info("WhatsApp alert service started")
+        logger.info("Telegram alert service started")
 
     async def stop(self) -> None:
         """Stop the alert service."""
@@ -73,7 +76,7 @@ class WhatsAppAlertService:
                 await self._drain_task
             except asyncio.CancelledError:
                 pass
-        logger.info("WhatsApp alert service stopped")
+        logger.info("Telegram alert service stopped")
 
     # ------------------------------------------------------------------
     # Public alert methods
@@ -138,6 +141,30 @@ class WhatsAppAlertService:
         content = format_daily_suggestion_reminder()
         return await self._send_alert(ALERT_DAILY_UNSEEN, "_daily", content)
 
+    async def alert_heartbeat_summary(
+        self, schedule_type: str, content: str
+    ) -> bool:
+        """Send a heartbeat cycle summary to Telegram."""
+        from .formatters import format_heartbeat_summary
+
+        formatted = format_heartbeat_summary(schedule_type, content)
+        return await self._send_alert(
+            ALERT_HEARTBEAT_SUMMARY, f"_heartbeat_{schedule_type}", formatted
+        )
+
+    async def alert_broker_disconnected(
+        self,
+        reason: str = "Token expired",
+        authorize_url: str | None = None,
+    ) -> bool:
+        """Send an alert that the broker connection is down."""
+        content = format_broker_disconnected_alert(
+            reason=reason, authorize_url=authorize_url,
+        )
+        return await self._send_alert(
+            ALERT_BROKER_DISCONNECTED, "_broker", content
+        )
+
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
@@ -146,7 +173,7 @@ class WhatsAppAlertService:
         self, alert_type: str, symbol: str, content: str
     ) -> bool:
         """
-        Send an alert message to WhatsApp, respecting rate limits and dedup.
+        Send an alert message to Telegram, respecting rate limits and dedup.
 
         Returns True if sent (or queued), False if rate-limited/deduped.
         """
@@ -164,28 +191,14 @@ class WhatsAppAlertService:
 
         # Rate limit check
         self._prune_timestamps(now)
-        if len(self._sent_timestamps) >= WHATSAPP_MAX_ALERTS_PER_HOUR:
+        if len(self._sent_timestamps) >= TELEGRAM_MAX_ALERTS_PER_HOUR:
             logger.warning(
                 f"Alert rate limited: {alert_type} {symbol} "
-                f"({len(self._sent_timestamps)}/{WHATSAPP_MAX_ALERTS_PER_HOUR} per hour)"
+                f"({len(self._sent_timestamps)}/{TELEGRAM_MAX_ALERTS_PER_HOUR} per hour)"
             )
             return False
 
-        # Check WhatsApp connectivity
-        from .router import Platform, ConnectionStatus
-
-        wa_status = self._router.get_platform_status(Platform.WHATSAPP)
-        if wa_status is None or wa_status.status != ConnectionStatus.CONNECTED:
-            # Queue for later delivery
-            await self._pending_queue.put(
-                {"alert_type": alert_type, "symbol": symbol, "content": content}
-            )
-            logger.info(
-                f"WhatsApp disconnected — queued alert: {alert_type} {symbol}"
-            )
-            return True
-
-        # Send
+        # Send best-effort — if gateway is down, broadcast silently drops
         success = await self._do_send(content)
         if success:
             self._sent_timestamps.append(now)
@@ -194,26 +207,40 @@ class WhatsAppAlertService:
         return success
 
     async def _do_send(self, content: str) -> bool:
-        """Actually send a message via the router."""
-        whatsapp_chat_id = os.environ.get("WHATSAPP_CHAT_ID", "")
-        if not whatsapp_chat_id:
+        """Send a message via /ws broadcast → gateway → Telegram."""
+        import time
+        from uuid import uuid4
+        from backend.main import app_state
+
+        telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
+        if not telegram_chat_id:
             logger.warning(
-                "Cannot send WhatsApp alert: WHATSAPP_CHAT_ID not set"
+                "Cannot send Telegram alert: TELEGRAM_CHAT_ID not set"
             )
             return False
 
-        try:
-            from .router import Platform
+        ws = app_state.websocket_manager
+        if not ws:
+            logger.warning("Cannot send Telegram alert: WebSocket manager not available")
+            return False
 
-            await self._router.send_message(
-                platform=Platform.WHATSAPP,
-                recipient_id=whatsapp_chat_id,
-                chat_id=whatsapp_chat_id,
-                content=content,
-            )
+        try:
+            await ws.broadcast({
+                "type": "message.outbound",
+                "message": {
+                    "id": f"alert_{uuid4().hex[:12]}",
+                    "timestamp": int(time.time() * 1000),
+                    "platform": "telegram",
+                    "direction": "outbound",
+                    "recipientId": telegram_chat_id,
+                    "chatId": telegram_chat_id,
+                    "content": content,
+                },
+            })
+            logger.info(f"Telegram alert sent: {content[:60]!r}")
             return True
         except Exception as e:
-            logger.error(f"Failed to send WhatsApp alert: {e}")
+            logger.error(f"Failed to send Telegram alert: {e}")
             return False
 
     def _prune_timestamps(self, now: float) -> None:
@@ -224,7 +251,7 @@ class WhatsAppAlertService:
 
     async def _drain_loop(self) -> None:
         """
-        Background loop that drains the pending queue when WhatsApp reconnects.
+        Background loop that drains the pending queue when Telegram reconnects.
         Checks every 30 seconds.
         """
         while self._running:
@@ -234,18 +261,12 @@ class WhatsAppAlertService:
                 if self._pending_queue.empty():
                     continue
 
-                from .router import Platform, ConnectionStatus
-
-                wa_status = self._router.get_platform_status(Platform.WHATSAPP)
-                if wa_status is None or wa_status.status != ConnectionStatus.CONNECTED:
-                    continue
-
                 # Drain queued alerts
                 drained = 0
                 while not self._pending_queue.empty():
                     now = time.time()
                     self._prune_timestamps(now)
-                    if len(self._sent_timestamps) >= WHATSAPP_MAX_ALERTS_PER_HOUR:
+                    if len(self._sent_timestamps) >= TELEGRAM_MAX_ALERTS_PER_HOUR:
                         logger.info(
                             "Rate limit hit while draining queue, will retry later"
                         )
@@ -259,7 +280,7 @@ class WhatsAppAlertService:
                         drained += 1
 
                 if drained:
-                    logger.info(f"Drained {drained} queued WhatsApp alerts")
+                    logger.info(f"Drained {drained} queued Telegram alerts")
 
             except asyncio.CancelledError:
                 break

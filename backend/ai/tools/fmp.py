@@ -192,8 +192,8 @@ GET_SEC_FILINGS_SCHEMA: dict[str, Any] = {
 GET_INSIDER_TRANSACTIONS_SCHEMA: dict[str, Any] = {
     "name": "get_insider_transactions",
     "description": (
-        "Get insider trading statistics for a company: total bought/sold shares, "
-        "insider buy/sell counts over recent periods."
+        "Search recent insider trading transactions for a company. "
+        "Returns individual Form 4 filings: who traded, buy/sell, shares, price, date."
     ),
     "input_schema": {
         "type": "object",
@@ -201,6 +201,10 @@ GET_INSIDER_TRANSACTIONS_SCHEMA: dict[str, Any] = {
             "ticker": {
                 "type": "string",
                 "description": "Stock ticker symbol (e.g. AAPL)",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Number of transactions to return (default 20, max 100)",
             },
         },
         "required": ["ticker"],
@@ -358,7 +362,12 @@ GET_SECTOR_PERFORMANCE_SCHEMA: dict[str, Any] = {
     ),
     "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+            "date": {
+                "type": "string",
+                "description": "Date for snapshot (YYYY-MM-DD). Defaults to today.",
+            },
+        },
         "required": [],
     },
 }
@@ -487,24 +496,6 @@ GET_MARKET_MOVERS_SCHEMA: dict[str, Any] = {
             },
         },
         "required": [],
-    },
-}
-
-GET_INSTITUTIONAL_HOLDINGS_SCHEMA: dict[str, Any] = {
-    "name": "get_institutional_holdings",
-    "description": (
-        "Get institutional ownership summary (13F filings) for a company. "
-        "Shows total institutional holders, shares held, and ownership percentage."
-    ),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "ticker": {
-                "type": "string",
-                "description": "Stock ticker symbol (e.g. AAPL)",
-            },
-        },
-        "required": ["ticker"],
     },
 }
 
@@ -862,7 +853,6 @@ FMP_TOOL_SCHEMAS = [
     GET_DIVIDENDS_CALENDAR_SCHEMA,
     GET_FINANCIAL_STATEMENTS_SCHEMA,
     GET_MARKET_MOVERS_SCHEMA,
-    GET_INSTITUTIONAL_HOLDINGS_SCHEMA,
     GET_ECONOMIC_CALENDAR_SCHEMA,
     GET_FMP_QUOTE_SCHEMA,
     GET_STOCK_PEERS_SCHEMA,
@@ -1094,29 +1084,38 @@ async def execute_get_sec_filings(input: dict) -> dict:
 
 
 async def execute_get_insider_transactions(input: dict) -> dict:
-    """Fetch insider trading statistics via FMP."""
+    """Fetch recent insider trades via FMP search endpoint."""
     ticker = input["ticker"].upper().strip()
+    limit = min(input.get("limit", 20), 100)
 
     try:
         data = await _fmp_get(
-            "/insider-trading/statistics", params={"symbol": ticker}
+            "/insider-trading/search",
+            params={"symbol": ticker, "limit": limit},
         )
     except Exception as e:
         logger.error(f"FMP insider transactions failed for {ticker}: {e}")
         return {"error": f"Failed to fetch insider transactions for {ticker}: {e}"}
 
     if not data:
-        return {"error": f"No insider trading data found for {ticker}"}
+        return {"symbol": ticker, "transactions": [], "count": 0}
 
-    stats = data[0] if isinstance(data, list) else data
+    transactions = []
+    for t in data:
+        transactions.append({
+            "date": t.get("filingDate", t.get("transactionDate", "")),
+            "insider": t.get("reportingName", "Unknown"),
+            "role": t.get("typeOfOwner", ""),
+            "type": t.get("transactionType", ""),
+            "shares": t.get("securitiesTransacted", 0),
+            "price": t.get("price", 0),
+            "value": round((t.get("securitiesTransacted", 0) or 0) * (t.get("price", 0) or 0), 2),
+        })
+
     return {
         "symbol": ticker,
-        "total_bought": stats.get("totalBought", 0),
-        "total_sold": stats.get("totalSold", 0),
-        "buy_count": stats.get("buyCount", 0),
-        "sell_count": stats.get("sellCount", 0),
-        "surprise_buy_count": stats.get("surpriseBuyCount", 0),
-        "net_activity": stats.get("totalBought", 0) - stats.get("totalSold", 0),
+        "count": len(transactions),
+        "transactions": transactions,
     }
 
 
@@ -1362,8 +1361,9 @@ async def execute_get_technical_indicators(input: dict) -> dict:
 
 async def execute_get_sector_performance(input: dict) -> dict:
     """Fetch S&P 500 sector performance snapshot via FMP."""
+    date = input.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     try:
-        data = await _fmp_get("/sector-performance-snapshot")
+        data = await _fmp_get("/sector-performance-snapshot", params={"date": date})
     except Exception as e:
         logger.error(f"FMP sector performance failed: {e}")
         return {"error": f"Failed to fetch sector performance: {e}"}
@@ -1525,36 +1525,6 @@ async def execute_get_market_movers(input: dict) -> dict:
         })
 
     return {"category": category, "count": len(results), "results": results}
-
-
-async def execute_get_institutional_holdings(input: dict) -> dict:
-    """Fetch institutional ownership summary (13F) via FMP."""
-    ticker = input["ticker"].upper().strip()
-
-    try:
-        data = await _fmp_get(
-            "/institutional-ownership/symbol-positions-summary",
-            params={"symbol": ticker},
-        )
-    except Exception as e:
-        logger.error(f"FMP institutional holdings failed for {ticker}: {e}")
-        return {"error": f"Failed to fetch institutional holdings for {ticker}: {e}"}
-
-    if not data:
-        return {"error": f"No institutional holdings data found for {ticker}"}
-
-    results = []
-    for entry in data[:20]:
-        results.append({
-            "date": entry.get("date", ""),
-            "investors_holding": entry.get("investorsHolding"),
-            "total_invested": entry.get("totalInvested"),
-            "total_shares": entry.get("totalShares"),
-            "ownership_percent": entry.get("ownershipPercent"),
-            "change_in_shares": entry.get("changeInShares"),
-        })
-
-    return {"symbol": ticker, "count": len(results), "holdings": results}
 
 
 async def execute_get_economic_calendar(input: dict) -> dict:
@@ -2050,7 +2020,6 @@ FMP_TOOL_EXECUTORS: dict[str, Any] = {
     "get_dividends_calendar": execute_get_dividends_calendar,
     "get_financial_statements": execute_get_financial_statements,
     "get_market_movers": execute_get_market_movers,
-    "get_institutional_holdings": execute_get_institutional_holdings,
     "get_economic_calendar": execute_get_economic_calendar,
     "get_fmp_quote": execute_get_fmp_quote,
     "get_stock_peers": execute_get_stock_peers,

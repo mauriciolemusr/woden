@@ -35,6 +35,14 @@ dependencies = [
 
     # Research / market data (FMP via httpx — no separate package needed)
 
+    # ML / regime detection
+    "numpy>=1.26.0",
+    "pandas>=2.1.0",
+    "pyarrow>=14.0",
+    "scikit-learn>=1.4.0",
+    "hmmlearn>=0.3.0",
+    "joblib>=1.3.0",
+
     # Utilities
     "fuzzywuzzy>=0.18.0",
     "python-Levenshtein>=0.25.0",

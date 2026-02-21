@@ -451,6 +451,50 @@ def format_daily_suggestion_reminder() -> str:
     )
 
 
+def format_broker_disconnected_alert(
+    reason: str = "Token expired",
+    authorize_url: str | None = None,
+) -> str:
+    """Format a broker disconnected alert for WhatsApp."""
+    now = datetime.now()
+    lines = [
+        "BROKER DISCONNECTED",
+        "",
+        f"  Reason: {reason}",
+        f"  Time: {format_timestamp(now)}",
+        "",
+    ]
+    if authorize_url:
+        lines.extend([
+            "Tap to re-authorize:",
+            authorize_url,
+            "",
+            "After logging in, send me the",
+            "verification code shown on screen.",
+        ])
+    else:
+        lines.extend([
+            "Reply 'reauth' to get a fresh",
+            "authorization link.",
+        ])
+    return "\n".join(lines)
+
+
+def format_heartbeat_summary(schedule_type: str, content: str) -> str:
+    """Format a heartbeat result summary for WhatsApp."""
+    headers = {
+        "morning_scan": "MORNING SCAN",
+        "eod_review": "EOD REVIEW",
+        "weekend_research": "WEEKEND RESEARCH",
+    }
+    header = headers.get(schedule_type, schedule_type.upper())
+    # Cap at 1500 chars for WhatsApp readability
+    summary = content[:1500]
+    if len(content) > 1500:
+        summary += "\n..."
+    return f"{header}\n\n{summary}"
+
+
 def format_for_whatsapp(content: str) -> str:
     """Format content for WhatsApp (plain text)."""
     # WhatsApp has limited formatting, return as-is
