@@ -523,13 +523,13 @@ async def check_expired_proposals(
 
 class TradeApproveRequest(BaseModel):
     """Request to approve a pending trade."""
-    source: str = Field(default="ui", description="Approval source: 'ui' or 'whatsapp'")
+    source: str = Field(default="ui", description="Approval source: 'ui' or 'telegram'")
 
 
 class TradeRejectRequest(BaseModel):
     """Request to reject a pending trade."""
     reason: str = Field(default="User rejected", description="Rejection reason")
-    source: str = Field(default="ui", description="Rejection source: 'ui' or 'whatsapp'")
+    source: str = Field(default="ui", description="Rejection source: 'ui' or 'telegram'")
 
 
 def _get_approval_gate():

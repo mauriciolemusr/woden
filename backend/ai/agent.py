@@ -25,7 +25,7 @@ from backend.trading.approval_gate import ApprovalGate
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOL_ITERATIONS = 10
+MAX_TOOL_ITERATIONS = 100
 MAX_TOOL_RESULT_CHARS = 8000
 
 # Tools whose successful execution triggers a post-trade memory update
@@ -410,12 +410,19 @@ def _build_trade_reflection_prompt(tool_name: str, tool_input: dict, result: Any
         f"**Tool:** {tool_name}\n"
         f"**Input:** {json.dumps(tool_input, default=str)}\n"
         f"**Result:** {result_str}\n\n"
-        f"Update your memory bank:\n"
+        f"Update your memory bank in this order:\n"
         f"1. Add this trade to your journal with your reasoning and conviction level.\n"
         f"2. Update the watchlist status for this symbol.\n"
         f"3. Note any lessons — what made you pull the trigger, "
-        f"and what you'd watch for next time.\n\n"
-        f"Use your write_memory tool to persist these updates."
+        f"and what you'd watch for next time.\n"
+        f"4. Write positions/{{TICKER}}.md — compact thesis card. Format:\n"
+        f"   ## {{TICKER}} — {{TYPE}} — ACTIVE\n"
+        f"   Opened: {{date}} | Entry: {{price}} | Stop: {{stop}} | Exit target: {{target}}\n"
+        f"   Thesis: {{one sentence}}\n"
+        f"   Regime at entry: {{regime}} ({{confidence}})\n"
+        f"   Last update: {{today}}\n"
+        f"5. Clear session_state.md by writing an empty string — task complete.\n\n"
+        f"Use write_memory for steps 1-5. Execute all steps."
     )
 
 

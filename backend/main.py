@@ -457,6 +457,14 @@ async def lifespan(app: FastAPI):
         # 9. DataSyncService (after DB init)
         data_sync_started = await _startup_data_sync()
 
+        # Initialize CustomJobStore singleton (loads persisted jobs from disk)
+        try:
+            from backend.heartbeat.custom_jobs import get_custom_job_store
+            get_custom_job_store()
+            logger.info("✓ CustomJobStore initialized")
+        except Exception as e:
+            logger.warning(f"CustomJobStore init failed (non-critical): {e}")
+
         # 10. Heartbeat engine (after DB + AI + Market)
         app_state.heartbeat = await _startup_heartbeat()
 
@@ -586,9 +594,9 @@ _try_include_router("backend.api.health_router", "router", "/api/health", ["Heal
 _try_include_router("backend.api.config_router", "router", "/api/config", ["Configuration"])
 _try_include_router("backend.api.persona_router", "router", "/api/persona", ["Persona"])
 _try_include_router("backend.api.log_router", "router", "/api/logs", ["Logs"])
-_try_include_router("backend.api.whatsapp_router", "router", "/api/whatsapp", ["WhatsApp"])
 _try_include_router("backend.api.memory_router", "router", "/api", ["Memory"])
 _try_include_router("backend.api.chat_router", "router", "/api", ["Chat"])
+_try_include_router("backend.api.heartbeat_router", "router", "/api", ["Heartbeat"])
 
 
 # =============================================================================
@@ -812,7 +820,7 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
         content = (msg_data.get("content") or "").strip()
         platform = msg_data.get("platform")
         chat_id = msg_data.get("chatId", "")
-        if platform in ("telegram", "whatsapp") and content:
+        if platform == "telegram" and content:
             from backend.messaging.confirmation_handler import handle_telegram_chat
             asyncio.create_task(handle_telegram_chat(content, chat_id=chat_id))
 

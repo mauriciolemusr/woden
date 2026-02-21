@@ -10,13 +10,55 @@ references for continuity between sessions.
 """
 
 import logging
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-MEMORY_DIR = Path("data/woden_memory")
+MEMORY_DIR = Path(__file__).parent.parent.parent.parent / "data" / "woden_memory"
+
+# ---------------------------------------------------------------------------
+# Memory tier system
+# ---------------------------------------------------------------------------
+
+# Paths under persona/ require write_persona_memory (interactive only)
+# and cannot be deleted by Woden
+PERSONA_PREFIX = "persona/"
+
+# Tier 1 files — can be written but never deleted
+PERMANENT_FILES = {"playbook.md", "strategy.md", "track_record.md", "mistakes.md"}
+
+# Tier classification for list_memory_files output
+# Checked in order — first match wins
+_TIER_RULES: list[tuple[str, str, int | None]] = [
+    ("persona/", "LOCKED", None),
+    ("journal/archive/", "ARCHIVE", None),
+    ("research/archive/", "ARCHIVE", None),
+    ("positions/", "TIER-2", None),   # deleted when trade closes
+    ("research/", "TIER-2", 30),      # 30d TTL
+    ("journal/", "TIER-2", 90),       # 90d → compress to summary
+]
+_FILE_TIERS: dict[str, tuple[str, int | None]] = {
+    "session_state.md": ("TIER-3", None),
+    "last_cycle.md": ("TIER-3", None),
+    "next_actions.md": ("TIER-3", None),
+    "journal_recent.md": ("TIER-3", None),
+    "last_tidy.md": ("TIER-3", None),
+    "playbook.md": ("TIER-1", None),
+    "strategy.md": ("TIER-1", None),
+    "track_record.md": ("TIER-1", None),
+    "mistakes.md": ("TIER-1", None),
+}
+
+
+def _get_tier(rel_path: str) -> tuple[str, int | None]:
+    """Return (tier_label, ttl_days) for a memory-relative file path."""
+    for prefix, tier, ttl in _TIER_RULES:
+        if rel_path.startswith(prefix):
+            return tier, ttl
+    return _FILE_TIERS.get(rel_path, ("TIER-2", None))
 
 # ---------------------------------------------------------------------------
 # Tool schemas
@@ -142,6 +184,94 @@ APPEND_MEMORY_SCHEMA: dict[str, Any] = {
     },
 }
 
+DELETE_MEMORY_SCHEMA: dict[str, Any] = {
+    "name": "delete_memory",
+    "description": (
+        "Delete a file from the memory bank. "
+        "Blocked for persona/ (LOCKED) and core Tier-1 files (playbook, strategy, track_record, mistakes). "
+        "Use for position cards when trades close, stale research, expired ephemeral files."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "file_path": {
+                "type": "string",
+                "description": "Relative path within memory directory to delete",
+            },
+        },
+        "required": ["file_path"],
+    },
+}
+
+WRITE_PERSONA_MEMORY_SCHEMA: dict[str, Any] = {
+    "name": "write_persona_memory",
+    "description": (
+        "Write or update a file under persona/ in the memory bank. "
+        "Only available in direct conversation — never runs in autonomous heartbeat cycles. "
+        "Use this to help the user draft or update persona/goals.md, persona/mantra.md, etc."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "file_path": {
+                "type": "string",
+                "description": "Relative path within persona/ (e.g. 'persona/goals.md')",
+            },
+            "content": {
+                "type": "string",
+                "description": "Full file content (markdown)",
+            },
+        },
+        "required": ["file_path", "content"],
+    },
+}
+
+LOG_TRADE_OUTCOME_SCHEMA: dict[str, Any] = {
+    "name": "log_trade_outcome",
+    "description": (
+        "Atomically log a closed trade across all learning files. "
+        "Call during EOD review when a position has been closed. "
+        "Updates track_record.md (stats + row), confidence.yaml, "
+        "mistakes.md (if loss), and writes a postmortem file."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "ticker": {"type": "string", "description": "Ticker symbol (e.g. 'NKE')"},
+            "side": {"type": "string", "enum": ["long", "short"], "description": "Trade direction"},
+            "entry_date": {"type": "string", "description": "Entry date (YYYY-MM-DD)"},
+            "exit_date": {"type": "string", "description": "Exit date (YYYY-MM-DD)"},
+            "entry_price": {"type": "number", "description": "Entry price per share/contract"},
+            "exit_price": {"type": "number", "description": "Exit price per share/contract"},
+            "quantity": {"type": "string", "description": "e.g. '50 shares' or '1 contract'"},
+            "pnl_dollars": {"type": "number", "description": "Realized P&L in dollars"},
+            "pnl_percent": {"type": "number", "description": "Realized P&L as percent"},
+            "strategy": {
+                "type": "string",
+                "description": "Strategy tag: insider_buying | momentum_breakout | earnings_play | options_play | other",
+            },
+            "thesis_grade": {
+                "type": "string",
+                "enum": ["A", "B", "C", "F"],
+                "description": "A=right for right reasons, B=right but lucky, C=wrong managed well, F=wrong and costly",
+            },
+            "what_worked": {"type": "string", "description": "What went right"},
+            "what_failed": {"type": "string", "description": "What went wrong"},
+            "regime_at_entry": {
+                "type": "string",
+                "description": "Regime label at time of entry (calm_trend, volatile, etc.) or null",
+            },
+            "lessons": {"type": "string", "description": "Key lesson for future reference"},
+        },
+        "required": [
+            "ticker", "side", "entry_date", "exit_date",
+            "entry_price", "exit_price", "quantity",
+            "pnl_dollars", "pnl_percent", "strategy",
+            "thesis_grade", "what_worked", "what_failed", "lessons",
+        ],
+    },
+}
+
 MEMORY_TOOL_SCHEMAS = [
     READ_MEMORY_SCHEMA,
     WRITE_MEMORY_SCHEMA,
@@ -149,6 +279,9 @@ MEMORY_TOOL_SCHEMAS = [
     GET_TRADE_HISTORY_SCHEMA,
     SEARCH_MEMORY_SCHEMA,
     APPEND_MEMORY_SCHEMA,
+    DELETE_MEMORY_SCHEMA,
+    WRITE_PERSONA_MEMORY_SCHEMA,
+    LOG_TRADE_OUTCOME_SCHEMA,
 ]
 
 # ---------------------------------------------------------------------------
@@ -183,8 +316,17 @@ async def execute_read_memory(input: dict) -> dict:
 
 
 async def execute_write_memory(input: dict) -> dict:
-    """Write or update a .md file in the memory bank."""
+    """Write or update a .md file in the memory bank (blocked for persona/)."""
     file_path = input["file_path"]
+    cleaned = Path(file_path).as_posix().lstrip("/")
+    if cleaned.startswith(PERSONA_PREFIX):
+        return {
+            "error": (
+                "Cannot write to persona/ with write_memory. "
+                "Use write_persona_memory in direct conversation with the user."
+            )
+        }
+
     content = input["content"]
     target = _safe_path(file_path)
 
@@ -202,18 +344,28 @@ async def execute_write_memory(input: dict) -> dict:
 
 
 async def execute_list_memory_files(input: dict) -> dict:
-    """List all files in the memory directory."""
+    """List all files in the memory directory with tier, age, and TTL info."""
     MEMORY_DIR.mkdir(parents=True, exist_ok=True)
 
+    now = datetime.now()
     files = []
     for p in sorted(MEMORY_DIR.rglob("*")):
         if p.is_file():
             rel = p.relative_to(MEMORY_DIR).as_posix()
-            files.append({
+            stat = p.stat()
+            age_days = int((now - datetime.fromtimestamp(stat.st_mtime)).total_seconds() / 86400)
+            tier, ttl = _get_tier(rel)
+            entry: dict[str, Any] = {
                 "path": rel,
-                "size_bytes": p.stat().st_size,
-                "modified": datetime.fromtimestamp(p.stat().st_mtime).isoformat(),
-            })
+                "tier": tier,
+                "size_bytes": stat.st_size,
+                "age_days": age_days,
+                "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d"),
+            }
+            if ttl is not None:
+                entry["ttl_days"] = ttl
+                entry["expired"] = age_days > ttl
+            files.append(entry)
 
     return {
         "files": files,
@@ -326,6 +478,225 @@ async def execute_append_memory(input: dict) -> dict:
     }
 
 
+async def execute_delete_memory(input: dict) -> dict:
+    """Delete a file from the memory bank (blocked for LOCKED and TIER-1 paths)."""
+    file_path = input["file_path"]
+    cleaned = Path(file_path).as_posix().lstrip("/")
+
+    if cleaned.startswith(PERSONA_PREFIX):
+        return {"error": f"Cannot delete persona/ files — these are LOCKED. Edit them in conversation."}
+
+    if cleaned in PERMANENT_FILES:
+        return {"error": f"Cannot delete {file_path} — it is a permanent Tier-1 file."}
+
+    target = _safe_path(file_path)
+    if not target.exists():
+        return {"error": f"File not found: {file_path}"}
+
+    target.unlink()
+    return {"file_path": file_path, "action": "deleted"}
+
+
+async def execute_write_persona_memory(input: dict) -> dict:
+    """Write or update a file under persona/ — interactive use only."""
+    file_path = input["file_path"]
+    cleaned = Path(file_path).as_posix().lstrip("/")
+
+    # Ensure the path is within persona/
+    if not cleaned.startswith(PERSONA_PREFIX):
+        return {
+            "error": (
+                f"write_persona_memory is for persona/ files only. "
+                f"Use write_memory for '{file_path}'."
+            )
+        }
+
+    content = input["content"]
+    target = _safe_path(file_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    existed = target.exists()
+    target.write_text(content, encoding="utf-8")
+
+    return {
+        "file_path": file_path,
+        "action": "updated" if existed else "created",
+        "size_bytes": len(content.encode("utf-8")),
+    }
+
+
+async def execute_log_trade_outcome(input: dict) -> dict:
+    """Atomically update all learning files when a trade closes."""
+    ticker = input["ticker"].upper().strip()
+    side = input["side"]
+    entry_date = input["entry_date"]
+    exit_date = input["exit_date"]
+    entry_price = float(input["entry_price"])
+    exit_price = float(input["exit_price"])
+    quantity = input["quantity"]
+    pnl_dollars = float(input["pnl_dollars"])
+    pnl_percent = float(input["pnl_percent"])
+    strategy = input["strategy"]
+    thesis_grade = input["thesis_grade"]
+    what_worked = input["what_worked"]
+    what_failed = input["what_failed"]
+    regime_at_entry = input.get("regime_at_entry") or "unknown"
+    lessons = input["lessons"]
+
+    is_win = pnl_dollars > 0
+    today = datetime.now().strftime("%Y-%m-%d")
+    results: list[str] = []
+
+    # 1. Append to track_record.md
+    try:
+        track_path = MEMORY_DIR / "track_record.md"
+        track_path.parent.mkdir(parents=True, exist_ok=True)
+
+        new_row = (
+            f"| {exit_date} | {ticker} | {side.upper()} | "
+            f"${entry_price:.2f}→${exit_price:.2f} | "
+            f"${pnl_dollars:+.2f} ({pnl_percent:+.1f}%) | "
+            f"{thesis_grade} | {strategy} |\n"
+        )
+
+        # Read existing, update aggregate stats header
+        existing = track_path.read_text(encoding="utf-8") if track_path.exists() else ""
+        # Simple regex to increment total trades
+        def _inc(text: str, label: str) -> str:
+            m = re.search(rf"(- {label}: )(\d+)", text)
+            if m:
+                return text[:m.start(2)] + str(int(m.group(2)) + 1) + text[m.end(2):]
+            return text
+
+        existing = _inc(existing, "Total closed trades")
+        if is_win:
+            existing = _inc(existing, "Wins")
+        else:
+            existing = _inc(existing, "Losses")
+
+        # Append new row
+        if "## Recent Trades" in existing:
+            insert_at = existing.index("## Recent Trades") + len("## Recent Trades\n")
+            # Skip past the format comment line if present
+            header_end = existing.find("\n", insert_at)
+            if header_end != -1:
+                insert_at = header_end + 1
+            existing = existing[:insert_at] + new_row + existing[insert_at:]
+        else:
+            existing += f"\n{new_row}"
+
+        track_path.write_text(existing, encoding="utf-8")
+        results.append("track_record.md updated")
+    except Exception as e:
+        results.append(f"track_record.md error: {e}")
+
+    # 2. Update persona/confidence.yaml
+    try:
+        conf_path = MEMORY_DIR / "persona" / "confidence.yaml"
+        conf_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if conf_path.exists():
+            conf_text = conf_path.read_text(encoding="utf-8")
+        else:
+            conf_text = "strategies: {}\noverall:\n  total_trades: 0\n  wins: 0\n  losses: 0\n"
+
+        # Increment overall counters
+        def _inc_yaml(text: str, key: str) -> str:
+            m = re.search(rf"({re.escape(key)}: )(\d+)", text)
+            if m:
+                return text[:m.start(2)] + str(int(m.group(2)) + 1) + text[m.end(2):]
+            return text
+
+        conf_text = _inc_yaml(conf_text, "total_trades")
+        if is_win:
+            conf_text = _inc_yaml(conf_text, "wins")
+        else:
+            conf_text = _inc_yaml(conf_text, "losses")
+
+        # Update or add strategy block
+        strat_key = strategy.lower().replace(" ", "_")
+        if strat_key in conf_text:
+            if is_win:
+                # Find wins under this strategy and increment
+                strat_section = re.search(
+                    rf"({re.escape(strat_key)}:\s*\n(?:\s+\w+: \d+\n)*\s+wins: )(\d+)",
+                    conf_text,
+                )
+                if strat_section:
+                    old_wins = int(strat_section.group(2))
+                    conf_text = conf_text[:strat_section.start(2)] + str(old_wins + 1) + conf_text[strat_section.end(2):]
+            else:
+                strat_section = re.search(
+                    rf"({re.escape(strat_key)}:\s*\n(?:\s+\w+: \d+\n)*\s+losses: )(\d+)",
+                    conf_text,
+                )
+                if strat_section:
+                    old_losses = int(strat_section.group(2))
+                    conf_text = conf_text[:strat_section.start(2)] + str(old_losses + 1) + conf_text[strat_section.end(2):]
+        else:
+            # Add new strategy block
+            strat_block = (
+                f"  {strat_key}:\n"
+                f"    wins: {1 if is_win else 0}\n"
+                f"    losses: {0 if is_win else 1}\n"
+            )
+            if "strategies:" in conf_text:
+                insert_at = conf_text.index("strategies:") + len("strategies:\n")
+                conf_text = conf_text[:insert_at] + strat_block + conf_text[insert_at:]
+            else:
+                conf_text += f"\nstrategies:\n{strat_block}"
+
+        conf_path.write_text(conf_text, encoding="utf-8")
+        results.append("confidence.yaml updated")
+    except Exception as e:
+        results.append(f"confidence.yaml error: {e}")
+
+    # 3. If loss, append to mistakes.md
+    if not is_win:
+        try:
+            mistakes_path = MEMORY_DIR / "mistakes.md"
+            mistakes_path.parent.mkdir(parents=True, exist_ok=True)
+            entry = (
+                f"\n## {ticker} — {exit_date} (Grade {thesis_grade})\n"
+                f"**Loss:** ${pnl_dollars:.2f} ({pnl_percent:.1f}%) | {quantity} | {entry_date}→{exit_date}\n"
+                f"**What failed:** {what_failed}\n"
+                f"**Lesson:** {lessons}\n"
+                f"**Regime at entry:** {regime_at_entry}\n"
+            )
+            with open(mistakes_path, "a", encoding="utf-8") as f:
+                f.write(entry)
+            results.append("mistakes.md updated")
+        except Exception as e:
+            results.append(f"mistakes.md error: {e}")
+
+    # 4. Write postmortem to research/
+    try:
+        postmortem_path = MEMORY_DIR / "research" / f"{ticker}_postmortem_{exit_date}.md"
+        postmortem_path.parent.mkdir(parents=True, exist_ok=True)
+        postmortem = (
+            f"# {ticker} Postmortem — {exit_date}\n\n"
+            f"**Trade:** {side.upper()} {quantity} | ${entry_price:.2f}→${exit_price:.2f} "
+            f"| {entry_date}→{exit_date}\n"
+            f"**P&L:** ${pnl_dollars:+.2f} ({pnl_percent:+.1f}%) | Grade: {thesis_grade}\n"
+            f"**Strategy:** {strategy} | Regime at entry: {regime_at_entry}\n\n"
+            f"## What Worked\n{what_worked}\n\n"
+            f"## What Failed\n{what_failed}\n\n"
+            f"## Key Lesson\n{lessons}\n"
+        )
+        postmortem_path.write_text(postmortem, encoding="utf-8")
+        results.append(f"research/{ticker}_postmortem_{exit_date}.md written")
+    except Exception as e:
+        results.append(f"postmortem error: {e}")
+
+    return {
+        "ticker": ticker,
+        "pnl_dollars": pnl_dollars,
+        "thesis_grade": thesis_grade,
+        "is_win": is_win,
+        "actions": results,
+    }
+
+
 MEMORY_TOOL_EXECUTORS: dict[str, Any] = {
     "read_memory": execute_read_memory,
     "write_memory": execute_write_memory,
@@ -333,4 +704,7 @@ MEMORY_TOOL_EXECUTORS: dict[str, Any] = {
     "get_trade_history": execute_get_trade_history,
     "search_memory": execute_search_memory,
     "append_memory": execute_append_memory,
+    "delete_memory": execute_delete_memory,
+    "write_persona_memory": execute_write_persona_memory,
+    "log_trade_outcome": execute_log_trade_outcome,
 }

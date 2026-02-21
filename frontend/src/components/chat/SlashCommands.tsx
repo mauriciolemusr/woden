@@ -93,16 +93,44 @@ async function handlePositions(): Promise<void> {
   }
 }
 
-function handleStatus(ctx: CommandContext): void {
-  const lines = [
-    '**System Status**',
-    '',
-    `Backend: ${connectionLabel(ctx.connectionState)}`,
-    `Broker: Placeholder — not connected`,
-    `Heartbeat: Placeholder — not started`,
-    `Last heartbeat: —`,
-  ];
-  addSystemMessage(lines.join('\n'));
+function statusLabel(s: string): string {
+  if (s === 'healthy') return 'OK';
+  if (s === 'degraded') return 'Degraded';
+  if (s === 'unhealthy') return 'Down';
+  return 'Unknown';
+}
+
+async function handleStatus(ctx: CommandContext): Promise<void> {
+  try {
+    const res = await fetch(`${API_BASE}/api/health/diagnostics`);
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+
+    const broker = data.broker ?? { status: 'unknown', message: '—' };
+    const hb = data.heartbeat ?? { status: 'unknown', message: '—' };
+    const s = Math.floor(data.uptime_seconds ?? 0);
+    const uptime =
+      s < 60
+        ? `${s}s`
+        : s < 3600
+          ? `${Math.floor(s / 60)}m`
+          : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+
+    addSystemMessage(
+      [
+        '**System Status**',
+        '',
+        `Backend: ${connectionLabel(ctx.connectionState)}`,
+        `Broker: ${statusLabel(broker.status)} — ${broker.message}`,
+        `Heartbeat: ${statusLabel(hb.status)} — ${hb.message}`,
+        `Uptime: ${uptime}`,
+      ].join('\n'),
+    );
+  } catch {
+    addSystemMessage(
+      `**System Status**\n\nBackend: ${connectionLabel(ctx.connectionState)}\nCould not reach diagnostics endpoint.`,
+    );
+  }
 }
 
 function handleHelp(): void {
@@ -143,7 +171,7 @@ export async function executeSlashCommand(
       await handlePositions();
       return { handled: true };
     case '/status':
-      handleStatus(ctx);
+      await handleStatus(ctx);
       return { handled: true };
     case '/help':
       handleHelp();

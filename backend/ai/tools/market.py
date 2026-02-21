@@ -19,7 +19,7 @@ from backend.market.watchlist import get_watchlist_manager
 logger = logging.getLogger(__name__)
 
 # Memory directory where the watchlist .md mirror lives
-MEMORY_DIR = Path("data/woden_memory")
+MEMORY_DIR = Path(__file__).parent.parent.parent.parent / "data" / "woden_memory"
 
 # ---------------------------------------------------------------------------
 # Tool schemas

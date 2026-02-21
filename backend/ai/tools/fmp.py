@@ -255,33 +255,6 @@ GET_COMPANY_EARNINGS_SCHEMA: dict[str, Any] = {
     },
 }
 
-GET_ANALYST_ESTIMATES_SCHEMA: dict[str, Any] = {
-    "name": "get_analyst_estimates",
-    "description": (
-        "Get analyst consensus estimates for a company: estimated EPS, revenue, "
-        "EBITDA, net income, and SGA expense — both annual and quarterly."
-    ),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "ticker": {
-                "type": "string",
-                "description": "Stock ticker symbol (e.g. AAPL)",
-            },
-            "period": {
-                "type": "string",
-                "enum": ["annual", "quarter"],
-                "description": "Estimate period (default: annual)",
-            },
-            "limit": {
-                "type": "integer",
-                "description": "Number of periods to return (default 4)",
-            },
-        },
-        "required": ["ticker"],
-    },
-}
-
 GET_ANALYST_RECOMMENDATIONS_SCHEMA: dict[str, Any] = {
     "name": "get_analyst_recommendations",
     "description": (
@@ -579,33 +552,6 @@ SEARCH_SYMBOL_SCHEMA: dict[str, Any] = {
     },
 }
 
-GET_EARNINGS_TRANSCRIPT_SCHEMA: dict[str, Any] = {
-    "name": "get_earnings_transcript",
-    "description": (
-        "Get an earnings call transcript for a company. "
-        "Returns the full text of management commentary and Q&A. "
-        "Useful for assessing management tone and forward guidance."
-    ),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "ticker": {
-                "type": "string",
-                "description": "Stock ticker symbol (e.g. AAPL)",
-            },
-            "year": {
-                "type": "integer",
-                "description": "Fiscal year (default: current year)",
-            },
-            "quarter": {
-                "type": "integer",
-                "description": "Fiscal quarter 1-4 (default: most recent)",
-            },
-        },
-        "required": ["ticker"],
-    },
-}
-
 GET_FINANCIAL_GROWTH_SCHEMA: dict[str, Any] = {
     "name": "get_financial_growth",
     "description": (
@@ -844,7 +790,6 @@ FMP_TOOL_SCHEMAS = [
     GET_INSIDER_TRANSACTIONS_SCHEMA,
     GET_HISTORICAL_PRICES_SCHEMA,
     GET_COMPANY_EARNINGS_SCHEMA,
-    GET_ANALYST_ESTIMATES_SCHEMA,
     GET_ANALYST_RECOMMENDATIONS_SCHEMA,
     GET_PRICE_TARGET_SCHEMA,
     GET_TECHNICAL_INDICATORS_SCHEMA,
@@ -857,7 +802,6 @@ FMP_TOOL_SCHEMAS = [
     GET_FMP_QUOTE_SCHEMA,
     GET_STOCK_PEERS_SCHEMA,
     SEARCH_SYMBOL_SCHEMA,
-    GET_EARNINGS_TRANSCRIPT_SCHEMA,
     GET_FINANCIAL_GROWTH_SCHEMA,
     GET_INTRADAY_PRICES_SCHEMA,
     GET_PRESS_RELEASES_SCHEMA,
@@ -1073,8 +1017,8 @@ async def execute_get_sec_filings(input: dict) -> dict:
     results = []
     for filing in data[:limit]:
         results.append({
-            "form": filing.get("type", ""),
-            "filed_date": filing.get("fillingDate", ""),
+            "form": filing.get("formType") or filing.get("type", ""),
+            "filed_date": filing.get("filingDate") or filing.get("fillingDate", ""),
             "accepted_date": filing.get("acceptedDate", ""),
             "cik": filing.get("cik", ""),
             "url": filing.get("finalLink", ""),
@@ -1189,48 +1133,6 @@ async def execute_get_company_earnings(input: dict) -> dict:
         })
 
     return {"symbol": ticker, "count": len(results), "earnings": results}
-
-
-async def execute_get_analyst_estimates(input: dict) -> dict:
-    """Fetch analyst consensus estimates via FMP."""
-    ticker = input["ticker"].upper().strip()
-    period = input.get("period", "annual")
-    limit = min(input.get("limit", 4), 20)
-
-    try:
-        data = await _fmp_get(
-            "/analyst-estimates",
-            params={"symbol": ticker, "period": period, "limit": limit},
-        )
-    except Exception as e:
-        logger.error(f"FMP analyst estimates failed for {ticker}: {e}")
-        return {"error": f"Failed to fetch estimates for {ticker}: {e}"}
-
-    if not data:
-        return {"error": f"No analyst estimates found for {ticker}"}
-
-    results = []
-    for entry in data[:limit]:
-        results.append({
-            "date": entry.get("date", ""),
-            "estimated_revenue_avg": entry.get("estimatedRevenueAvg"),
-            "estimated_revenue_low": entry.get("estimatedRevenueLow"),
-            "estimated_revenue_high": entry.get("estimatedRevenueHigh"),
-            "estimated_eps_avg": entry.get("estimatedEpsAvg"),
-            "estimated_eps_low": entry.get("estimatedEpsLow"),
-            "estimated_eps_high": entry.get("estimatedEpsHigh"),
-            "estimated_ebitda_avg": entry.get("estimatedEbitdaAvg"),
-            "estimated_net_income_avg": entry.get("estimatedNetIncomeAvg"),
-            "number_of_analysts_revenue": entry.get("numberAnalystEstimatedRevenue"),
-            "number_of_analysts_eps": entry.get("numberAnalystsEstimatedEps"),
-        })
-
-    return {
-        "symbol": ticker,
-        "period": period,
-        "count": len(results),
-        "estimates": results,
-    }
 
 
 async def execute_get_analyst_recommendations(input: dict) -> dict:
@@ -1607,8 +1509,24 @@ async def execute_get_stock_peers(input: dict) -> dict:
     if not data:
         return {"error": f"No peer data found for {ticker}"}
 
-    entry = data[0] if isinstance(data, list) else data
-    peers = entry.get("peersList", [])
+    peers: list = []
+    if isinstance(data, list) and data:
+        first = data[0]
+        if isinstance(first, str):
+            # Shape A: ["MSFT", "GOOGL", ...] — flat list of tickers
+            peers = data
+        elif isinstance(first, dict):
+            # Shape B: [{"symbol": "AAPL", "peersList": [...]}] — legacy wrapper
+            peers = first.get("peersList") or first.get("peers") or []
+            if not peers:
+                # Shape C: [{"symbol": "MSFT"}, {"symbol": "GOOGL"}, ...] — list of peer objects
+                peers = [
+                    item["symbol"] for item in data
+                    if isinstance(item, dict) and item.get("symbol") and item["symbol"] != ticker
+                ]
+    elif isinstance(data, dict):
+        # Shape D: {"symbol": "AAPL", "peersList": [...]} — single object (not in array)
+        peers = data.get("peersList") or data.get("peers") or []
     return {"symbol": ticker, "peers": peers}
 
 
@@ -1619,7 +1537,7 @@ async def execute_search_symbol(input: dict) -> dict:
 
     try:
         data = await _fmp_get(
-            "/search-symbol", params={"query": query, "limit": limit}
+            "/search-name", params={"query": query, "limit": limit}
         )
     except Exception as e:
         logger.error(f"FMP symbol search failed for '{query}': {e}")
@@ -1638,40 +1556,6 @@ async def execute_search_symbol(input: dict) -> dict:
         })
 
     return {"query": query, "count": len(results), "results": results}
-
-
-async def execute_get_earnings_transcript(input: dict) -> dict:
-    """Fetch an earnings call transcript via FMP."""
-    ticker = input["ticker"].upper().strip()
-    year = input.get("year", datetime.now(timezone.utc).year)
-    quarter = input.get("quarter")
-
-    params: dict[str, Any] = {"symbol": ticker, "year": year}
-    if quarter:
-        params["quarter"] = quarter
-
-    try:
-        data = await _fmp_get("/earning-call-transcript", params=params)
-    except Exception as e:
-        logger.error(f"FMP earnings transcript failed for {ticker}: {e}")
-        return {"error": f"Failed to fetch transcript for {ticker}: {e}"}
-
-    if not data:
-        return {"error": f"No earnings transcript found for {ticker}"}
-
-    transcript = data[0] if isinstance(data, list) else data
-    content = transcript.get("content", "")
-    # Truncate to keep response manageable
-    if len(content) > 5000:
-        content = content[:5000] + "\n... [truncated]"
-
-    return {
-        "symbol": ticker,
-        "date": transcript.get("date", ""),
-        "quarter": transcript.get("quarter"),
-        "year": transcript.get("year"),
-        "content": content,
-    }
 
 
 async def execute_get_financial_growth(input: dict) -> dict:
@@ -1818,9 +1702,8 @@ async def execute_get_financial_scores(input: dict) -> dict:
 
 async def execute_get_industry_performance(input: dict) -> dict:
     """Fetch industry-level performance snapshot via FMP."""
-    params: dict[str, Any] = {}
-    if input.get("date"):
-        params["date"] = input["date"]
+    date = input.get("date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    params: dict[str, Any] = {"date": date}
 
     try:
         data = await _fmp_get("/industry-performance-snapshot", params=params)
@@ -1829,7 +1712,7 @@ async def execute_get_industry_performance(input: dict) -> dict:
         return {"error": f"Failed to fetch industry performance: {e}"}
 
     if not data:
-        return {"count": 0, "industries": []}
+        return {"error": "No industry performance data available for this date"}
 
     results = []
     for industry in data[:50]:
@@ -2011,7 +1894,6 @@ FMP_TOOL_EXECUTORS: dict[str, Any] = {
     "get_insider_transactions": execute_get_insider_transactions,
     "get_historical_prices": execute_get_historical_prices,
     "get_company_earnings": execute_get_company_earnings,
-    "get_analyst_estimates": execute_get_analyst_estimates,
     "get_analyst_recommendations": execute_get_analyst_recommendations,
     "get_price_target": execute_get_price_target,
     "get_technical_indicators": execute_get_technical_indicators,
@@ -2024,7 +1906,6 @@ FMP_TOOL_EXECUTORS: dict[str, Any] = {
     "get_fmp_quote": execute_get_fmp_quote,
     "get_stock_peers": execute_get_stock_peers,
     "search_symbol": execute_search_symbol,
-    "get_earnings_transcript": execute_get_earnings_transcript,
     "get_financial_growth": execute_get_financial_growth,
     "get_intraday_prices": execute_get_intraday_prices,
     "get_press_releases": execute_get_press_releases,

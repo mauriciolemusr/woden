@@ -136,7 +136,7 @@ REGIME_TOOL_SCHEMAS = [
 
 def _parse_watchlist() -> list[str]:
     """Parse ticker symbols from Woden's watchlist.md."""
-    watchlist_path = Path("data/woden_memory/watchlist.md")
+    watchlist_path = Path(__file__).parent.parent.parent.parent / "data" / "woden_memory" / "watchlist.md"
     if not watchlist_path.exists():
         return []
 

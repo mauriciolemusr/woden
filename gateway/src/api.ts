@@ -1,15 +1,13 @@
 /**
  * HTTP API Server for Woden Gateway
  *
- * Provides REST API endpoints for WhatsApp QR authentication and status.
- * Runs alongside the WebSocket server to allow frontend to poll for QR codes.
+ * Provides REST API endpoints for gateway status and Telegram messaging.
+ * Runs alongside the WebSocket server.
  */
 
 import { createServer, IncomingMessage, ServerResponse } from 'http';
 import { logger } from './index.js';
-import type { WhatsAppClient } from './whatsapp/client.js';
 import type { TelegramBot } from './telegram/bot.js';
-import { generateQRString } from './whatsapp/qr.js';
 
 // CORS headers for frontend access
 const CORS_HEADERS = {
@@ -21,29 +19,17 @@ const CORS_HEADERS = {
 
 interface APIServerConfig {
   port: number;
-  whatsappClient: WhatsAppClient | null;
   telegramBot?: TelegramBot | null;
 }
 
 export class APIServer {
   private port: number;
   private server: ReturnType<typeof createServer> | null = null;
-  private whatsappClient: WhatsAppClient | null = null;
   private telegramBot: TelegramBot | null = null;
-  private currentQRData: string | null = null;
-  private qrTimestamp: number = 0;
 
   constructor(config: APIServerConfig) {
     this.port = config.port;
-    this.whatsappClient = config.whatsappClient;
     this.telegramBot = config.telegramBot ?? null;
-  }
-
-  /**
-   * Update the WhatsApp client reference (set after client is created)
-   */
-  setWhatsAppClient(client: WhatsAppClient | null): void {
-    this.whatsappClient = client;
   }
 
   /**
@@ -51,14 +37,6 @@ export class APIServer {
    */
   setTelegramBot(bot: TelegramBot | null): void {
     this.telegramBot = bot;
-  }
-
-  /**
-   * Update current QR data (called when QR is generated)
-   */
-  updateQRData(qrData: string | null): void {
-    this.currentQRData = qrData;
-    this.qrTimestamp = qrData ? Date.now() : 0;
   }
 
   /**
@@ -111,14 +89,10 @@ export class APIServer {
     }
 
     // Route requests
-    if (url === '/api/whatsapp/qr' && method === 'GET') {
-      this.handleGetQR(req, res);
-    } else if (url === '/api/whatsapp/status' && method === 'GET') {
-      this.handleGetStatus(req, res);
-    } else if (url === '/api/whatsapp/disconnect' && method === 'POST') {
-      this.handleDisconnect(req, res);
-    } else if (url === '/api/whatsapp/reconnect' && method === 'POST') {
-      this.handleReconnect(req, res);
+    if (url === '/api/telegram/send' && method === 'POST') {
+      this.handleTelegramSend(req, res);
+    } else if (url === '/api/telegram/proposal' && method === 'POST') {
+      this.handleTelegramProposal(req, res);
     } else if (url === '/api/health' && method === 'GET') {
       this.handleHealth(req, res);
     } else {
@@ -127,142 +101,65 @@ export class APIServer {
   }
 
   /**
-   * GET /api/whatsapp/qr - Get current QR code data
+   * POST /api/telegram/send - Send a Telegram message via HTTP
    */
-  private async handleGetQR(_req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!this.whatsappClient) {
-      this.sendJSON(res, 200, {
-        hasQR: false,
-        enabled: false,
-        status: 'disabled',
-      });
+  private async handleTelegramSend(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.telegramBot) {
+      this.sendJSON(res, 503, { error: 'Telegram not enabled' });
+      return;
+    }
+    if (!this.telegramBot.isRunning()) {
+      this.sendJSON(res, 503, { error: 'Telegram bot not running' });
       return;
     }
 
-    const state = this.whatsappClient.getState();
-
-    // If connected, no QR needed
-    if (state === 'connected') {
-      this.sendJSON(res, 200, {
-        hasQR: false,
-        status: 'connected',
-        message: 'Already connected, no QR code needed',
-      });
-      return;
-    }
-
-    // Check if we have current QR data
-    if (!this.currentQRData) {
-      this.sendJSON(res, 200, {
-        hasQR: false,
-        status: state,
-        message: state === 'connecting' ? 'Waiting for QR code...' : 'Not connecting',
-      });
-      return;
-    }
-
-    // Generate ASCII QR for terminal display
-    const qrAscii = await generateQRString(this.currentQRData);
-
-    // Calculate expiry (QR expires after 2 minutes)
-    const expiresAt = this.qrTimestamp + 120000;
-    const expiresIn = Math.max(0, expiresAt - Date.now());
-
-    this.sendJSON(res, 200, {
-      hasQR: true,
-      qrData: this.currentQRData,
-      qrAscii: qrAscii,
-      status: state,
-      generatedAt: this.qrTimestamp,
-      expiresAt: expiresAt,
-      expiresIn: expiresIn,
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { chatId, message } = JSON.parse(body);
+        if (!chatId || !message) {
+          this.sendJSON(res, 400, { error: 'chatId and message are required' });
+          return;
+        }
+        await this.telegramBot!.sendMessage(parseInt(chatId, 10), message);
+        this.sendJSON(res, 200, { status: 'sent', recipient: chatId });
+      } catch (error) {
+        logger.error('Failed to send Telegram message via API', { error });
+        this.sendJSON(res, 500, { error: (error as Error).message });
+      }
     });
   }
 
   /**
-   * GET /api/whatsapp/status - Get WhatsApp connection status
+   * POST /api/telegram/proposal - Send a trade proposal with CONFIRM/REJECT buttons
    */
-  private handleGetStatus(_req: IncomingMessage, res: ServerResponse): void {
-    if (!this.whatsappClient) {
-      this.sendJSON(res, 200, {
-        enabled: false,
-        status: 'disabled',
-        message: 'WhatsApp integration not enabled',
-      });
+  private async handleTelegramProposal(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.telegramBot) {
+      this.sendJSON(res, 503, { error: 'Telegram not enabled' });
+      return;
+    }
+    if (!this.telegramBot.isRunning()) {
+      this.sendJSON(res, 503, { error: 'Telegram bot not running' });
       return;
     }
 
-    const state = this.whatsappClient.getState();
-    const isConnected = this.whatsappClient.isConnected();
-
-    this.sendJSON(res, 200, {
-      enabled: true,
-      status: state,
-      connected: isConnected,
-      hasActiveQR: this.currentQRData !== null,
-      qrExpiresIn: this.currentQRData ? Math.max(0, (this.qrTimestamp + 120000) - Date.now()) : null,
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        const { chatId, message, proposalId } = JSON.parse(body);
+        if (!chatId || !message || !proposalId) {
+          this.sendJSON(res, 400, { error: 'chatId, message, and proposalId are required' });
+          return;
+        }
+        await this.telegramBot!.sendProposalMessage(parseInt(chatId, 10), message, proposalId);
+        this.sendJSON(res, 200, { status: 'sent', recipient: chatId, proposalId });
+      } catch (error) {
+        logger.error('Failed to send Telegram proposal via API', { error });
+        this.sendJSON(res, 500, { error: (error as Error).message });
+      }
     });
-  }
-
-  /**
-   * POST /api/whatsapp/disconnect - Disconnect WhatsApp session
-   */
-  private async handleDisconnect(_req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!this.whatsappClient) {
-      this.sendJSON(res, 503, { error: 'WhatsApp not enabled' });
-      return;
-    }
-
-    try {
-      await this.whatsappClient.disconnect();
-      this.currentQRData = null;
-      this.qrTimestamp = 0;
-
-      this.sendJSON(res, 200, {
-        success: true,
-        message: 'WhatsApp disconnected',
-        status: 'disconnected',
-      });
-    } catch (error) {
-      logger.error('Failed to disconnect WhatsApp', { error });
-      this.sendJSON(res, 500, {
-        success: false,
-        error: 'Failed to disconnect',
-        message: (error as Error).message,
-      });
-    }
-  }
-
-  /**
-   * POST /api/whatsapp/reconnect - Reconnect WhatsApp (re-initiate QR flow)
-   */
-  private async handleReconnect(_req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!this.whatsappClient) {
-      this.sendJSON(res, 503, { error: 'WhatsApp not enabled' });
-      return;
-    }
-
-    try {
-      // Clear current QR
-      this.currentQRData = null;
-      this.qrTimestamp = 0;
-
-      // Force reconnect: clears stale creds so Baileys emits a fresh QR
-      await this.whatsappClient.forceReconnect();
-
-      this.sendJSON(res, 200, {
-        success: true,
-        message: 'Reconnection initiated, waiting for QR code',
-        status: 'connecting',
-      });
-    } catch (error) {
-      logger.error('Failed to reconnect WhatsApp', { error });
-      this.sendJSON(res, 500, {
-        success: false,
-        error: 'Failed to reconnect',
-        message: (error as Error).message,
-      });
-    }
   }
 
   /**
@@ -273,10 +170,6 @@ export class APIServer {
       status: 'ok',
       service: 'woden-gateway',
       timestamp: Date.now(),
-      whatsapp: {
-        enabled: this.whatsappClient !== null,
-        status: this.whatsappClient?.getState() || 'disabled',
-      },
       telegram: {
         enabled: this.telegramBot !== null,
         status: this.telegramBot

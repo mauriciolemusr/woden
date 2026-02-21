@@ -623,10 +623,12 @@ async def execute_get_order_history(input: dict) -> dict:
     symbol = input.get("symbol", "").upper().strip() or None
     count = input.get("count", 50)
 
+    to_date = datetime.now().strftime("%m%d%Y")
     response = await client.get_orders(
         account,
         status=status,
         from_date=from_date,
+        to_date=to_date,
         symbol=symbol,
         count=count,
     )

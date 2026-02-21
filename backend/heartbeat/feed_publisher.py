@@ -25,6 +25,7 @@ HEARTBEAT_SOURCES = {
     "position_check": "heartbeat_position_check",
     "eod_review": "heartbeat_eod_review",
     "research": "heartbeat_research",
+    "watchlist_scan": "heartbeat_watchlist_scan",
     "daily_suggestion": "heartbeat_daily_suggestion",
 }
 
@@ -34,6 +35,7 @@ _SOURCE_HEADERS = {
     "heartbeat_position_check": "Position Check",
     "heartbeat_eod_review": "End-of-Day Review",
     "heartbeat_research": "Research Update",
+    "heartbeat_watchlist_scan": "Watchlist Scan",
     "heartbeat_daily_suggestion": "Daily Trade Suggestion",
 }
 
@@ -131,54 +133,6 @@ async def publish_heartbeat_message(
 
     logger.info(f"Heartbeat published [{source}]: {content[:80]}...")
     return message_id
-
-
-async def publish_heartbeat_results(
-    source: str,
-    summary: str,
-    details: dict[str, Any] | None = None,
-    suggestions: list[dict[str, Any]] | None = None,
-) -> str | None:
-    """
-    Higher-level publisher for structured heartbeat results.
-
-    Formats the output into a clean, readable message for the feed
-    and includes structured data in metadata for the frontend to render.
-
-    Args:
-        source: Heartbeat source tag.
-        summary: One-line summary of what Woden found.
-        details: Structured data (positions checked, signals found, etc.)
-        suggestions: Trade suggestions, if any.
-
-    Returns:
-        The message ID as a string, or None if saving failed.
-    """
-    # Build readable content
-    content = summary
-
-    if suggestions:
-        content += "\n\n"
-        for i, s in enumerate(suggestions, 1):
-            symbol = s.get("symbol", "???")
-            action = s.get("action", "watch")
-            reason = s.get("reason", "")
-            content += f"{i}. **{symbol}** — {action}"
-            if reason:
-                content += f" ({reason})"
-            content += "\n"
-
-    metadata = {}
-    if details:
-        metadata["details"] = details
-    if suggestions:
-        metadata["suggestions"] = suggestions
-
-    return await publish_heartbeat_message(
-        content=content,
-        source=source,
-        metadata=metadata,
-    )
 
 
 async def publish_heartbeat_error(

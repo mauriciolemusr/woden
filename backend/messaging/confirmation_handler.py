@@ -154,54 +154,93 @@ class ConfirmationRouter:
     async def handle_inbound(self, message: Any) -> bool:
         """
         Process an inbound message. If it's a confirmation,
-        route it to the approval gate.
+        route it to the approval gate (trade) or custom job store (schedule).
 
         Returns True if the message was handled as a confirmation.
         """
         from .router import Platform
 
-        if message.platform not in (Platform.TELEGRAM, Platform.WHATSAPP):
+        if message.platform != Platform.TELEGRAM:
             return False
 
         parsed = parse_confirmation_reply(message.content)
         if not parsed["is_confirmation"]:
             return False
 
-        # Find the matching proposal
+        source = message.platform.value  # "telegram"
+
+        # --- 1. Try trade approval first (existing behavior) ---
         proposal_id = self._match_proposal(parsed["proposal_number"])
-        if not proposal_id:
-            pending = self._gate.get_pending_proposals()
-            if parsed["proposal_number"] is not None and pending:
-                logger.warning(
-                    f"Proposal number {parsed['proposal_number']} not found "
-                    f"({len(pending)} pending)"
+        if proposal_id:
+            if parsed["approved"]:
+                success = await self._gate.approve(proposal_id, source=source)
+                logger.info(
+                    f"{source}: approved trade proposal {proposal_id[:8]} "
+                    f"(success={success})"
                 )
             else:
-                logger.warning(
-                    "Confirmation received but no pending proposals"
+                success = await self._gate.reject(
+                    proposal_id,
+                    reason=f"Rejected via {source}",
+                    source=source,
                 )
-            return False
+                logger.info(
+                    f"{source}: rejected trade proposal {proposal_id[:8]} "
+                    f"(success={success})"
+                )
+            return True
 
-        # Route to approval gate
-        source = message.platform.value  # "telegram" or "whatsapp"
-        if parsed["approved"]:
-            success = await self._gate.approve(proposal_id, source=source)
-            logger.info(
-                f"{source}: approved proposal {proposal_id[:8]} "
-                f"(success={success})"
+        # --- 2. Try schedule approval ---
+        try:
+            from backend.heartbeat.custom_jobs import get_custom_job_store
+            from backend.heartbeat.scheduler import get_heartbeat_scheduler
+
+            store = get_custom_job_store()
+            pending_schedules = store.list_pending()
+            if pending_schedules:
+                # Most recent pending schedule (last in list, since list_pending is oldest-first)
+                target_job = pending_schedules[-1]
+                scheduler = get_heartbeat_scheduler()
+
+                if parsed["approved"]:
+                    job = store.approve(target_job.id)
+                    if job and scheduler:
+                        scheduler.add_custom_job(job)
+                    logger.info(f"{source}: approved schedule {target_job.id[:8]}")
+                else:
+                    store.reject(target_job.id)
+                    logger.info(f"{source}: rejected schedule {target_job.id[:8]}")
+
+                # Broadcast resolution
+                try:
+                    from backend.main import app_state
+                    import asyncio
+                    ws = app_state.websocket_manager
+                    if ws:
+                        status = "approved" if parsed["approved"] else "rejected"
+                        asyncio.create_task(ws.broadcast_event("schedule_resolved", {
+                            "job_id": target_job.id,
+                            "status": status,
+                            "source": source,
+                        }))
+                except Exception as e:
+                    logger.debug(f"schedule_resolved broadcast failed: {e}")
+
+                return True
+        except Exception as e:
+            logger.debug(f"Schedule approval check failed (non-critical): {e}")
+
+        # --- 3. No match ---
+        pending_trades = self._gate.get_pending_proposals()
+        if parsed["proposal_number"] is not None and pending_trades:
+            logger.warning(
+                f"Proposal number {parsed['proposal_number']} not found "
+                f"({len(pending_trades)} pending)"
             )
         else:
-            success = await self._gate.reject(
-                proposal_id,
-                reason=f"Rejected via {source}",
-                source=source,
-            )
-            logger.info(
-                f"{source}: rejected proposal {proposal_id[:8]} "
-                f"(success={success})"
-            )
+            logger.warning("Confirmation received but no pending trade or schedule proposals")
 
-        return True
+        return False
 
     def _match_proposal(self, proposal_number: int | None) -> str | None:
         """

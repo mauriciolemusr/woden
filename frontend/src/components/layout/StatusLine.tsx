@@ -6,8 +6,8 @@ import { useUIStore } from '@/stores/uiStore';
 
 interface StatusLineProps {
   connectionState: ConnectionState;
-  accountValue?: number;
-  dailyPnL?: number;
+  accountValue?: number | null;
+  dailyPnL?: number | null;
 }
 
 function formatCurrency(value: number): string {
@@ -114,10 +114,10 @@ function GearIcon({ className }: { className?: string }) {
 
 export default function StatusLine({
   connectionState,
-  accountValue = 48_250.0,
-  dailyPnL = 312.5,
+  accountValue = null,
+  dailyPnL = null,
 }: StatusLineProps) {
-  const pnlColor = dailyPnL >= 0 ? 'text-woden-profit' : 'text-woden-loss';
+  const pnlColor = dailyPnL == null || dailyPnL >= 0 ? 'text-woden-profit' : 'text-woden-loss';
   const openSettings = useUIStore((s) => s.openSettings);
 
   return (
@@ -141,8 +141,12 @@ export default function StatusLine({
         <span className="hidden sm:inline text-woden-text/70">
           <Clock />
         </span>
-        <span className="text-woden-text">{formatCurrency(accountValue)}</span>
-        <span className={pnlColor}>{formatPnL(dailyPnL)}</span>
+        <span className="text-woden-text">
+          {accountValue != null ? formatCurrency(accountValue) : '—'}
+        </span>
+        <span className={pnlColor}>
+          {dailyPnL != null ? formatPnL(dailyPnL) : '—'}
+        </span>
       </div>
     </header>
   );

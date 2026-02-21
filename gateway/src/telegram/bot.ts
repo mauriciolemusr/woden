@@ -29,6 +29,7 @@ export class TelegramBot {
   private allowedUsers: Set<string>;
   private wsServer: WebSocketServer;
   private isShuttingDown: boolean = false;
+  private launchPromise: Promise<void> | null = null;
   private pendingProposals: Map<string, {
     proposalId: string;
     chatId: number;
@@ -161,9 +162,10 @@ export class TelegramBot {
       contentPreview: content.substring(0, 50)
     });
 
-    // Check for confirmation response
+    // Check for confirmation response — only if there's a pending proposal for this chat
+    const hasPending = Array.from(this.pendingProposals.values()).some(p => p.chatId === chatId);
     const confirmResponse = parseConfirmationResponse(content);
-    if (confirmResponse.isConfirmation) {
+    if (confirmResponse.isConfirmation && hasPending) {
       this.handleConfirmationResponse(
         chatId,
         userId,
@@ -288,14 +290,7 @@ export class TelegramBot {
 
       this.pendingProposals.delete(proposalKey);
     } else {
-      // Forward anyway
-      this.wsServer.sendConfirmationResponse(
-        'unknown',
-        confirmed,
-        userId,
-        'telegram',
-        modifiedQuantity
-      );
+      logger.warn('Confirmation received but no pending proposals for this chat', { chatId });
     }
   }
 
@@ -368,17 +363,16 @@ export class TelegramBot {
       const sentMessage = await this.bot.telegram.sendMessage(
         chatId,
         content,
-        {
-          ...keyboard,
-          parse_mode: 'Markdown'
-        }
+        keyboard
       );
 
-      // Update pending proposal with message ID
-      const proposal = this.pendingProposals.get(proposalId);
-      if (proposal) {
-        proposal.messageId = sentMessage.message_id;
+      // Track proposal (create entry if not already set by handleOutboundMessage)
+      let proposal = this.pendingProposals.get(proposalId);
+      if (!proposal) {
+        proposal = { proposalId, chatId };
+        this.pendingProposals.set(proposalId, proposal);
       }
+      proposal.messageId = sentMessage.message_id;
 
       logger.debug('Telegram proposal message sent', {
         chatId,
@@ -397,9 +391,7 @@ export class TelegramBot {
    */
   async sendMessage(chatId: number, content: string): Promise<void> {
     try {
-      await this.bot.telegram.sendMessage(chatId, content, {
-        parse_mode: 'Markdown'
-      });
+      await this.bot.telegram.sendMessage(chatId, content);
       logger.debug('Telegram message sent', { chatId });
     } catch (error) {
       logger.error('Failed to send Telegram message', { error, chatId });
@@ -417,20 +409,21 @@ export class TelegramBot {
 
     this.wsServer.updatePlatformStatus('telegram', 'connecting');
 
-    try {
-      // Launch bot with long polling
-      await this.bot.launch({
-        dropPendingUpdates: true
-      });
+    // Verify token is valid before launching polling loop
+    await this.bot.telegram.getMe();
 
-      logger.info('Telegram bot started');
-      this.wsServer.updatePlatformStatus('telegram', 'connected');
+    // bot.launch() runs the long-polling loop and never resolves until bot.stop()
+    // is called — do NOT await it. Fire and forget; attach error handler.
+    this.launchPromise = this.bot.launch({ dropPendingUpdates: true });
+    this.launchPromise.catch((error) => {
+      if (!this.isShuttingDown) {
+        logger.error('Telegram polling error', { error });
+        this.wsServer.updatePlatformStatus('telegram', 'error', 'Polling failed');
+      }
+    });
 
-    } catch (error) {
-      logger.error('Failed to start Telegram bot', { error });
-      this.wsServer.updatePlatformStatus('telegram', 'error', 'Failed to start');
-      throw error;
-    }
+    logger.info('Telegram bot started');
+    this.wsServer.updatePlatformStatus('telegram', 'connected');
   }
 
   /**

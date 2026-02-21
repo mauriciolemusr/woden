@@ -31,9 +31,9 @@ export function NotificationsTab({ active, settings }: NotificationsTabProps) {
         <div className="mt-1.5 space-y-0.5 rounded-lg bg-woden-bg/60 overflow-hidden">
           <SettingRow
             label="Telegram"
-            value={notifications.whatsapp_enabled}
+            value={notifications.telegram_enabled}
             type="boolean"
-            onChange={(v) => updateNotification('whatsapp_enabled', v)}
+            onChange={(v) => updateNotification('telegram_enabled', v)}
           />
         </div>
       </div>

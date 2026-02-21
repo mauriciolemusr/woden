@@ -18,6 +18,7 @@ from .formatters import (
     format_position_move_alert,
     format_daily_suggestion_reminder,
     format_broker_disconnected_alert,
+    format_schedule_proposal,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ ALERT_POSITION_MOVE = "position_move_5pct"
 ALERT_DAILY_UNSEEN = "daily_suggestion_unseen"
 ALERT_BROKER_DISCONNECTED = "broker_disconnected"
 ALERT_HEARTBEAT_SUMMARY = "heartbeat_summary"
+ALERT_SCHEDULE_PROPOSAL = "schedule_proposal"
 
 
 class TelegramAlertService:
@@ -151,6 +153,30 @@ class TelegramAlertService:
         return await self._send_alert(
             ALERT_HEARTBEAT_SUMMARY, f"_heartbeat_{schedule_type}", formatted
         )
+
+    async def alert_schedule_proposal(
+        self,
+        job_id: str,
+        schedule_type: str,
+        trigger: str,
+        run_at: str | None,
+        interval_minutes: int | None,
+        max_runs: int | None,
+        reason: str,
+        label: str,
+    ) -> bool:
+        """Forward a custom schedule proposal to Telegram for approval."""
+        content = format_schedule_proposal(
+            job_id=job_id,
+            schedule_type=schedule_type,
+            trigger=trigger,
+            run_at=run_at,
+            interval_minutes=interval_minutes,
+            max_runs=max_runs,
+            reason=reason,
+            label=label,
+        )
+        return await self._send_alert(ALERT_SCHEDULE_PROPOSAL, f"_schedule_{job_id[:8]}", content)
 
     async def alert_broker_disconnected(
         self,

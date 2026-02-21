@@ -100,7 +100,6 @@ class ErrorCategory(str, Enum):
 
 class MessageChannel(str, Enum):
     """Messaging channels."""
-    WHATSAPP = "whatsapp"
     DISCORD = "discord"
     TELEGRAM = "telegram"
     WEB_UI = "web_ui"

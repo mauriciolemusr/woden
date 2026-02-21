@@ -18,7 +18,6 @@ from .trading_memory import TradingMemoryModel
 from .trading_session import TradingSessionModel
 from .conversation import ConversationMessageModel
 from .conversation_summary import ConversationSummaryModel
-from .whatsapp_session import WhatsAppSessionModel
 
 __all__ = [
     # Trade models
@@ -45,8 +44,6 @@ __all__ = [
     "LogEntryModel",
     # Settings models
     "SystemSettingModel",
-    # WhatsApp models
-    "WhatsAppSessionModel",
     # Notification models
     "NotificationPreferencesModel",
     # Memory models

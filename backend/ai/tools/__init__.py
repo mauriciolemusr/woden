@@ -21,6 +21,7 @@ from backend.ai.tools.market import MARKET_TOOL_SCHEMAS, MARKET_TOOL_EXECUTORS
 from backend.ai.tools.memory import MEMORY_TOOL_SCHEMAS, MEMORY_TOOL_EXECUTORS
 from backend.ai.tools.messaging import MESSAGING_TOOL_SCHEMAS, MESSAGING_TOOL_EXECUTORS
 from backend.ai.tools.regime import REGIME_TOOL_SCHEMAS, REGIME_TOOL_EXECUTORS
+from backend.ai.tools.scheduling import SCHEDULING_TOOL_SCHEMAS, SCHEDULING_TOOL_EXECUTORS
 
 ALL_TOOL_SCHEMAS: list[dict] = [
     *AUTH_TOOL_SCHEMAS,
@@ -30,6 +31,7 @@ ALL_TOOL_SCHEMAS: list[dict] = [
     *MESSAGING_TOOL_SCHEMAS,
     *FMP_TOOL_SCHEMAS,
     *REGIME_TOOL_SCHEMAS,
+    *SCHEDULING_TOOL_SCHEMAS,
 ]
 
 TOOL_EXECUTORS: dict = {
@@ -40,13 +42,14 @@ TOOL_EXECUTORS: dict = {
     **MESSAGING_TOOL_EXECUTORS,
     **FMP_TOOL_EXECUTORS,
     **REGIME_TOOL_EXECUTORS,
+    **SCHEDULING_TOOL_EXECUTORS,
 }
 
 # Tools that require an authenticated broker connection.
 # get_quote and get_technicals depend on the QuoteProvider which needs the
 # broker client (E*Trade is the only quote source).
 BROKER_REQUIRED_TOOLS = {
-    "get_positions", "get_account_balance", "place_order",
+    "get_positions", "get_account_balance", "place_order", "place_option_order",
     "get_quote", "get_technicals",
     "get_order_history", "get_transactions", "get_option_chain",
     "get_option_expiry_dates", "lookup_symbol", "cancel_order",
@@ -57,7 +60,7 @@ BROKER_REQUIRED_TOOLS = {
 SCHEDULE_TOOL_SETS: dict[str, set[str] | None] = {
     "position_check": {
         "get_positions", "get_account_balance", "get_quote", "get_technicals",
-        "get_company_news", "get_fmp_quote", "place_order",
+        "get_company_news", "get_fmp_quote", "place_order", "place_option_order",
         "read_memory", "write_memory", "search_memory", "append_memory",
         "get_regime",
         # v2.1: expanded — technical levels, sector context, macro awareness
@@ -69,18 +72,24 @@ SCHEDULE_TOOL_SETS: dict[str, set[str] | None] = {
         "get_company_news", "get_fmp_quote", "get_market_movers",
         "get_index_quote", "get_historical_prices",
         "read_memory", "write_memory", "list_memory_files", "get_trade_history",
-        "search_memory", "append_memory",
+        "search_memory", "append_memory", "delete_memory", "log_trade_outcome",
         "get_regime", "batch_regime_scan", "evaluate_regime_model",
         # v2.1: expanded — sector context, macro events, analyst activity
         "get_sector_performance", "get_economic_calendar",
         "get_analyst_recommendations", "get_press_releases",
-        "get_earnings_transcript",
+        # v2.2: custom scheduling — EOD may propose prep sessions for tomorrow
+        "schedule_heartbeat",
+    },
+    "memory_tidy": {
+        "list_memory_files", "read_memory", "write_memory",
+        "append_memory", "delete_memory", "search_memory",
     },
     # morning_scan, watchlist_scan, weekend_research → full set (None = all tools)
 }
 
 # Tools that require user interaction — never available to autonomous heartbeat runs.
-INTERACTIVE_TOOLS: set[str] = {"reauthenticate_etrade"}
+# write_persona_memory requires the user to be present (editing persona/ files together).
+INTERACTIVE_TOOLS: set[str] = {"reauthenticate_etrade", "write_persona_memory"}
 
 
 def get_tools_for_schedule(

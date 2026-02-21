@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 class Platform(str, Enum):
     """Supported messaging platforms."""
-    WHATSAPP = "whatsapp"
     DISCORD = "discord"
     TELEGRAM = "telegram"
     WEB = "web"
@@ -469,10 +468,10 @@ class MessageRouter:
         tool_input: dict[str, Any],
     ) -> None:
         """
-        Forward an unanswered trade proposal to Telegram.
+        Forward a trade proposal to Telegram with CONFIRM/REJECT inline buttons.
 
-        Called by ApprovalGate's timer when no UI response is received
-        within MOBILE_FORWARD_DELAY_MINUTES.
+        Called by ApprovalGate's timer immediately after proposal creation
+        (MOBILE_FORWARD_DELAY_MINUTES defaults to 0).
         """
         telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "")
         if not telegram_chat_id:
@@ -481,26 +480,16 @@ class MessageRouter:
             )
             return
 
-        # Build plain-text message
-        ticker = tool_input.get("ticker", "???")
-        action = tool_input.get("action", "trade").upper()
-        quantity = tool_input.get("quantity", "?")
-        order_type = tool_input.get("order_type", "market")
-        limit_price = tool_input.get("limit_price")
-        stop_loss = tool_input.get("stop_loss")
-        take_profit = tool_input.get("take_profit")
-        confidence = tool_input.get("confidence")
+        gateway_url = os.environ.get("GATEWAY_API_URL", "http://gateway:18790")
 
+        # Build plain-text message (reuse the same formatter as the approval gate)
+        from backend.trading.approval_gate import _build_message as _fmt
+
+        confidence = tool_input.get("confidence")
         lines = [
             f"TRADE PROPOSAL [{proposal_id[:8]}]",
-            f"{action} {quantity} {ticker} ({order_type})",
+            _fmt(tool_input),
         ]
-        if limit_price:
-            lines.append(f"Price: ${limit_price:,.2f}")
-        if stop_loss:
-            lines.append(f"Stop: ${stop_loss:,.2f}")
-        if take_profit:
-            lines.append(f"Target: ${take_profit:,.2f}")
         if confidence is not None:
             lines.append(f"Confidence: {confidence * 100:.0f}%")
         lines.append("")
@@ -508,27 +497,25 @@ class MessageRouter:
 
         content = "\n".join(lines)
 
-        import time
-        from uuid import uuid4
-        from backend.main import app_state
-
-        ws = app_state.websocket_manager
-        if ws:
-            await ws.broadcast({
-                "type": "message.outbound",
-                "message": {
-                    "id": f"prop_{uuid4().hex[:12]}",
-                    "timestamp": int(time.time() * 1000),
-                    "platform": "telegram",
-                    "direction": "outbound",
-                    "recipientId": telegram_chat_id,
-                    "chatId": telegram_chat_id,
-                    "content": content,
-                },
-            })
-            logger.info(f"Forwarded proposal {proposal_id[:8]} to Telegram")
-        else:
-            logger.warning("Cannot forward proposal: WebSocket manager not available")
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    f"{gateway_url}/api/telegram/proposal",
+                    json={
+                        "chatId": telegram_chat_id,
+                        "message": content,
+                        "proposalId": proposal_id,
+                    },
+                )
+                if resp.status_code == 200:
+                    logger.info(f"Forwarded proposal {proposal_id[:8]} to Telegram")
+                else:
+                    logger.error(
+                        f"Gateway rejected proposal forward: {resp.status_code} {resp.text}"
+                    )
+        except Exception as e:
+            logger.error(f"Failed to forward proposal to Telegram: {e}")
 
     async def send_execution_result(
         self,

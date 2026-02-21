@@ -32,12 +32,14 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED, SchedulerEvent
 
 from backend.heartbeat.daily_tracker import DailyTracker
 from backend.heartbeat.feed_publisher import (
     HEARTBEAT_SOURCES,
-    publish_heartbeat_error,
     publish_heartbeat_message,
 )
 from backend.heartbeat.memory_loader import seed_memory_files
@@ -91,7 +93,6 @@ class HeartbeatScheduler:
 
         # Health tracking
         self._last_heartbeat_run: datetime | None = None
-        self._circuit_breaker_open = False
 
         # APScheduler event listeners
         self._scheduler.add_listener(self._on_job_executed, EVENT_JOB_EXECUTED)
@@ -175,7 +176,7 @@ class HeartbeatScheduler:
             await publish_heartbeat_message(
                 content=result.response,
                 source=source,
-                metadata={"tools_called": result.tools_called, "usage": result.usage},
+                metadata={"tools_called": list(dict.fromkeys(result.tools_called)), "usage": result.usage},
             )
 
     async def _run_watchlist_scan(self) -> None:
@@ -189,11 +190,11 @@ class HeartbeatScheduler:
         self._last_heartbeat_run = now
         result = await self._runner.run_cycle("watchlist_scan")
         if result and result.response:
-            source = HEARTBEAT_SOURCES.get("research", "heartbeat_research")
+            source = HEARTBEAT_SOURCES.get("watchlist_scan", "heartbeat_watchlist_scan")
             await publish_heartbeat_message(
                 content=result.response,
                 source=source,
-                metadata={"tools_called": result.tools_called, "usage": result.usage},
+                metadata={"tools_called": list(dict.fromkeys(result.tools_called)), "usage": result.usage},
             )
 
     async def _run_morning_scan(self) -> None:
@@ -212,7 +213,7 @@ class HeartbeatScheduler:
             await publish_heartbeat_message(
                 content=result.response,
                 source=source,
-                metadata={"tools_called": result.tools_called, "usage": result.usage},
+                metadata={"tools_called": list(dict.fromkeys(result.tools_called)), "usage": result.usage},
             )
             # Forward to Telegram
             try:
@@ -241,7 +242,7 @@ class HeartbeatScheduler:
             await publish_heartbeat_message(
                 content=result.response,
                 source=source,
-                metadata={"tools_called": result.tools_called, "usage": result.usage},
+                metadata={"tools_called": list(dict.fromkeys(result.tools_called)), "usage": result.usage},
             )
             # Forward to Telegram
             try:
@@ -253,6 +254,26 @@ class HeartbeatScheduler:
                     )
             except Exception as e:
                 logger.debug(f"Telegram forward failed (non-critical): {e}")
+
+    async def _run_memory_tidy(self) -> None:
+        """Memory tidy — runs Sunday evening after weekend research."""
+        now = datetime.now(ET)
+        if now.weekday() != 6:  # Sunday only
+            return
+
+        self._last_heartbeat_run = now
+        result = await self._runner.run_cycle("memory_tidy")
+        if result and result.response:
+            source = HEARTBEAT_SOURCES.get("research", "heartbeat_research")
+            await publish_heartbeat_message(
+                content=result.response,
+                source=source,
+                metadata={
+                    "memory_tidy": True,
+                    "tools_called": list(dict.fromkeys(result.tools_called)),
+                    "usage": result.usage,
+                },
+            )
 
     async def _run_weekend_research(self) -> None:
         """Weekend research — only on weekends (Sat/Sun). No trade proposals."""
@@ -271,7 +292,7 @@ class HeartbeatScheduler:
                 source=source,
                 metadata={
                     "weekend": True,
-                    "tools_called": result.tools_called,
+                    "tools_called": list(dict.fromkeys(result.tools_called)),
                     "usage": result.usage,
                 },
             )
@@ -450,6 +471,21 @@ class HeartbeatScheduler:
             max_instances=1,
         )
 
+        # Memory tidy: Sunday 18:00 ET (after weekend research)
+        self._scheduler.add_job(
+            self._run_memory_tidy,
+            CronTrigger(
+                day_of_week="sun",
+                hour="18",
+                minute="0",
+                timezone=ET,
+            ),
+            id="memory_tidy",
+            name="Weekly memory tidy",
+            replace_existing=True,
+            max_instances=1,
+        )
+
     # ------------------------------------------------------------------
     # APScheduler event listeners
     # ------------------------------------------------------------------
@@ -488,7 +524,14 @@ class HeartbeatScheduler:
         logger.info(f"  Morning scan: {self._morning_scan_time.strftime('%H:%M')} ET (Mon-Fri)")
         logger.info(f"  EOD review: {self._eod_review_time.strftime('%H:%M')} ET (Mon-Fri)")
         logger.info(f"  Weekend research: Sat 10:00 + Sun 16:00 ET")
+        logger.info(f"  Memory tidy: Sun 18:00 ET")
         logger.info(f"  Token keep-alive: every 90min (all days)")
+
+        # Reload custom jobs persisted before this restart
+        try:
+            self.load_custom_jobs_on_startup()
+        except Exception as e:
+            logger.warning(f"Custom jobs reload failed (non-critical): {e}")
 
         # Log next run times
         for job in self._scheduler.get_jobs():
@@ -509,11 +552,123 @@ class HeartbeatScheduler:
     # Manual triggers
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Custom job management
+    # ------------------------------------------------------------------
+
+    def add_custom_job(self, job: Any) -> None:
+        """Register an approved custom job with APScheduler."""
+        from backend.heartbeat.custom_jobs import get_custom_job_store
+
+        async def _run_custom() -> None:
+            if not await self._check_auth():
+                return
+            result = await self._runner.run_cycle(job.schedule_type)
+            if result and result.response:
+                source = HEARTBEAT_SOURCES.get(job.schedule_type, f"heartbeat_{job.schedule_type}")
+                await publish_heartbeat_message(
+                    content=result.response,
+                    source=source,
+                    metadata={
+                        "tools_called": list(dict.fromkeys(result.tools_called)),
+                        "usage": result.usage,
+                        "custom_job_id": job.id,
+                        "custom_job_label": job.label,
+                    },
+                )
+            # Increment runs; auto-remove if max_runs reached or trigger=once
+            store = get_custom_job_store()
+            runs = store.increment_runs(job.id)
+            if job.trigger == "once" or (job.max_runs and runs >= job.max_runs):
+                self.remove_custom_job(job.id)
+
+        # Build trigger
+        run_at_dt = job.run_at_datetime() if hasattr(job, "run_at_datetime") else None
+
+        if job.trigger == "once" and run_at_dt:
+            trigger = DateTrigger(run_date=run_at_dt, timezone=ET)
+        elif job.trigger == "interval" and job.interval_minutes:
+            trigger = IntervalTrigger(minutes=job.interval_minutes, timezone=ET)
+        else:
+            logger.error(f"Cannot build trigger for custom job {job.id[:8]}: trigger={job.trigger}")
+            return
+
+        apscheduler_id = f"custom_{job.id}"
+        self._scheduler.add_job(
+            _run_custom,
+            trigger,
+            id=apscheduler_id,
+            name=f"Custom: {job.label or job.schedule_type}",
+            replace_existing=True,
+            max_instances=1,
+        )
+        get_custom_job_store().mark_active(job.id)
+        logger.info(
+            f"Custom job registered: {apscheduler_id[:16]} "
+            f"({job.schedule_type} / {job.trigger})"
+        )
+
+    def remove_custom_job(self, job_id: str) -> bool:
+        """Remove a custom job from APScheduler."""
+        apscheduler_id = f"custom_{job_id}"
+        try:
+            self._scheduler.remove_job(apscheduler_id)
+            logger.info(f"Custom job removed from scheduler: {apscheduler_id[:20]}")
+            return True
+        except JobLookupError:
+            logger.debug(f"Custom job not found in scheduler: {apscheduler_id[:20]}")
+            return False
+
+    def load_custom_jobs_on_startup(self) -> None:
+        """Reload approved/active custom jobs from CustomJobStore on restart."""
+        from backend.heartbeat.custom_jobs import get_custom_job_store
+
+        store = get_custom_job_store()
+        loaded = 0
+        expired = 0
+
+        for job in store.list_active():
+            now = datetime.now(ET)
+            if job.trigger == "once":
+                run_at_dt = job.run_at_datetime()
+                if run_at_dt and run_at_dt > now:
+                    self.add_custom_job(job)
+                    loaded += 1
+                else:
+                    store.cancel(job.id)
+                    expired += 1
+            elif job.trigger == "interval":
+                if job.max_runs is None or job.runs_completed < job.max_runs:
+                    self.add_custom_job(job)
+                    loaded += 1
+                else:
+                    store.cancel(job.id)
+                    expired += 1
+
+        if loaded or expired:
+            logger.info(
+                f"Custom jobs on startup: {loaded} reloaded, {expired} expired/cancelled"
+            )
+
+    # ------------------------------------------------------------------
+    # Manual triggers
+    # ------------------------------------------------------------------
+
     async def trigger_manual(self, schedule_type: str) -> bool:
         """Manually trigger a heartbeat cycle (for testing or ad-hoc)."""
         logger.info(f"Manual heartbeat trigger: {schedule_type}")
         try:
             result = await self._runner.run_cycle(schedule_type)
+            if result and result.response:
+                source = HEARTBEAT_SOURCES.get(schedule_type, f"heartbeat_{schedule_type}")
+                await publish_heartbeat_message(
+                    content=result.response,
+                    source=source,
+                    metadata={
+                        "tools_called": list(dict.fromkeys(result.tools_called)),
+                        "usage": result.usage,
+                    },
+                )
             return result is not None
         except Exception as e:
             logger.error(f"Manual trigger failed: {e}")
@@ -521,10 +676,7 @@ class HeartbeatScheduler:
 
     def reset_circuit_breaker(self) -> None:
         """Manually reset the runner's circuit breaker."""
-        self._runner._consecutive_failures = 0
-        self._runner._circuit_open_until = None
-        self._circuit_breaker_open = False
-        logger.info("Circuit breaker reset")
+        self._runner.reset_circuit_breaker()
 
     # ------------------------------------------------------------------
     # Status / Health
@@ -572,6 +724,7 @@ class HeartbeatScheduler:
                 "morning_scan_time": self._morning_scan_time.strftime("%H:%M"),
                 "eod_review_time": self._eod_review_time.strftime("%H:%M"),
                 "weekend_research": "Sat 10:00, Sun 16:00",
+                "memory_tidy": "Sun 18:00",
             },
         }
 

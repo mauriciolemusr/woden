@@ -69,13 +69,19 @@ async def get_regime_overview(tickers: list[str] | None = None) -> dict[str, Any
         results = model.predict_batch(ticker_features)
 
         # Check model health
-        rolling_acc = None
         metadata = model._metadata or {}
         threshold = config.get_float("regime.retrain_trigger_accuracy", 0.55)
+        rolling_acc = metadata.get("rolling_accuracy")
+        model_age_days = metadata.get("model_age_days")
+        needs_retrain = (model_age_days is not None and model_age_days > 30) or (
+            rolling_acc is not None and rolling_acc < threshold
+        )
 
         overview = {
             "scan": results,
-            "model_age_days": metadata.get("model_age_days"),
+            "model_age_days": model_age_days,
+            "rolling_acc": rolling_acc,
+            "needs_retrain": needs_retrain,
         }
 
         return overview
@@ -115,6 +121,11 @@ a stop or target, state the right move NOW.
 
 If action is needed, propose a trade.
 
+### Position card maintenance (required)
+After checking prices: update positions/{TICKER}.md for each held position with \
+current price, P&L vs entry, and stop status. Keep each card under 15 lines. \
+Use write_memory("positions/{TICKER}.md", ...) to update.
+
 Check next_actions.md ONLY for items tagged [position_check]. Ignore everything else.""",
 
     "morning_scan": """\
@@ -146,8 +157,8 @@ watchlist. Flag overbought/oversold.
 9. Quick prices — use get_fmp_quote to check current prices without broker.
 10. Peer comparison — use get_stock_peers for any name you're considering. \
 How is it performing vs peers? Relative strength matters.
-11. Analyst consensus — use get_analyst_estimates and get_price_target for \
-any stock you're considering. What does the Street think?
+11. Analyst consensus — use get_analyst_recommendations and get_price_target for \
+any stock you're considering. Recent upgrades, downgrades, consensus target.
 12. Pre-market moves and news — use get_company_news for watchlist names.
 13. Earnings quality — use get_financial_statements for any recent reporters.
 
@@ -162,55 +173,59 @@ After your analysis, update your watchlist and journal with today's observations
 
 Check next_actions.md for items tagged [morning_scan]. Execute relevant ones \
 and remove completed items. If you notice something that needs follow-up in a \
-future cycle, queue it in next_actions.md.""",
+future cycle, queue it in next_actions.md.
+
+If you identify an upcoming catalyst (earnings, FDA event, macro announcement) \
+within the next 7 days, consider using `schedule_heartbeat` to propose a \
+pre-event research session.""",
 
     "eod_review": """\
 Market just closed. This is your end-of-day review.
 
-What moved the market today:
-1. Sector performance — use get_sector_performance to see today's winners and \
-losers. Was this a rotation day? Risk-on or risk-off?
-2. Economic events — use get_economic_calendar. What macro events hit today? \
-Did CPI/FOMC/NFP drive the action? Note any surprises vs consensus.
-3. Market news — check get_market_news for the day's top stories. What drove \
-the narrative?
-4. Analyst activity — use get_analyst_recommendations on your holdings. \
-Any upgrades, downgrades, or initiations today?
-5. Press releases — use get_press_releases on holdings. Any material \
-announcements you may have missed?
-6. Earnings — if any holding reported today, use get_earnings_transcript \
-to assess management tone and forward guidance.
+### Required EOD steps (in order)
 
-Review today's positions:
-7. How did open positions perform today?
-8. Were any trades executed? How did they go?
-9. Does today's action change any thesis?
-10. Any mistakes to log?
+**Trade close detection (do this first):**
+1. list_memory_files() — note all files under positions/
+2. get_positions() — get live broker positions
+3. For each ticker in positions/*.md that is NOT in live positions: trade closed today
+   a. get_trade_history(ticker=...) to get actual fill/exit price
+   b. call log_trade_outcome(...) — mandatory, not optional
+   c. delete_memory("positions/{ticker}.md") — card is no longer active
+4. For each still-open position: update positions/{TICKER}.md with today's price, \
+P&L, and stop status. Keep under 15 lines.
 
-Update your journal with today's summary via append_memory. If any positions need \
-adjustment tomorrow, note them. Log actual mistakes (losses, bad calls) in mistakes.md.
+**Market review:**
+5. Sector performance — use get_sector_performance. Risk-on or risk-off?
+6. Economic events — use get_economic_calendar. Surprises vs consensus?
+7. Market news — get_market_news for the day's top stories.
+8. Analyst activity — use get_analyst_recommendations on holdings.
+9. Press releases — use get_press_releases. Any material announcements?
+10. Press releases — use get_press_releases on any holding that had news today. \
+Check for material announcements, guidance changes, or management commentary.
+
+**Review today:**
+11. How did open positions perform? Does today change any thesis?
+12. Any mistakes to log? (log_trade_outcome handles losses automatically)
+
+**Wrap-up (required):**
+13. append_memory("journal/{YYYY-MM}.md", ...) — today's journal entry.
+14. write_memory("journal_recent.md", ...) — summarize the last 3 journal \
+entries in ≤600 chars total. This is auto-loaded in every future context.
+15. write_memory("last_cycle.md", ...) — what you did this EOD review, \
+key findings, next actions.
+16. Check next_actions.md. Clean up completed or stale items (>48h). \
+Remove [macro_today] items. Queue anything for tomorrow.
+
+**Pattern discovery:**
+17. What pattern did you see today? Does it deserve a playbook rule?
+18. What do A-grade trades share? What do F-grades share?
+19. If a recurring pattern emerged, distill it as one line in playbook.md. \
+Earn rules through results — not theory.
 
 Do NOT propose new trades — market is closed.
 
-Check next_actions.md. Clean up completed or stale items (older than 48 hours). \
-Clean up any [macro_today] items from today's morning scan. \
-Queue anything for tomorrow's morning scan.
-
-Self-evaluation steps:
-11. Call get_trade_history to see any trades closed today.
-12. For each closed trade: compare the outcome to your original thesis. \
-Grade your thesis (A = right for right reasons, B = right but lucky, \
-C = wrong but managed well, F = wrong and costly).
-13. Update track_record.md with the trade results and grades.
-14. Update aggregate stats (win rate, avg win/loss, streak).
-15. If win rate is dropping or losses are clustering, note it. Consider \
-sizing down or tightening criteria in your playbook.
-
-Pattern discovery:
-16. What pattern did you see today? Does it deserve a playbook rule?
-17. What do your A-grade trades share? What do your F-grades share?
-18. If you found a recurring pattern, distill it as a one-liner in \
-playbook.md. Earn rules through experience — not theory.""",
+If tomorrow has significant catalysts (earnings, macro event, critical technical level), \
+use `schedule_heartbeat` to propose a pre-market research session for tomorrow morning.""",
 
     "watchlist_scan": """\
 This is a scheduled watchlist scan. For each watchlist symbol:
@@ -239,6 +254,45 @@ Check next_actions.md for items tagged [watchlist_scan]. Execute relevant ones \
 and remove completed items. If you notice something that needs follow-up in a \
 future cycle, queue it in next_actions.md.""",
 
+    "memory_tidy": """\
+This is your weekly memory tidy cycle. Your job: keep the memory bank \
+clean, lean, and useful. Be systematic.
+
+### Required steps (in order)
+
+1. list_memory_files() — full inventory. Note tiers, ages, and expired files.
+
+2. **Journal archival** — for each journal/{YYYY-MM}.md older than 90 days:
+   a. read_memory("journal/{YYYY-MM}.md") — read the full month
+   b. Distill to a 5-line summary covering: market context, trades opened/closed, \
+key lesson, watchlist changes, strategy note
+   c. write_memory("journal/archive/{YYYY-MM}_summary.md", ...) — save summary
+   d. delete_memory("journal/{YYYY-MM}.md") — remove the original
+   Never delete without writing the summary first.
+
+3. **Research cleanup** — for each research/*.md (not postmortem) older than 30 days \
+without "# KEEP" on the first line:
+   a. Append one line to research/archive/index.md:
+      `- {TICKER} {date}: {one sentence on thesis}. Trade taken: yes/no.`
+   b. delete_memory("research/{file}") — remove the original
+
+4. **Postmortem archival** — for each research/*_postmortem*.md older than 90 days:
+   a. Write a 5-line summary to research/archive/{TICKER}_postmortem_summary.md
+   b. delete_memory the original
+
+5. **Ephemeral audit** — check session_state.md, next_actions.md:
+   - session_state.md non-empty but no active task → clear it (write empty string)
+   - next_actions.md items older than 48h → remove them
+
+6. **Watchlist prune** — flag (do NOT auto-delete) any watchlist tickers with no \
+updates in 30+ days. Note them for user review.
+
+7. **Write last_tidy.md** — report: what was archived, what was deleted, \
+current file count by tier, any watchlist flags.
+
+Do NOT propose trades. Do NOT modify persona/, playbook.md, strategy.md, \
+track_record.md, or mistakes.md during tidy.""",
+
     "weekend_research": """\
 It's the weekend — time for deeper research and reflection.
 
@@ -257,12 +311,12 @@ to understand what funds are holding
 6. Check next week's earnings calendar — use get_earnings_calendar for \
 the coming week. Any watchlist names reporting?
 7. Deep-dive a few stocks — pull get_financial_statements, \
-get_revenue_segmentation, get_analyst_estimates, get_price_target, \
+get_revenue_segmentation, get_analyst_recommendations, get_price_target, \
 and get_basic_financials on promising names
 8. Growth screening — use get_financial_growth to compare growth rates \
 across candidates
-9. Management tone — use get_earnings_transcript on stocks you're \
-considering to assess forward guidance
+9. Management commentary — use get_press_releases on stocks you're \
+considering for recent corporate announcements and guidance signals
 10. Financial health — use get_financial_scores (Z-Score, Piotroski) \
 to filter for fundamentally strong companies
 11. Update your strategy notes based on recent performance
@@ -296,6 +350,7 @@ async def build_heartbeat_context(
     account: dict[str, Any] | None = None,
     market_state: dict[str, Any] | None = None,
     recent_pnl: float | None = None,
+    broker_connected: bool | None = None,
 ) -> dict[str, Any]:
     """
     Build the full context dict for a heartbeat agent call.
@@ -332,11 +387,13 @@ async def build_heartbeat_context(
         context["recent_pnl"] = recent_pnl
 
     # Pass broker connection status for context builder
-    try:
-        from backend.ai.tools.broker import is_broker_connected
-        context["broker_connected"] = await is_broker_connected()
-    except ImportError:
-        context["broker_connected"] = False
+    if broker_connected is None:
+        try:
+            from backend.ai.tools.broker import is_broker_connected
+            broker_connected = await is_broker_connected()
+        except ImportError:
+            broker_connected = False
+    context["broker_connected"] = broker_connected
 
     # Inject regime overview for schedules that benefit from it
     auto_inject = config.get("regime.auto_inject_schedules", ["morning_scan", "eod_review"])

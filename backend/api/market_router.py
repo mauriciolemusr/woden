@@ -20,6 +20,7 @@ from backend.market.indicators import (
 from backend.market.quotes import QuoteProvider, get_quote_provider
 from backend.market.scanner import OpportunityScanner, get_opportunity_scanner
 from backend.market.watchlist import WatchlistManager, get_watchlist_manager
+from backend.broker.oauth import ETradeOAuthError
 from backend.models.market import (
     MarketStatus,
     Quote,
@@ -377,7 +378,13 @@ async def get_watchlist_quotes(
     if not watchlist.symbols:
         return QuotesResponse(quotes={}, count=0)
 
-    quotes = await quote_provider.get_quotes(watchlist.symbols)
+    try:
+        quotes = await quote_provider.get_quotes(watchlist.symbols)
+    except ETradeOAuthError:
+        return {"quotes": {}, "auth_required": True, "error": "Broker authentication required"}
+    except Exception as e:
+        logger.error(f"Error fetching watchlist quotes: {e}")
+        return {"quotes": {}, "error": str(e)}
     return QuotesResponse(
         quotes={s: QuoteResponse.from_quote(q) for s, q in quotes.items()},
         count=len(quotes),

@@ -17,7 +17,6 @@ logger = logging.getLogger(__name__)
 
 class Platform(str, Enum):
     """Supported messaging platforms."""
-    WHATSAPP = "whatsapp"
     DISCORD = "discord"
     TELEGRAM = "telegram"
     WEB = "web"

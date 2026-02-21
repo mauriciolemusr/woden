@@ -3,16 +3,15 @@ Woden Trading Assistant - Messaging Tool Definitions
 
 Claude tool_use schema and executor for sending Telegram messages.
 
-Routes outbound messages through the backend /ws broadcast.
-The gateway's handleBackendMessage handler picks up message.outbound
-events and delivers them via Telegram.
+Routes outbound messages via HTTP POST to the gateway's /api/telegram/send
+endpoint, giving real delivery confirmation instead of fire-and-forget.
 """
 
 import logging
 import os
-import time
 from typing import Any
-from uuid import uuid4
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -45,14 +44,7 @@ MESSAGING_TOOL_SCHEMAS = [SEND_TELEGRAM_SCHEMA]
 
 
 async def execute_send_telegram(input: dict, chat_id: str = "") -> dict:
-    """Send a Telegram message via /ws broadcast to the gateway."""
-    from backend.main import app_state
-
-    ws = app_state.websocket_manager
-    if not ws:
-        return {"error": "WebSocket manager not available"}
-
-    # Resolve chat_id: explicit param → input dict → TELEGRAM_CHAT_ID env
+    """Send a Telegram message via HTTP POST to the gateway."""
     if not chat_id:
         chat_id = input.get("chat_id", "")
     if not chat_id:
@@ -60,21 +52,21 @@ async def execute_send_telegram(input: dict, chat_id: str = "") -> dict:
     if not chat_id:
         return {"error": "No Telegram chat_id available (set TELEGRAM_CHAT_ID)"}
 
-    # Send via raw broadcast — gateway expects top-level {type, message}
-    await ws.broadcast({
-        "type": "message.outbound",
-        "message": {
-            "id": f"msg_{uuid4().hex[:12]}",
-            "timestamp": int(time.time() * 1000),
-            "platform": "telegram",
-            "direction": "outbound",
-            "recipientId": chat_id,
-            "chatId": chat_id,
-            "content": input["message"],
-        },
-    })
-
-    return {"status": "sent", "recipient": chat_id}
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                f"{GATEWAY_API_URL}/api/telegram/send",
+                json={"chatId": chat_id, "message": input["message"]},
+            )
+            data = response.json()
+            if response.status_code == 200:
+                return {"status": "sent", "recipient": chat_id}
+            else:
+                logger.error(f"Telegram send failed: {data}")
+                return {"error": data.get("error", "Unknown error")}
+    except Exception as e:
+        logger.error(f"Telegram send exception: {e}")
+        return {"error": str(e)}
 
 
 MESSAGING_TOOL_EXECUTORS: dict[str, Any] = {

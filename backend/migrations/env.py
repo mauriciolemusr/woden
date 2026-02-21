@@ -36,7 +36,6 @@ from backend.db.models import (
     EvolutionEventModel,
     LogEntryModel,
     SystemSettingModel,
-    WhatsAppSessionModel,
     NotificationPreferencesModel,
     TradingMemoryModel,
     DailyTradingLogModel,

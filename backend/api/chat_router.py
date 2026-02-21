@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from backend.ai.agent import AgentEvent, run_agent
 from backend.ai.context_builder import build_agent_context, load_memory_files
 from backend.ai.tools import get_available_tools
+from backend.ai.tools.messaging import execute_send_telegram
+from backend.heartbeat.runner import _format_tool_activity
 from backend.db.connection import get_db
 from backend.db.repositories.conversation_repo import ConversationRepository
 
@@ -384,6 +386,14 @@ async def chat(req: ChatRequest):
                 **event.data,
             }
             await ws.broadcast_event(event.type, payload)
+
+            # Tool activity notification to Telegram
+            if event.type == "tool_start" and event.tool_name:
+                tool_name = event.tool_name
+                if tool_name != "send_telegram_message":
+                    tool_input = event.data.get("input", {})
+                    msg = _format_tool_activity(tool_name, tool_input)
+                    asyncio.create_task(execute_send_telegram({"message": msg}))
 
         # 5. Run the agent (reuse the startup AI client if available)
         from backend.main import app_state

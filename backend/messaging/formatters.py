@@ -380,7 +380,7 @@ def format_stop_loss_alert(
     quantity: int,
     pnl: float | None = None,
 ) -> str:
-    """Format a stop loss triggered alert for WhatsApp."""
+    """Format a stop loss triggered alert for Telegram."""
     lines = [
         "STOP LOSS TRIGGERED",
         "",
@@ -402,7 +402,7 @@ def format_target_hit_alert(
     quantity: int,
     pnl: float | None = None,
 ) -> str:
-    """Format a take-profit target hit alert for WhatsApp."""
+    """Format a take-profit target hit alert for Telegram."""
     lines = [
         "TARGET HIT",
         "",
@@ -424,7 +424,7 @@ def format_position_move_alert(
     move_pct: float,
     quantity: int,
 ) -> str:
-    """Format a significant position move alert (e.g., 5%+) for WhatsApp."""
+    """Format a significant position move alert (e.g., 5%+) for Telegram."""
     direction = "UP" if move_pct > 0 else "DOWN"
     sign = "+" if move_pct > 0 else ""
     pnl = (current_price - entry_price) * quantity
@@ -455,7 +455,7 @@ def format_broker_disconnected_alert(
     reason: str = "Token expired",
     authorize_url: str | None = None,
 ) -> str:
-    """Format a broker disconnected alert for WhatsApp."""
+    """Format a broker disconnected alert for Telegram."""
     now = datetime.now()
     lines = [
         "BROKER DISCONNECTED",
@@ -481,24 +481,53 @@ def format_broker_disconnected_alert(
 
 
 def format_heartbeat_summary(schedule_type: str, content: str) -> str:
-    """Format a heartbeat result summary for WhatsApp."""
+    """Format a heartbeat result summary for Telegram."""
     headers = {
         "morning_scan": "MORNING SCAN",
         "eod_review": "EOD REVIEW",
         "weekend_research": "WEEKEND RESEARCH",
     }
     header = headers.get(schedule_type, schedule_type.upper())
-    # Cap at 1500 chars for WhatsApp readability
-    summary = content[:1500]
-    if len(content) > 1500:
+    summary = content[:4000]
+    if len(content) > 4000:
         summary += "\n..."
     return f"{header}\n\n{summary}"
 
 
-def format_for_whatsapp(content: str) -> str:
-    """Format content for WhatsApp (plain text)."""
-    # WhatsApp has limited formatting, return as-is
-    return content
+def format_schedule_proposal(
+    job_id: str,
+    schedule_type: str,
+    trigger: str,
+    run_at: str | None,
+    interval_minutes: int | None,
+    max_runs: int | None,
+    reason: str,
+    label: str,
+) -> str:
+    """Format a custom schedule proposal for Telegram."""
+    label_line = (
+        f"\U0001f4cb *{label}* \u2192 `{schedule_type}`"
+        if label else
+        f"\U0001f4cb `{schedule_type}`"
+    )
+
+    if trigger == "once":
+        time_line = f"\U0001f550 Once at *{run_at} ET*"
+    else:
+        runs_note = f" (up to {max_runs} runs)" if max_runs else ""
+        time_line = f"\U0001f504 Every {interval_minutes}min{runs_note}"
+
+    reason_line = f"\U0001f4dd \"{reason}\""
+    job_short = job_id[:8]
+
+    return (
+        f"\u23f0 *Woden wants to schedule:*\n"
+        f"{label_line}\n"
+        f"{time_line}\n"
+        f"{reason_line}\n\n"
+        f"Reply *yes* to approve or *no* to reject.\n"
+        f"`job:{job_short}`"
+    )
 
 
 def format_for_platform(content: str, platform: str) -> str:
@@ -506,7 +535,6 @@ def format_for_platform(content: str, platform: str) -> str:
     formatters = {
         "discord": format_for_discord,
         "telegram": format_for_telegram,
-        "whatsapp": format_for_whatsapp,
         "web": lambda c: c
     }
 

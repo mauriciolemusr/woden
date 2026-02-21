@@ -17,7 +17,7 @@ from typing import Any, Callable, Awaitable
 logger = logging.getLogger(__name__)
 
 # Tools that require user approval before execution
-GATED_TOOLS: set[str] = {"place_order", "place_option_order"}
+GATED_TOOLS: set[str] = {"place_order", "place_option_order", "cancel_order"}
 
 # Timeout from env — cannot be changed via API or agent
 TRADE_APPROVAL_TIMEOUT_MINUTES = int(
@@ -26,7 +26,7 @@ TRADE_APPROVAL_TIMEOUT_MINUTES = int(
 
 # Delay before forwarding unanswered proposals to mobile (minutes)
 MOBILE_FORWARD_DELAY_MINUTES = int(
-    os.environ.get("MOBILE_FORWARD_DELAY_MINUTES", "2")
+    os.environ.get("MOBILE_FORWARD_DELAY_MINUTES", "0")
 )
 
 
@@ -356,6 +356,10 @@ class ApprovalGate:
 
 def _build_message(tool_input: dict) -> str:
     """Build a human-readable summary from order input."""
+    # Cancel order (has order_id key, no action/quantity)
+    if "order_id" in tool_input and "action" not in tool_input:
+        return f"Cancel order #{tool_input['order_id']}"
+
     action = tool_input.get("action", "trade")
     quantity = tool_input.get("quantity", "?")
     order_type = tool_input.get("order_type", "market")

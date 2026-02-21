@@ -81,6 +81,7 @@ data/state/
 data/whatsapp-session/
 data/whatsapp-auth/
 data/woden_memory/
+data/custom_jobs.json
 
 # Logs
 *.log

@@ -14,11 +14,12 @@ Features:
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from backend.ai.agent import AgentEvent, AgentResult, run_agent
 from backend.ai.tools import get_available_tools, get_tools_for_schedule
+from backend.ai.tools.messaging import execute_send_telegram
 from backend.heartbeat.contexts import build_heartbeat_context, get_heartbeat_prompt
 from backend.heartbeat.daily_tracker import DailyTracker
 
@@ -41,6 +42,19 @@ THINKING_BUDGET: dict[str, int] = {
 
 # Price change threshold for position guard (skip Claude if all prices within this %)
 POSITION_CHANGE_THRESHOLD = 0.02  # 2%
+
+
+def _format_tool_activity(tool_name: str, tool_input: dict) -> str:
+    """Build a compact one-liner for a tool call."""
+    arg = ""
+    for key in ("ticker", "symbol", "query", "file_path", "symbols"):
+        val = tool_input.get(key)
+        if val:
+            if isinstance(val, list):
+                val = ", ".join(val[:3])
+            arg = f" {str(val)[:40]}"
+            break
+    return f"⚙️ `{tool_name}`{arg}"
 
 
 class HeartbeatRunner:
@@ -79,6 +93,12 @@ class HeartbeatRunner:
             f"Circuit breaker TRIPPED: {self._consecutive_failures} consecutive failures. "
             f"Pausing heartbeat for {remaining_min} minutes."
         )
+
+    def reset_circuit_breaker(self) -> None:
+        """Reset the circuit breaker state."""
+        self._consecutive_failures = 0
+        self._circuit_open_until = None
+        logger.info("Circuit breaker reset")
 
     # ------------------------------------------------------------------
     # WebSocket helpers
@@ -158,6 +178,24 @@ class HeartbeatRunner:
                                     pos["days_held"] = ages[sym]
                     except Exception as e:
                         logger.debug(f"Could not enrich position ages: {e}")
+
+                # Recent realized P&L (last 7 days) for tone calibration
+                try:
+                    from backend.db.connection import get_db
+                    from backend.db.models.position import PositionModel
+                    from sqlalchemy import select, func
+                    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=7)
+                    async with get_db() as session:
+                        stmt = select(func.sum(PositionModel.realized_pnl)).where(
+                            PositionModel.status == "closed",
+                            PositionModel.closed_at >= cutoff,
+                        )
+                        result = await session.execute(stmt)
+                        total = result.scalar()
+                        if total is not None:
+                            data["recent_pnl"] = float(total)
+                except Exception as e:
+                    logger.debug(f"Could not load recent P&L: {e}")
 
             # Market status — use calendar directly (quote_provider has no get_market_status)
             try:
@@ -274,6 +312,13 @@ class HeartbeatRunner:
         # Load broker data
         broker_data = await self._load_broker_data()
 
+        # Check broker connection once for all downstream use
+        try:
+            from backend.ai.tools.broker import is_broker_connected
+            broker_ok = await is_broker_connected()
+        except ImportError:
+            broker_ok = False
+
         # Smart Position Guard — skip Claude for position_check when nothing to analyze
         if schedule_type == "position_check":
             should_skip, reason = self._should_skip_position_check(broker_data)
@@ -292,6 +337,8 @@ class HeartbeatRunner:
             positions=broker_data.get("positions"),
             account=broker_data.get("account"),
             market_state=broker_data.get("market_state"),
+            recent_pnl=broker_data.get("recent_pnl"),
+            broker_connected=broker_ok,
         )
 
         user_message = get_heartbeat_prompt(schedule_type)
@@ -308,12 +355,21 @@ class HeartbeatRunner:
             }
             await self._broadcast(event.type, payload)
 
+            # Tool activity notification to Telegram
+            if event.type == "tool_start" and event.tool_name:
+                tool_name = event.tool_name
+                if tool_name != "send_telegram_message":
+                    tool_input = event.data.get("input", {})
+                    msg = _format_tool_activity(tool_name, tool_input)
+                    asyncio.create_task(execute_send_telegram({"message": msg}))
+
         # Attempt with backoff
         result = await self._run_with_backoff(
             schedule_type=schedule_type,
             user_message=user_message,
             context=context,
             on_event=on_event,
+            broker_ok=broker_ok,
         )
 
         if result is None:
@@ -337,6 +393,7 @@ class HeartbeatRunner:
 
         # Write cycle summary for cross-cycle continuity
         self._write_cycle_summary(schedule_type, result)
+        self._append_heartbeat_log(schedule_type, result)
 
         # Broadcast completion
         await self._broadcast("heartbeat", {
@@ -391,6 +448,11 @@ class HeartbeatRunner:
             lines.append("- **Trade proposals:**")
             lines.extend(proposals)
 
+        # Skip overwrite if Woden already wrote last_cycle.md himself
+        if "last_cycle.md" in memory_writes:
+            logger.debug("Skipping _write_cycle_summary: Woden already wrote last_cycle.md")
+            return
+
         if memory_writes:
             lines.append(f"- **Memory updated:** {', '.join(sorted(set(memory_writes)))}")
 
@@ -405,19 +467,43 @@ class HeartbeatRunner:
         except OSError:
             logger.warning("Failed to write last_cycle.md")
 
+    def _append_heartbeat_log(self, schedule_type: str, result: AgentResult) -> None:
+        """Append one line to heartbeat_log.md for every cycle that fires."""
+        from backend.heartbeat.memory_loader import MEMORY_DIR, ensure_memory_directory
+        from zoneinfo import ZoneInfo
+        ensure_memory_directory()
+
+        ET = ZoneInfo("America/New_York")
+        now_et = datetime.now(ET).strftime("%Y-%m-%d %H:%M ET")
+        tools_count = len(set(result.tools_called))
+        preview = (result.response or "no output")[:80].replace("\n", " ")
+
+        line = f"- {now_et} | {schedule_type} | fired | {tools_count} tools | {preview}\n"
+
+        path = MEMORY_DIR / "heartbeat_log.md"
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+            # Cap at 500 lines — trim oldest when exceeded
+            text = path.read_text(encoding="utf-8")
+            lines = text.splitlines(keepends=True)
+            if len(lines) > 500:
+                path.write_text("".join(lines[-500:]), encoding="utf-8")
+        except OSError:
+            logger.warning("Failed to append to heartbeat_log.md")
+
     async def _run_with_backoff(
         self,
         schedule_type: str,
         user_message: str,
         context: dict,
         on_event,
+        broker_ok: bool = False,
     ) -> AgentResult | None:
         """Run the agent with exponential backoff on failure."""
         last_error = None
 
         # Only include broker tools when broker is authenticated
-        from backend.ai.tools.broker import is_broker_connected
-        broker_ok = await is_broker_connected()
         tools, tool_executors = get_tools_for_schedule(schedule_type, broker_connected=broker_ok)
 
         # Get approval gate so heartbeat trades go through supervised confirmation
@@ -485,7 +571,7 @@ class HeartbeatRunner:
         """
         Count trade suggestions in the agent result.
 
-        Looks for propose_trade tool calls — each one is a suggestion.
+        Looks for place_order tool calls — each one is a suggestion.
         """
         return sum(1 for t in result.tools_called if t == "place_order")
 
@@ -506,67 +592,3 @@ class HeartbeatRunner:
             "daily_usage": self._tracker.get_today_summary(),
         }
 
-
-# ---------------------------------------------------------------------------
-# Module-level bridge for the trigger-based scheduler
-# ---------------------------------------------------------------------------
-
-# Shared runner instance (created on first call)
-_runner: HeartbeatRunner | None = None
-
-
-def _get_runner() -> HeartbeatRunner:
-    global _runner
-    if _runner is None:
-        _runner = HeartbeatRunner()
-    return _runner
-
-
-async def run_heartbeat(event) -> dict[str, Any] | None:
-    """
-    Module-level entry point called by the trigger-based scheduler.
-
-    Bridges the TriggerEvent-based scheduler to the HeartbeatRunner.
-    Maps TriggerType to schedule_type strings used by HeartbeatRunner.
-
-    Args:
-        event: TriggerEvent from the trigger system.
-
-    Returns:
-        Dict with summary, details, and suggestions, or None.
-    """
-    from backend.heartbeat.trigger import TriggerType
-
-    # Map TriggerType enum to schedule_type strings
-    type_map = {
-        TriggerType.MORNING_SCAN: "morning_scan",
-        TriggerType.POSITION_CHECK: "position_check",
-        TriggerType.EOD_REVIEW: "eod_review",
-        TriggerType.RESEARCH: "weekend_research",
-        TriggerType.DAILY_SUGGESTION: "morning_scan",
-        TriggerType.MANUAL: "watchlist_scan",
-    }
-
-    schedule_type = type_map.get(event.trigger_type, "watchlist_scan")
-    runner = _get_runner()
-
-    result = await runner.run_cycle(schedule_type)
-
-    if result is None:
-        return None
-
-    # Build structured result for the feed publisher
-    suggestions_count = runner._count_suggestions(result)
-    return {
-        "summary": (result.response or "")[:200],
-        "details": {
-            "tools_called": result.tools_called,
-            "usage": result.usage,
-            "schedule_type": schedule_type,
-        },
-        "suggestions": (
-            [{"symbol": "trade", "action": "proposed", "reason": "via heartbeat"}]
-            if suggestions_count > 0
-            else None
-        ),
-    }

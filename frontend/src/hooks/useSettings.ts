@@ -12,7 +12,7 @@ export interface EnvVar {
 }
 
 export interface NotificationPrefs {
-  whatsapp_enabled: boolean;
+  telegram_enabled: boolean;
   quiet_hours_enabled: boolean;
   quiet_hours_start: string | null;
   quiet_hours_end: string | null;

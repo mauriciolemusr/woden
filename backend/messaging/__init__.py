@@ -1,7 +1,7 @@
 """
 Woden Messaging Module
 
-Provides messaging integration for Telegram, WhatsApp, and Discord
+Provides messaging integration for Telegram and Discord
 through a WebSocket connection to the TypeScript gateway.
 """
 

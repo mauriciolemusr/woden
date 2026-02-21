@@ -52,6 +52,12 @@ async def build_agent_context(
     """
     sections: list[str] = []
 
+    # -- Session state (FIRST — pending task anchor, must not be missed) --
+    if memory_files:
+        session_state = memory_files.get("session_state.md", "").strip()
+        if session_state:
+            sections.append(f"**⚡ PENDING TASK**\n{session_state}")
+
     # -- Timestamp & market state --
     sections.append(_build_time_section(market_state))
 
@@ -118,6 +124,17 @@ async def build_agent_context(
             if len(last_cycle) > 500:
                 last_cycle = last_cycle[:500] + "\n..."
             sections.append(f"**Previous Cycle**\n{last_cycle}")
+
+        journal_recent = memory_files.get("journal_recent.md", "").strip()
+        if journal_recent and len(journal_recent) > 30:
+            if len(journal_recent) > 600:
+                journal_recent = journal_recent[:600] + "\n..."
+            sections.append(f"**Recent Journal**\n{journal_recent}")
+
+    # -- Open position thesis cards (always fresh from disk) --
+    position_cards = _load_position_cards()
+    if position_cards:
+        sections.append(position_cards)
 
     return "\n\n".join(sections)
 
@@ -288,7 +305,7 @@ def _format_size(size_bytes: int) -> str:
 
 
 def load_memory_files(directory: Path | None = None) -> dict[str, str]:
-    """Load the always-in-context memory files (playbook + watchlist).
+    """Load the always-in-context memory files (playbook + watchlist + session state + recent journal).
 
     All other memory access is via tools (search_memory, read_memory, etc.).
     """
@@ -297,7 +314,8 @@ def load_memory_files(directory: Path | None = None) -> dict[str, str]:
         return {}
 
     files: dict[str, str] = {}
-    for name in ("playbook.md", "watchlist.md"):
+    for name in ("playbook.md", "watchlist.md", "session_state.md",
+                 "journal_recent.md", "next_actions.md", "last_cycle.md"):
         path = memory_dir / name
         if path.exists():
             try:
@@ -306,3 +324,30 @@ def load_memory_files(directory: Path | None = None) -> dict[str, str]:
                 continue
 
     return files
+
+
+def _load_position_cards(memory_dir: Path | None = None) -> str | None:
+    """Read all open position thesis cards from positions/*.md.
+
+    Returns a formatted section string or None if no cards exist.
+    Each card is capped at 300 chars to stay lean.
+    """
+    positions_dir = (memory_dir or MEMORY_DIR) / "positions"
+    if not positions_dir.exists():
+        return None
+
+    cards: list[str] = []
+    for card_file in sorted(positions_dir.glob("*.md")):
+        try:
+            content = card_file.read_text(encoding="utf-8").strip()
+            if content:
+                if len(content) > 300:
+                    content = content[:300] + "\n..."
+                cards.append(content)
+        except OSError:
+            continue
+
+    if not cards:
+        return None
+
+    return "**Open Trade Theses**\n\n" + "\n\n---\n\n".join(cards)

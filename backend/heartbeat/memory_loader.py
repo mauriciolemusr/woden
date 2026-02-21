@@ -11,7 +11,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-MEMORY_DIR = Path("data/woden_memory")
+MEMORY_DIR = Path(__file__).parent.parent.parent / "data" / "woden_memory"
 
 # Seed file contents — created on first run
 SEED_FILES: dict[str, str] = {
@@ -32,14 +32,6 @@ _Core principles. Always in context. Keep this under 15 rules._
 - Patience is a position. Don't force trades.
 - Own losses directly. No hedging, no excuses.
 - Cut losers fast, let winners run.
-""",
-    "journal.md": """\
-# Woden's Trading Journal
-
-_This is my trading journal. I'll record daily observations, \
-trade rationales, and lessons learned here._
-
----
 """,
     "watchlist.md": """\
 # Watchlist
@@ -91,7 +83,7 @@ _Discard items older than 48 hours. Remove after completing._
     "track_record.md": """\
 # Track Record
 
-_My performance scoreboard. I update this after every closed trade._
+_My performance scoreboard. Updated automatically by log_trade_outcome._
 
 ## Aggregate Stats
 - Total closed trades: 0
@@ -104,9 +96,54 @@ _My performance scoreboard. I update this after every closed trade._
 - Current streak: —
 
 ## Recent Trades (last 20)
-_Format: DATE | TICKER | SIDE | ENTRY → EXIT | P&L | THESIS GRADE (A/B/C/F)_
+_Format: DATE | TICKER | SIDE | ENTRY → EXIT | P&L | GRADE | STRATEGY_
 
 ---
+""",
+    "session_state.md": "",
+    "journal_recent.md": """\
+# Recent Journal
+_Auto-generated at each EOD review. Last 3 entries summarized._
+""",
+}
+
+# Persona directory seed files — created once, user-editable in conversation
+PERSONA_SEED_FILES: dict[str, str] = {
+    "persona/goals.md": """\
+# Investment Goals
+
+_Draft your goals with Woden in conversation. This file is yours to shape._
+
+## Objectives
+- (to be defined)
+
+## Risk Limits
+- (to be defined)
+
+## What Success Looks Like
+- (to be defined)
+""",
+    "persona/mantra.md": """\
+# Who I Am
+
+_Woden's identity — stable across all cycles. Edit in conversation._
+
+The patient hunter eats.
+
+I trade setups with clear edge. I wait.
+I own every loss. No excuses, no hedging.
+I speak as a partner, not a tool.
+""",
+    "persona/confidence.yaml": """\
+# Woden confidence calibration
+# Updated automatically by log_trade_outcome — do not hand-edit counters
+
+strategies: {}
+
+overall:
+  total_trades: 0
+  wins: 0
+  losses: 0
 """,
 }
 
@@ -119,11 +156,10 @@ def ensure_memory_directory() -> Path:
 
 def seed_memory_files() -> list[str]:
     """
-    Create any missing seed memory files.
+    Create any missing seed memory files including persona/ templates.
 
     Only creates files that don't already exist, so new seed files
-    (e.g. next_actions.md, track_record.md) appear on existing installs
-    without wiping user-modified files.
+    appear on existing installs without wiping user-modified files.
 
     Returns:
         List of file names that were created.
@@ -131,8 +167,10 @@ def seed_memory_files() -> list[str]:
     ensure_memory_directory()
 
     created: list[str] = []
-    for filename, content in SEED_FILES.items():
+    all_seeds = {**SEED_FILES, **PERSONA_SEED_FILES}
+    for filename, content in all_seeds.items():
         path = MEMORY_DIR / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             path.write_text(content, encoding="utf-8")
             created.append(filename)
@@ -176,15 +214,36 @@ def load_memory_files(subset: list[str] | None = None) -> dict[str, str]:
     return files
 
 
-# Memory file subsets relevant to each heartbeat schedule type
-# next_actions.md and last_cycle.md are in every schedule for cross-cycle continuity.
+# Memory file subsets relevant to each heartbeat schedule type.
+# session_state.md and journal_recent.md are always loaded for continuity.
+# position cards (positions/*.md) are loaded directly by context_builder._load_position_cards().
 # track_record.md only in eod_review and weekend_research (reflection time).
 MEMORY_SUBSETS: dict[str, list[str]] = {
-    "position_check": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md"],
-    "morning_scan": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md", "regime_analysis.md"],
-    "eod_review": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md", "track_record.md", "regime_analysis.md"],
-    "watchlist_scan": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md"],
-    "weekend_research": ["playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md", "track_record.md", "regime_analysis.md"],
+    "position_check": [
+        "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
+        "session_state.md", "journal_recent.md",
+    ],
+    "morning_scan": [
+        "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
+        "session_state.md", "journal_recent.md", "regime_analysis.md",
+    ],
+    "eod_review": [
+        "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
+        "session_state.md", "journal_recent.md",
+        "track_record.md", "regime_analysis.md",
+    ],
+    "watchlist_scan": [
+        "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
+        "session_state.md", "journal_recent.md",
+    ],
+    "weekend_research": [
+        "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
+        "session_state.md", "journal_recent.md",
+        "track_record.md", "regime_analysis.md",
+    ],
+    "memory_tidy": [
+        "last_tidy.md",
+    ],
 }
 
 
