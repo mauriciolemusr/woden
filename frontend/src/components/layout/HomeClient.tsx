@@ -14,7 +14,7 @@ import { useTradeStore } from '@/stores/tradeStore';
 import { isSlashCommand, executeSlashCommand } from '@/components/chat/SlashCommands';
 
 export default function HomeClient() {
-  const { connectionState, sendMessage, sendApproval } = useChat();
+  const { connectionState, sendMessage, sendApproval, sendStop } = useChat();
   const updateProposal = useTradeStore((s) => s.updateProposal);
   const { summary } = usePositions();
   useFirstRun(sendMessage);
@@ -58,7 +58,7 @@ export default function HomeClient() {
         {/* Left: Chat (1/3) */}
         <div className="flex w-full lg:w-1/3 flex-col border-r border-woden-border">
           <ConversationFeed onTradeApprove={handleTradeApprove} onTradeReject={handleTradeReject} />
-          <ChatInput onSend={handleSend} />
+          <ChatInput onSend={handleSend} onStop={sendStop} />
         </div>
         {/* Right: Dashboard (2/3) */}
         <DashboardGrid />

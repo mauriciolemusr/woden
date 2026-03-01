@@ -423,6 +423,14 @@ export class WebSocketServer extends EventEmitter {
   }
 
   /**
+   * Send stop signal to backend (cancels any running agent task)
+   */
+  sendStopSignal(): void {
+    this.sendToBackend({ type: 'stop', timestamp: Date.now() });
+    logger.info('Stop signal sent to backend');
+  }
+
+  /**
    * Get current platform status
    */
   getPlatformStatus(platform: Platform): PlatformStatus | undefined {

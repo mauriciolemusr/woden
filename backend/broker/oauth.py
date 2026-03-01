@@ -131,8 +131,8 @@ class ETradeOAuthManager:
         natural_expiry = now + timedelta(hours=self._token_expiry_hours)
 
         # E*Trade kills all tokens at midnight ET
-        et = ZoneInfo("America/New_York")
-        now_et = datetime.now(et)
+        ct = ZoneInfo("America/Chicago")
+        now_et = datetime.now(ct)
         midnight_et = now_et.replace(
             hour=0, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)

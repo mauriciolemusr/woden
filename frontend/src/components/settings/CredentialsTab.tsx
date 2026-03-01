@@ -49,6 +49,13 @@ const CREDENTIAL_GROUPS: CredentialGroup[] = [
       { envKey: 'DATABASE_URL', label: 'Database URL' },
     ],
   },
+  {
+    label: 'Ravens (Ollama)',
+    icon: <RavenSvg />,
+    keys: [
+      { envKey: 'OLLAMA_API_KEY', label: 'Ollama Cloud API Key' },
+    ],
+  },
 ];
 
 interface CredentialsTabProps {
@@ -415,6 +422,15 @@ function DatabaseSvg() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5V19A9 3 0 0 0 21 19V5" /><path d="M3 12A9 3 0 0 0 21 12" />
+    </svg>
+  );
+}
+
+function RavenSvg() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2C8 2 4 5 4 9c0 2 1 4 3 5.5L4 22h16l-3-7.5c2-1.5 3-3.5 3-5.5 0-4-4-7-8-7z" />
+      <path d="M12 2v7" /><path d="M9 6l3 3 3-3" />
     </svg>
   );
 }

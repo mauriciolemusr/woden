@@ -148,6 +148,44 @@ class RegimeModel:
         """Check if a model is loaded/trained."""
         return self._hmm is not None
 
+    def is_stale(self, max_age_days: int = 14, min_accuracy: float = 0.55) -> bool:
+        """
+        Check if the model is stale and needs retraining.
+
+        Returns True if:
+        - Model is older than max_age_days (default 14)
+        - Rolling accuracy is below min_accuracy (default 55%)
+        - Model is not trained/loaded
+        """
+        if not self.is_trained:
+            if not self.load():
+                return True
+
+        if not self._metadata:
+            return True
+
+        # Check age
+        trained_at = self._metadata.get("trained_at", "")
+        if trained_at:
+            try:
+                dt = datetime.fromisoformat(trained_at)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                age_days = (datetime.now(timezone.utc) - dt).days
+                if age_days > max_age_days:
+                    logger.info(f"Regime model stale: {age_days} days old (max {max_age_days})")
+                    return True
+            except Exception:
+                return True
+
+        # Check rolling accuracy (stability proxy)
+        rolling_acc = self._metadata.get("validation_stability")
+        if rolling_acc is not None and rolling_acc < min_accuracy:
+            logger.info(f"Regime model stale: accuracy {rolling_acc:.2%} below {min_accuracy:.0%}")
+            return True
+
+        return False
+
     def _model_path(self) -> Path:
         return self._model_dir / "model.pkl"
 

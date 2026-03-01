@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-ET = ZoneInfo("America/New_York")
+CT = ZoneInfo("America/Chicago")
 
 router = APIRouter(tags=["health"])
 
@@ -92,14 +92,14 @@ def unregister_health_check(name: str) -> bool:
 def set_startup_time(time: Optional[datetime] = None) -> None:
     """Set the application startup time."""
     global _startup_time
-    _startup_time = time or datetime.now(ET)
+    _startup_time = time or datetime.now(CT)
 
 
 def get_uptime_seconds() -> float:
     """Get application uptime in seconds."""
     if _startup_time is None:
         return 0.0
-    return (datetime.now(ET) - _startup_time).total_seconds()
+    return (datetime.now(CT) - _startup_time).total_seconds()
 
 
 async def check_component_health(
@@ -116,10 +116,10 @@ async def check_component_health(
     Returns:
         ComponentHealth with status
     """
-    start_time = datetime.now(ET)
+    start_time = datetime.now(CT)
     try:
         result = await asyncio.wait_for(check_func(), timeout=timeout)
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
 
         if isinstance(result, ComponentHealth):
             result.latency_ms = latency
@@ -132,7 +132,7 @@ async def check_component_health(
                 status=HealthStatus.HEALTHY,
                 message="Check passed",
                 latency_ms=latency,
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
                 details=result,
             )
 
@@ -141,7 +141,7 @@ async def check_component_health(
             status=HealthStatus.HEALTHY,
             message="Check passed",
             latency_ms=latency,
-            last_check=datetime.now(ET),
+            last_check=datetime.now(CT),
         )
 
     except asyncio.TimeoutError:
@@ -150,16 +150,16 @@ async def check_component_health(
             status=HealthStatus.UNHEALTHY,
             message=f"Health check timed out after {timeout}s",
             latency_ms=timeout * 1000,
-            last_check=datetime.now(ET),
+            last_check=datetime.now(CT),
         )
     except Exception as e:
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
         return ComponentHealth(
             name=name,
             status=HealthStatus.UNHEALTHY,
             message=str(e),
             latency_ms=latency,
-            last_check=datetime.now(ET),
+            last_check=datetime.now(CT),
         )
 
 
@@ -173,7 +173,7 @@ async def liveness_check() -> LivenessResponse:
     """
     return LivenessResponse(
         status="ok",
-        timestamp=datetime.now(ET),
+        timestamp=datetime.now(CT),
     )
 
 
@@ -212,7 +212,7 @@ async def readiness_check() -> ReadinessResponse:
     response = ReadinessResponse(
         status=HealthStatus.HEALTHY if all_healthy else HealthStatus.UNHEALTHY,
         ready=all_healthy,
-        timestamp=datetime.now(ET),
+        timestamp=datetime.now(CT),
         checks=checks,
     )
 
@@ -250,7 +250,7 @@ async def system_health_status() -> SystemHealth:
                     name="unknown",
                     status=HealthStatus.UNHEALTHY,
                     message=str(result),
-                    last_check=datetime.now(ET),
+                    last_check=datetime.now(CT),
                 ))
                 overall_status = HealthStatus.UNHEALTHY
             elif isinstance(result, ComponentHealth):
@@ -265,7 +265,7 @@ async def system_health_status() -> SystemHealth:
     return SystemHealth(
         status=overall_status,
         uptime_seconds=get_uptime_seconds(),
-        timestamp=datetime.now(ET),
+        timestamp=datetime.now(CT),
         components=components,
         warnings=warnings,
     )
@@ -307,27 +307,27 @@ async def create_broker_health_check(
                         name="broker",
                         status=HealthStatus.HEALTHY,
                         message="Connected and authenticated",
-                        last_check=datetime.now(ET),
+                        last_check=datetime.now(CT),
                     )
                 else:
                     return ComponentHealth(
                         name="broker",
                         status=HealthStatus.UNHEALTHY,
                         message="Not authenticated",
-                        last_check=datetime.now(ET),
+                        last_check=datetime.now(CT),
                     )
             return ComponentHealth(
                 name="broker",
                 status=HealthStatus.UNKNOWN,
                 message="Unable to determine broker status",
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
         except Exception as e:
             return ComponentHealth(
                 name="broker",
                 status=HealthStatus.UNHEALTHY,
                 message=str(e),
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
 
     return check
@@ -347,20 +347,20 @@ async def create_database_health_check(
                     name="database",
                     status=HealthStatus.HEALTHY,
                     message="Connected",
-                    last_check=datetime.now(ET),
+                    last_check=datetime.now(CT),
                 )
             return ComponentHealth(
                 name="database",
                 status=HealthStatus.UNKNOWN,
                 message="Unable to determine database status",
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
         except Exception as e:
             return ComponentHealth(
                 name="database",
                 status=HealthStatus.UNHEALTHY,
                 message=str(e),
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
 
     return check
@@ -385,7 +385,7 @@ async def create_scheduler_health_check(
                         name="scheduler",
                         status=HealthStatus.HEALTHY,
                         message="Running",
-                        last_check=datetime.now(ET),
+                        last_check=datetime.now(CT),
                         details=details,
                     )
                 else:
@@ -393,20 +393,20 @@ async def create_scheduler_health_check(
                         name="scheduler",
                         status=HealthStatus.UNHEALTHY,
                         message="Not running",
-                        last_check=datetime.now(ET),
+                        last_check=datetime.now(CT),
                     )
             return ComponentHealth(
                 name="scheduler",
                 status=HealthStatus.UNKNOWN,
                 message="Unable to determine scheduler status",
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
         except Exception as e:
             return ComponentHealth(
                 name="scheduler",
                 status=HealthStatus.UNHEALTHY,
                 message=str(e),
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
 
     return check
@@ -430,7 +430,7 @@ async def create_messaging_health_check(
                         name="messaging",
                         status=HealthStatus.HEALTHY,
                         message=f"{len(channels)} channel(s) connected",
-                        last_check=datetime.now(ET),
+                        last_check=datetime.now(CT),
                         details=details,
                     )
                 else:
@@ -438,7 +438,7 @@ async def create_messaging_health_check(
                         name="messaging",
                         status=HealthStatus.DEGRADED,
                         message="No channels connected",
-                        last_check=datetime.now(ET),
+                        last_check=datetime.now(CT),
                         details=details,
                     )
 
@@ -446,14 +446,14 @@ async def create_messaging_health_check(
                 name="messaging",
                 status=HealthStatus.UNKNOWN,
                 message="Unable to determine messaging status",
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
         except Exception as e:
             return ComponentHealth(
                 name="messaging",
                 status=HealthStatus.UNHEALTHY,
                 message=str(e),
-                last_check=datetime.now(ET),
+                last_check=datetime.now(CT),
             )
 
     return check
@@ -479,7 +479,7 @@ async def database_health_check() -> DatabaseHealthResponse:
 
     Returns 'connected' status if database is accessible, 'disconnected' otherwise.
     """
-    start_time = datetime.now(ET)
+    start_time = datetime.now(CT)
 
     try:
         from backend.db.connection import get_engine
@@ -489,14 +489,14 @@ async def database_health_check() -> DatabaseHealthResponse:
         async with engine.begin() as conn:
             await conn.execute(text("SELECT 1"))
 
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
 
         return DatabaseHealthResponse(
             database="connected",
             status=HealthStatus.HEALTHY,
             latency_ms=latency,
             message="Database connection successful",
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
 
     except ImportError as e:
@@ -504,16 +504,16 @@ async def database_health_check() -> DatabaseHealthResponse:
             database="disconnected",
             status=HealthStatus.UNKNOWN,
             message=f"Database module not available: {e}",
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
     except Exception as e:
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
         return DatabaseHealthResponse(
             database="disconnected",
             status=HealthStatus.UNHEALTHY,
             latency_ms=latency,
             message=str(e),
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
 
 
@@ -534,7 +534,7 @@ async def broker_health_check() -> BrokerHealthResponse:
             return BrokerHealthResponse(
                 status=HealthStatus.UNKNOWN,
                 message="Broker client not initialized",
-                timestamp=datetime.now(ET),
+                timestamp=datetime.now(CT),
             )
 
         if hasattr(app_state.broker_client, "is_authenticated"):
@@ -542,25 +542,25 @@ async def broker_health_check() -> BrokerHealthResponse:
             return BrokerHealthResponse(
                 status=HealthStatus.HEALTHY if is_auth else HealthStatus.UNHEALTHY,
                 message="Broker authenticated" if is_auth else "Not authenticated",
-                timestamp=datetime.now(ET),
+                timestamp=datetime.now(CT),
             )
 
         return BrokerHealthResponse(
             status=HealthStatus.UNKNOWN,
             message="Cannot determine broker status",
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
     except ImportError:
         return BrokerHealthResponse(
             status=HealthStatus.UNKNOWN,
             message="App state module not available",
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
     except Exception as e:
         return BrokerHealthResponse(
             status=HealthStatus.UNHEALTHY,
             message=str(e),
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
 
 
@@ -588,7 +588,7 @@ async def validate_ai_api_key(request: AIHealthRequest) -> AIHealthResponse:
 
     This endpoint allows the frontend to validate an API key before saving it.
     """
-    start_time = datetime.now(ET)
+    start_time = datetime.now(CT)
 
     try:
         from backend.ai.client import ClaudeClient, ClaudeClientError
@@ -603,38 +603,38 @@ async def validate_ai_api_key(request: AIHealthRequest) -> AIHealthResponse:
         is_valid = await client.health_check()
         await client.close()
 
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
 
         if is_valid:
             return AIHealthResponse(
                 status=HealthStatus.HEALTHY,
                 message="API key is valid",
                 latency_ms=latency,
-                timestamp=datetime.now(ET),
+                timestamp=datetime.now(CT),
             )
         else:
             return AIHealthResponse(
                 status=HealthStatus.UNHEALTHY,
                 message="API key validation failed",
                 latency_ms=latency,
-                timestamp=datetime.now(ET),
+                timestamp=datetime.now(CT),
             )
 
     except ClaudeClientError as e:
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
         return AIHealthResponse(
             status=HealthStatus.UNHEALTHY,
             message=str(e),
             latency_ms=latency,
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
     except Exception as e:
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
         return AIHealthResponse(
             status=HealthStatus.UNHEALTHY,
             message=f"Validation failed: {str(e)}",
             latency_ms=latency,
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
 
 
@@ -667,7 +667,7 @@ async def diagnostics_check() -> DiagnosticsResponse:
 
     Returns status for all system components in a single call.
     """
-    now = datetime.now(ET)
+    now = datetime.now(CT)
 
     # Backend API: always healthy (we responded)
     backend_api = DiagnosticComponent(
@@ -712,7 +712,7 @@ async def diagnostics_check() -> DiagnosticsResponse:
 
 async def _check_database_health() -> DiagnosticComponent:
     """Check database connectivity and latency."""
-    start = datetime.now(ET)
+    start = datetime.now(CT)
     try:
         from backend.db.connection import get_engine
         from sqlalchemy import text
@@ -720,14 +720,14 @@ async def _check_database_health() -> DiagnosticComponent:
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.execute(text("SELECT 1"))
-        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        latency = (datetime.now(CT) - start).total_seconds() * 1000
         return DiagnosticComponent(
             status=HealthStatus.HEALTHY,
             message="Connected",
             latency_ms=round(latency, 1),
         )
     except Exception as e:
-        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        latency = (datetime.now(CT) - start).total_seconds() * 1000
         return DiagnosticComponent(
             status=HealthStatus.UNHEALTHY,
             message=str(e),
@@ -806,15 +806,15 @@ async def _check_fmp_health() -> DiagnosticComponent:
         )
 
     # Ping a lightweight endpoint to verify connectivity
-    start = datetime.now(ET)
+    start = datetime.now(CT)
     try:
         import httpx
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(
                 "https://financialmodelingprep.com/stable/sector-performance-snapshot",
-                params={"apikey": api_key, "date": datetime.now(ET).strftime("%Y-%m-%d")},
+                params={"apikey": api_key, "date": datetime.now(CT).strftime("%Y-%m-%d")},
             )
-        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        latency = (datetime.now(CT) - start).total_seconds() * 1000
 
         if resp.status_code == 200:
             data = resp.json()
@@ -838,7 +838,7 @@ async def _check_fmp_health() -> DiagnosticComponent:
                 latency_ms=round(latency, 1),
             )
     except Exception as e:
-        latency = (datetime.now(ET) - start).total_seconds() * 1000
+        latency = (datetime.now(CT) - start).total_seconds() * 1000
         return DiagnosticComponent(
             status=HealthStatus.UNHEALTHY,
             message=f"Unreachable: {e}",
@@ -988,11 +988,11 @@ async def full_health_check() -> FullHealthResponse:
         from backend.db.connection import get_engine
         from sqlalchemy import text
 
-        start_time = datetime.now(ET)
+        start_time = datetime.now(CT)
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.execute(text("SELECT 1"))
-        latency = (datetime.now(ET) - start_time).total_seconds() * 1000
+        latency = (datetime.now(CT) - start_time).total_seconds() * 1000
 
         database_status = "connected"
         components.append(ComponentHealth(
@@ -1000,7 +1000,7 @@ async def full_health_check() -> FullHealthResponse:
             status=HealthStatus.HEALTHY,
             message="Connected",
             latency_ms=latency,
-            last_check=datetime.now(ET),
+            last_check=datetime.now(CT),
         ))
     except ImportError:
         database_status = "disconnected"
@@ -1008,7 +1008,7 @@ async def full_health_check() -> FullHealthResponse:
             name="database",
             status=HealthStatus.UNKNOWN,
             message="Database module not available",
-            last_check=datetime.now(ET),
+            last_check=datetime.now(CT),
         ))
     except Exception as e:
         database_status = "disconnected"
@@ -1018,7 +1018,7 @@ async def full_health_check() -> FullHealthResponse:
             name="database",
             status=HealthStatus.UNHEALTHY,
             message=str(e),
-            last_check=datetime.now(ET),
+            last_check=datetime.now(CT),
         ))
 
     # Run all registered health checks
@@ -1035,7 +1035,7 @@ async def full_health_check() -> FullHealthResponse:
                     name="unknown",
                     status=HealthStatus.UNHEALTHY,
                     message=str(result),
-                    last_check=datetime.now(ET),
+                    last_check=datetime.now(CT),
                 ))
                 overall_status = HealthStatus.UNHEALTHY
             elif isinstance(result, ComponentHealth):
@@ -1050,7 +1050,7 @@ async def full_health_check() -> FullHealthResponse:
     return FullHealthResponse(
         status=overall_status,
         uptime_seconds=get_uptime_seconds(),
-        timestamp=datetime.now(ET),
+        timestamp=datetime.now(CT),
         database=database_status,
         components=components,
         warnings=warnings,
@@ -1091,7 +1091,7 @@ async def heartbeat_health_check() -> HeartbeatHealthResponse:
                 status=HealthStatus.UNKNOWN,
                 is_running=False,
                 message="Heartbeat scheduler not initialized",
-                timestamp=datetime.now(ET),
+                timestamp=datetime.now(CT),
             )
 
         health = scheduler.get_health()
@@ -1125,7 +1125,7 @@ async def heartbeat_health_check() -> HeartbeatHealthResponse:
             circuit_breaker_status=cb_status,
             daily_api_spend=health.get("daily_api_spend", 0.0),
             message=message,
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
 
     except ImportError:
@@ -1133,12 +1133,12 @@ async def heartbeat_health_check() -> HeartbeatHealthResponse:
             status=HealthStatus.UNKNOWN,
             is_running=False,
             message="Heartbeat module not available",
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )
     except Exception as e:
         return HeartbeatHealthResponse(
             status=HealthStatus.UNHEALTHY,
             is_running=False,
             message=f"Error checking heartbeat: {e}",
-            timestamp=datetime.now(ET),
+            timestamp=datetime.now(CT),
         )

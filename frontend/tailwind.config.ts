@@ -19,6 +19,7 @@ const config: Config = {
           loss: '#f87171',
           border: '#2a2a4a',
         },
+        mimir: '#7aa2d4',
       },
       fontFamily: {
         sans: ['var(--font-inter)', 'system-ui', 'sans-serif'],

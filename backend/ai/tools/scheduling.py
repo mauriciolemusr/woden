@@ -14,14 +14,23 @@ Guards:
 """
 
 import logging
-import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("woden.tools.scheduling")
 
-ET = ZoneInfo("America/New_York")
+CT = ZoneInfo("America/Chicago")
+
+
+def _user_tz() -> ZoneInfo:
+    """Return the user's configured timezone. Falls back to America/Chicago."""
+    try:
+        from backend.config import config
+        tz_name = config.get("user.timezone", "America/Chicago")
+        return ZoneInfo(tz_name)
+    except Exception:
+        return ZoneInfo("America/Chicago")
 
 NEXT_ACTIONS_FILE = Path(__file__).parent.parent.parent.parent / "data" / "woden_memory" / "next_actions.md"
 
@@ -43,15 +52,22 @@ DEFAULT_MAX_RUNS = 6
 SCHEDULE_HEARTBEAT_SCHEMA: dict = {
     "name": "schedule_heartbeat",
     "description": (
-        "Propose a custom heartbeat cycle at a specific time or interval. "
-        "Non-blocking — Woden does not wait for user approval. Returns immediately. "
-        "Use when you identify a catalyst, upcoming event, or situation that warrants "
-        "attention outside the fixed schedule (e.g., pre-earnings research, "
-        "VIX-spike price watch, macro announcement prep)."
+        "Manage custom heartbeat cycles. Actions: 'create' (default) to propose a new cycle, "
+        "'cancel' to cancel a pending/active job by job_id, 'list' to show all pending/active jobs. "
+        "Non-blocking — Woden does not wait for user approval. Returns immediately."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
+            "action": {
+                "type": "string",
+                "enum": ["create", "cancel", "list"],
+                "description": "Action to perform. Default 'create'.",
+            },
+            "job_id": {
+                "type": "string",
+                "description": "Job ID to cancel (required for action='cancel').",
+            },
             "schedule_type": {
                 "type": "string",
                 "enum": list(VALID_SCHEDULE_TYPES),
@@ -69,8 +85,13 @@ SCHEDULE_HEARTBEAT_SCHEMA: dict = {
                 "type": "string",
                 "description": (
                     "Required for trigger=once. "
-                    "ET local datetime in ISO-8601 format, e.g. '2026-02-23T14:30:00'. "
-                    "Must be in the future and within 7 days."
+                    "Datetime in the user's local timezone — Central Time (America/Chicago) — "
+                    "ISO-8601 format, e.g. '2026-02-23T14:30:00'. All times are CT. "
+                    "CRITICAL: Do NOT round to the nearest 5 or 10 minutes. Use the EXACT "
+                    "time shown in context and add the requested minutes precisely. "
+                    "Example: context shows '4:41 PM CST', user says 'in 2 minutes' → "
+                    "run_at = '2026-02-21T16:43:00' (not 16:45 or 16:50). "
+                    "Must be in the future, within 7 days."
                 ),
             },
             "interval_minutes": {
@@ -105,6 +126,17 @@ SCHEDULE_HEARTBEAT_SCHEMA: dict = {
                     "Shown in the feed and Telegram. Optional but recommended."
                 ),
             },
+            "task": {
+                "type": "string",
+                "description": (
+                    "Optional: the specific task for Claude to perform when this heartbeat fires. "
+                    "If provided, replaces the default schedule_type analysis cycle. "
+                    "Examples: 'Send me a Telegram message confirming the pipeline works', "
+                    "'Check NVDA price and alert if it crossed $150', "
+                    "'Look up any overnight news on my positions and summarize in Telegram'. "
+                    "If omitted, runs the standard {schedule_type} analysis."
+                ),
+            },
         },
         "required": ["schedule_type", "trigger", "reason"],
     },
@@ -122,8 +154,46 @@ async def execute_schedule_heartbeat(input: dict) -> dict:
     Validate inputs, create a CustomJob, broadcast WebSocket event,
     append to next_actions.md, and optionally forward to Telegram.
     Returns immediately — non-blocking.
+    Supports action='cancel' and action='list' (Phase 8c).
     """
     from backend.heartbeat.custom_jobs import CustomJob, get_custom_job_store
+
+    action = input.get("action", "create")
+
+    # Phase 8c: Cancel action
+    if action == "cancel":
+        job_id = input.get("job_id", "")
+        if not job_id:
+            return {"error": "job_id is required for cancel action"}
+        store = get_custom_job_store()
+        cancelled = store.cancel(job_id)
+        if cancelled:
+            try:
+                from backend.heartbeat.scheduler import get_heartbeat_scheduler
+                scheduler = get_heartbeat_scheduler()
+                if scheduler:
+                    scheduler.remove_custom_job(job_id)
+            except Exception:
+                pass
+            return {"status": "cancelled", "job_id": job_id}
+        return {"error": f"Job {job_id[:8]} not found or already cancelled"}
+
+    # Phase 8c: List action
+    if action == "list":
+        store = get_custom_job_store()
+        jobs = []
+        for job in store.list_active() + store.list_pending():
+            jobs.append({
+                "job_id": job.id,
+                "schedule_type": job.schedule_type,
+                "trigger": job.trigger,
+                "run_at": job.run_at,
+                "interval_minutes": job.interval_minutes,
+                "label": job.label,
+                "status": job.status.value if hasattr(job.status, "value") else job.status,
+                "runs_completed": job.runs_completed,
+            })
+        return {"jobs": jobs, "count": len(jobs)}
 
     schedule_type = input.get("schedule_type", "")
     trigger = input.get("trigger", "")
@@ -132,6 +202,7 @@ async def execute_schedule_heartbeat(input: dict) -> dict:
     max_runs = input.get("max_runs", DEFAULT_MAX_RUNS)
     reason = (input.get("reason") or "").strip()
     label = (input.get("label") or "").strip()
+    task = (input.get("task") or "").strip() or None
 
     # ------------------------------------------------------------------
     # Validation
@@ -146,7 +217,8 @@ async def execute_schedule_heartbeat(input: dict) -> dict:
     if not reason:
         return {"error": "reason is required"}
 
-    now_et = datetime.now(ET)
+    user_tz = _user_tz()
+    now_local = datetime.now(user_tz)
     run_at_iso: str | None = None
 
     if trigger == "once":
@@ -154,19 +226,28 @@ async def execute_schedule_heartbeat(input: dict) -> dict:
             return {"error": "run_at is required for trigger=once"}
         try:
             run_at_dt = datetime.fromisoformat(run_at_raw)
+            # Treat naive datetimes as user's local time
             if run_at_dt.tzinfo is None:
-                run_at_dt = run_at_dt.replace(tzinfo=ET)
+                run_at_dt = run_at_dt.replace(tzinfo=user_tz)
         except ValueError:
             return {"error": f"run_at '{run_at_raw}' is not a valid ISO-8601 datetime"}
 
-        if run_at_dt <= now_et:
-            return {"error": f"run_at must be in the future (got {run_at_raw!r})"}
+        if run_at_dt <= now_local:
+            local_str = now_local.strftime("%-I:%M %p %Z")
+            return {
+                "error": (
+                    f"run_at must be in the future. "
+                    f"Current local time is {local_str}. "
+                    f"Got: {run_at_raw!r}"
+                )
+            }
 
-        max_future = now_et + timedelta(days=MAX_DAYS_AHEAD)
+        max_future = now_local + timedelta(days=MAX_DAYS_AHEAD)
         if run_at_dt > max_future:
             return {"error": f"run_at must be within {MAX_DAYS_AHEAD} days (got {run_at_raw!r})"}
 
-        run_at_iso = run_at_dt.isoformat()
+        # Store as ET-localized ISO for APScheduler consistency
+        run_at_iso = run_at_dt.astimezone(CT).isoformat()
 
     elif trigger == "interval":
         if interval_minutes is None:
@@ -212,6 +293,7 @@ async def execute_schedule_heartbeat(input: dict) -> dict:
         max_runs=max_runs if trigger == "interval" else None,
         reason=reason,
         label=label,
+        task=task,
     )
     store.add(job)
 
@@ -273,7 +355,8 @@ async def execute_schedule_heartbeat(input: dict) -> dict:
 
     label_display = f" ({label})" if label else ""
     if trigger == "once":
-        schedule_desc = f"once at {run_at_iso} ET"
+        tz_abbr = datetime.now(_user_tz()).strftime("%Z")
+        schedule_desc = f"once at {run_at_iso} {tz_abbr}"
     else:
         runs_note = f" up to {max_runs} times" if max_runs else ""
         schedule_desc = f"every {interval_minutes}min{runs_note}"
@@ -295,7 +378,8 @@ def _append_next_actions(job: "CustomJob") -> None:
 
     if trigger := job.trigger:
         if trigger == "once":
-            sched = f"at {job.run_at} ET"
+            tz_abbr = datetime.now(_user_tz()).strftime("%Z")
+            sched = f"at {job.run_at} {tz_abbr}"
         else:
             runs_note = f" x{job.max_runs}" if job.max_runs else ""
             sched = f"every {job.interval_minutes}min{runs_note}"

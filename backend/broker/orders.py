@@ -61,6 +61,7 @@ class OrderPreview:
     estimated_commission: Decimal = Decimal("0")
     estimated_total_amount: Decimal = Decimal("0")
     message: str = ""
+    client_order_id: str = ""  # Must reuse between preview and place
 
 
 @dataclass
@@ -218,10 +219,12 @@ class OrderOperations:
         self,
         order: OrderRequest,
         preview_id: Optional[str] = None,
+        client_order_id: Optional[str] = None,
     ) -> dict:
         """Build E*Trade order request payload."""
-        # Generate unique client order ID
-        client_order_id = str(uuid.uuid4())[:20]
+        # Reuse client order ID between preview and place (E*TRADE requires match)
+        if not client_order_id:
+            client_order_id = str(uuid.uuid4())[:20]
 
         product: dict = {
             "securityType": order.security_type,
@@ -291,7 +294,9 @@ class OrderOperations:
         if errors:
             raise ValueError(f"Invalid order: {', '.join(errors)}")
 
-        request_payload = self._build_order_request(order)
+        # Generate clientOrderId once — must reuse for place_order
+        client_order_id = str(uuid.uuid4())[:20]
+        request_payload = self._build_order_request(order, client_order_id=client_order_id)
 
         try:
             response = await self.client.preview_order(
@@ -323,6 +328,7 @@ class OrderOperations:
                 estimated_commission=estimated_commission,
                 estimated_total_amount=estimated_total,
                 message=preview_response.get("messageType", ""),
+                client_order_id=client_order_id,
             )
 
             logger.info(
@@ -340,6 +346,7 @@ class OrderOperations:
         account_id_key: str,
         order: OrderRequest,
         preview_id: str,
+        client_order_id: Optional[str] = None,
     ) -> OrderResponse:
         """
         Place an order using a preview ID.
@@ -348,6 +355,7 @@ class OrderOperations:
             account_id_key: Account identifier
             order: Order request (must match preview)
             preview_id: Preview ID from preview_order
+            client_order_id: Must match the ID used in preview_order
 
         Returns:
             OrderResponse with order ID
@@ -355,7 +363,7 @@ class OrderOperations:
         if not preview_id:
             raise ValueError("Preview ID is required to place order")
 
-        request_payload = self._build_order_request(order, preview_id)
+        request_payload = self._build_order_request(order, preview_id, client_order_id=client_order_id)
 
         try:
             response = await self.client.place_order(
@@ -560,4 +568,7 @@ class OrderOperations:
             OrderResponse with order ID
         """
         preview = await self.preview_order(account_id_key, order)
-        return await self.place_order(account_id_key, order, preview.preview_id)
+        return await self.place_order(
+            account_id_key, order, preview.preview_id,
+            client_order_id=preview.client_order_id,
+        )

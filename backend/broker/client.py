@@ -467,14 +467,14 @@ class ETradeClient:
         Get market quotes for symbols.
 
         Args:
-            symbols: List of symbols (max 50)
+            symbols: List of symbols (max 25 per E*TRADE API)
             detail_flag: Level of detail (FUNDAMENTAL, INTRADAY, OPTIONS, WEEK_52, ALL)
 
         Returns:
             Quote data
         """
-        if len(symbols) > 50:
-            raise ValueError("Maximum 50 symbols per quote request")
+        if len(symbols) > 25:
+            raise ValueError("Maximum 25 symbols per quote request")
 
         path = self.QUOTE_PATH.format(symbols=",".join(symbols))
         params = {"detailFlag": detail_flag}
@@ -493,7 +493,7 @@ class ETradeClient:
         (QuoteResponse.QuoteData[].All + Product) into one dict per symbol.
 
         Args:
-            symbols: List of symbols (max 50)
+            symbols: List of symbols (max 25 per E*TRADE API)
             detail_flag: Detail level
 
         Returns:
@@ -560,7 +560,7 @@ class ETradeClient:
             Order response
         """
         path = self.ORDER_PLACE_PATH.format(account_id_key=account_id_key)
-        order_data["PreviewIds"] = [{"previewId": preview_id}]
+        # PreviewIds already nested inside PlaceOrderRequest by OrderOperations._build_order_request()
         return await self.post(path, json_data=order_data)
 
     async def cancel_order(
@@ -660,7 +660,7 @@ class ETradeClient:
         expiry_month: Optional[int] = None,
         expiry_day: Optional[int] = None,
         strike_price_near: Optional[float] = None,
-        no_of_strikes: int = 10,
+        no_of_strikes: Optional[int] = 10,
         include_weekly: bool = True,
         skip_adjusted: bool = True,
         chain_type: str = "CALLPUT",
@@ -674,7 +674,7 @@ class ETradeClient:
             expiry_month: Expiration month
             expiry_day: Expiration day
             strike_price_near: Center strike price
-            no_of_strikes: Number of strikes to return
+            no_of_strikes: Number of strikes to return (None = all available)
             include_weekly: Include weekly options
             skip_adjusted: Skip adjusted options
             chain_type: CALL, PUT, or CALLPUT
@@ -684,11 +684,12 @@ class ETradeClient:
         """
         params: dict[str, Any] = {
             "symbol": symbol.upper(),
-            "noOfStrikes": no_of_strikes,
             "includeWeekly": str(include_weekly).lower(),
             "skipAdjusted": str(skip_adjusted).lower(),
             "chainType": chain_type,
         }
+        if no_of_strikes is not None:
+            params["noOfStrikes"] = no_of_strikes
         if expiry_year:
             params["expiryYear"] = expiry_year
         if expiry_month:

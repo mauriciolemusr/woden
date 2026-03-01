@@ -7,10 +7,10 @@ import { ConfirmationDialog } from './ConfirmationDialog';
 
 export interface TradeProposal {
   id: string;
-  action: 'buy' | 'sell';
+  action: string; // 'buy' | 'sell' | 'buy_open' | 'sell_close' | etc.
   ticker: string;
   quantity: number;
-  orderType: 'market' | 'limit';
+  orderType: 'market' | 'limit' | 'stop' | 'stop_limit' | 'trailing_stop';
   limitPrice?: number;
   stopLoss?: number;
   target?: number;
@@ -18,6 +18,11 @@ export interface TradeProposal {
   reasoning: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
   expiresAt?: string;
+  // Option-specific fields
+  isOption?: boolean;
+  callPut?: 'call' | 'put';
+  strikePrice?: number;
+  expiry?: string;
 }
 
 interface TradeProposalCardProps {
@@ -74,13 +79,33 @@ function formatPrice(price: number): string {
   return price.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 }
 
+const verbMap: Record<string, string> = {
+  buy: 'BUY',
+  sell: 'SELL',
+  sell_short: 'SHORT',
+  buy_to_cover: 'COVER',
+  buy_open: 'BUY TO OPEN',
+  sell_close: 'SELL TO CLOSE',
+  buy_close: 'BUY TO CLOSE',
+  sell_open: 'SELL TO OPEN',
+};
+
+function buildTitle(proposal: TradeProposal): string {
+  const verb = verbMap[proposal.action] ?? proposal.action.toUpperCase();
+  if (proposal.isOption && proposal.strikePrice && proposal.callPut) {
+    return `${verb} ${proposal.ticker} $${proposal.strikePrice} ${proposal.callPut.toUpperCase()}${proposal.expiry ? ` | ${proposal.expiry}` : ''}`;
+  }
+  return `${verb} ${proposal.ticker} × ${proposal.quantity}`;
+}
+
 export default function TradeProposalCard({ proposal, onApprove, onReject }: TradeProposalCardProps) {
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const isPending = proposal.status === 'pending';
-  const isBuy = proposal.action === 'buy';
+  const isBuy = ['buy', 'buy_open', 'buy_close', 'buy_to_cover'].includes(proposal.action);
 
   const actionColor = isBuy ? 'text-woden-profit' : 'text-woden-loss';
   const actionBorderColor = isBuy ? 'border-woden-profit/30' : 'border-woden-loss/30';
+  const title = buildTitle(proposal);
 
   return (
     <>
@@ -99,11 +124,11 @@ export default function TradeProposalCard({ proposal, onApprove, onReject }: Tra
           >
             {/* Header bar */}
             <div className={`flex items-center justify-between border-b ${actionBorderColor} bg-woden-bg/30 px-3 py-2`}>
-              <div className="flex items-center gap-2.5">
-                <span className={`text-xs font-semibold uppercase tracking-wide ${actionColor}`}>
-                  {proposal.action}
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <span className={`text-xs font-semibold uppercase tracking-wide shrink-0 ${actionColor}`}>
+                  {verbMap[proposal.action] ?? proposal.action.toUpperCase()}
                 </span>
-                <span className="text-lg font-semibold text-woden-text tracking-tight">{proposal.ticker}</span>
+                <span className="text-sm font-semibold text-woden-text tracking-tight truncate">{title.replace(/^[A-Z\s]+\s/, '')}</span>
               </div>
               <StatusBadge status={proposal.status} />
             </div>
@@ -114,12 +139,26 @@ export default function TradeProposalCard({ proposal, onApprove, onReject }: Tra
               <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-woden-muted">Qty</span>
-                  <span className="text-woden-text font-medium font-tabular">{proposal.quantity}</span>
+                  <span className="text-woden-text font-medium font-tabular">
+                    {proposal.isOption ? `${proposal.quantity} contract${proposal.quantity !== 1 ? 's' : ''}` : proposal.quantity}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-woden-muted">Type</span>
                   <span className="text-woden-text font-medium capitalize">{proposal.orderType}</span>
                 </div>
+                {proposal.isOption && proposal.strikePrice != null && (
+                  <div className="flex justify-between">
+                    <span className="text-woden-muted">Strike</span>
+                    <span className="text-woden-text font-medium font-tabular">{formatPrice(proposal.strikePrice)}</span>
+                  </div>
+                )}
+                {proposal.isOption && proposal.expiry && (
+                  <div className="flex justify-between">
+                    <span className="text-woden-muted">Expiry</span>
+                    <span className="text-woden-text font-medium font-tabular">{proposal.expiry}</span>
+                  </div>
+                )}
                 {proposal.limitPrice != null && (
                   <div className="flex justify-between">
                     <span className="text-woden-muted">Limit</span>

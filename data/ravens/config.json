@@ -1,0 +1,115 @@
+{
+  "convergence_threshold": 2,
+  "silence_until": null,
+  "sentinel_raven_responders": {
+    "Technology": [
+      "huginn",
+      "geri"
+    ],
+    "Healthcare": [
+      "muninn",
+      "geri"
+    ],
+    "Energy": [
+      "skadi",
+      "geri"
+    ],
+    "Financial": [
+      "fenrir",
+      "geri"
+    ],
+    "default": [
+      "geri",
+      "heimdall"
+    ]
+  },
+  "active_ravens": [
+    "huginn",
+    "muninn",
+    "geri",
+    "heimdall",
+    "skadi",
+    "freya",
+    "ran",
+    "hel",
+    "fenrir",
+    "odr",
+    "tyr",
+    "thor",
+    "loki",
+    "frigg",
+    "aegir",
+    "baldur",
+    "bragi"
+  ],
+  "raven_metadata": {
+    "huginn": {
+      "interval_minutes": 60,
+      "sector": "Technology"
+    },
+    "muninn": {
+      "interval_minutes": 60,
+      "sector": "Healthcare"
+    },
+    "geri": {
+      "interval_minutes": 30,
+      "sector": null
+    },
+    "ran": {
+      "interval_minutes": 30,
+      "sector": null
+    },
+    "heimdall": {
+      "interval_minutes": 30,
+      "sector": null
+    },
+    "skadi": {
+      "interval_minutes": 60,
+      "sector": "Energy"
+    },
+    "freya": {
+      "interval_minutes": 60,
+      "sector": "Consumer Cyclical"
+    },
+    "fenrir": {
+      "interval_minutes": 60,
+      "sector": "Financial Services"
+    },
+    "hel": {
+      "interval_minutes": 90,
+      "sector": null
+    },
+    "odr": {
+      "interval_minutes": 90,
+      "sector": "Communication Services"
+    },
+    "thor": {
+      "interval_minutes": 90,
+      "sector": "Industrials"
+    },
+    "baldur": {
+      "interval_minutes": 90,
+      "sector": "Real Estate"
+    },
+    "tyr": {
+      "interval_minutes": 60,
+      "sector": null
+    },
+    "frigg": {
+      "interval_minutes": 90,
+      "sector": "Utilities"
+    },
+    "loki": {
+      "interval_minutes": 90,
+      "sector": null
+    },
+    "aegir": {
+      "interval_minutes": 90,
+      "sector": "Consumer Defensive"
+    },
+    "bragi": {
+      "interval_minutes": 90,
+      "sector": "Cross-Sector"
+    }
+  }
+}

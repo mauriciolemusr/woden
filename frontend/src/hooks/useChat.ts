@@ -13,6 +13,7 @@ export interface UseChatReturn {
   connectionState: ConnectionState;
   sendMessage: (content: string) => void;
   sendApproval: (proposalId: string, approved: boolean, reason?: string) => void;
+  sendStop: () => void;
   reconnect: () => void;
 }
 
@@ -21,6 +22,7 @@ export function useChat(): UseChatReturn {
   const updateMessage = useChatStore((s) => s.updateMessage);
   const setLoading = useChatStore((s) => s.setLoading);
   const addProposal = useTradeStore((s) => s.addProposal);
+  const updateProposal = useTradeStore((s) => s.updateProposal);
 
   // Track the current assistant message being streamed
   const currentAssistantIdRef = useRef<string | null>(null);
@@ -173,19 +175,28 @@ export function useChat(): UseChatReturn {
 
         case 'approval_required': {
           const proposalId = (payload.proposal_id ?? payload.id ?? `proposal-${Date.now()}`) as string;
+          // Fields may be top-level (flattened) or nested under payload.order
+          const order = (payload.order ?? {}) as Record<string, unknown>;
+          const isOption = !!(payload.isOption ?? order.call_put);
           const proposal: TradeProposal = {
             id: proposalId,
-            action: (payload.action ?? 'buy') as 'buy' | 'sell',
-            ticker: (payload.ticker ?? payload.symbol ?? '???') as string,
-            quantity: (payload.quantity ?? 0) as number,
-            orderType: (payload.order_type ?? 'market') as 'market' | 'limit',
-            limitPrice: payload.limit_price as number | undefined,
-            stopLoss: payload.stop_loss as number | undefined,
-            target: payload.target as number | undefined,
+            action: (payload.action ?? order.action ?? 'buy') as string,
+            // Options use 'symbol' key; stocks use 'ticker'
+            ticker: (payload.ticker ?? payload.symbol ?? order.ticker ?? order.symbol ?? '???') as string,
+            quantity: (payload.quantity ?? order.quantity ?? 0) as number,
+            orderType: (payload.order_type ?? order.order_type ?? 'market') as 'market' | 'limit',
+            limitPrice: (payload.limit_price ?? order.limit_price) as number | undefined,
+            stopLoss: (payload.stop_price ?? payload.stop_loss ?? order.stop_price ?? order.stop_loss) as number | undefined,
+            target: (payload.target ?? order.target) as number | undefined,
             confidence: (payload.confidence ?? 0.5) as number,
             reasoning: (payload.reasoning ?? payload.message ?? '') as string,
             status: 'pending',
             expiresAt: payload.expires_at as string | undefined,
+            // Option fields
+            isOption,
+            callPut: isOption ? (payload.callPut ?? payload.call_put ?? order.call_put) as 'call' | 'put' | undefined : undefined,
+            strikePrice: isOption ? (payload.strikePrice ?? payload.strike_price ?? order.strike_price) as number | undefined : undefined,
+            expiry: isOption ? (payload.expiry as string | undefined) : undefined,
           };
 
           addProposal(proposal);
@@ -201,15 +212,25 @@ export function useChat(): UseChatReturn {
           });
 
           // Browser notification if tab not focused
-          notifyTradeProposal(proposal.ticker, proposal.action);
+          const notifyAction = proposal.action === 'sell' ? 'sell' : 'buy';
+          notifyTradeProposal(proposal.ticker, notifyAction);
 
           setLoading(false);
           currentAssistantIdRef.current = null;
           break;
         }
+
+        case 'approval_resolved': {
+          const proposalId = (payload.proposal_id ?? payload.id) as string;
+          const status = (payload.approved ? 'approved' : 'rejected') as 'approved' | 'rejected';
+          if (proposalId) {
+            updateProposal(proposalId, { status });
+          }
+          break;
+        }
       }
     },
-    [addMessage, updateMessage, setLoading, addProposal],
+    [addMessage, updateMessage, setLoading, addProposal, updateProposal],
   );
 
   const handleConnect = useCallback(() => {
@@ -225,6 +246,7 @@ export function useChat(): UseChatReturn {
     connectionState,
     sendMessage: wsSendMessage,
     sendApproval,
+    send,
     reconnect,
   } = useWebSocket({
     onEvent: handleEvent,
@@ -252,10 +274,17 @@ export function useChat(): UseChatReturn {
     [addMessage, setLoading, wsSendMessage],
   );
 
+  const sendStop = useCallback(() => {
+    send({ type: 'stop', payload: {} });
+    setLoading(false);
+    currentAssistantIdRef.current = null;
+  }, [send, setLoading]);
+
   return {
     connectionState,
     sendMessage,
     sendApproval,
+    sendStop,
     reconnect,
   };
 }

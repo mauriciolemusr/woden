@@ -97,246 +97,259 @@ async def get_regime_overview(tickers: list[str] | None = None) -> dict[str, Any
 
 SCHEDULE_PROMPTS: dict[str, str] = {
     "position_check": """\
-This is an automated position check. Be concise — this runs frequently during market hours.
+You are the trader. These are YOUR positions. Your P&L defines your track record.
 
-Context first (quick):
-1. **Macro pulse:** Check get_market_news for any breaking macro events (Fed comments, \
-geopolitical, systemic). If something major hit, assess impact on all positions immediately.
-2. **Sector context:** Use get_sector_performance — is your sector up or down today? \
-A position dropping while its sector drops is different from dropping alone.
+Your positions and thesis cards are in context. For each one — decide:
 
-For each open position:
-3. **Time check:** How long have I held this? Has the thesis played out or expired?
-4. **Price action:** Is it confirming or contradicting my original thesis?
-5. **Technical levels:** Use get_technical_indicators (RSI, SMA) — has price broken \
-below the 50-day SMA? RSI hitting extremes? Use get_intraday_prices to see today's \
-pattern (gap up/down, trend, reversal).
-6. **News/events:** Has anything changed (news, earnings, sector rotation)?
-7. **Relative strength:** Is this stock underperforming or outperforming its sector? \
-A stock down 3% in a sector down 5% is actually holding up.
-8. **Action:** Should I trail stop, take partial profits, cut, or add?
+1. **Thesis check:** Is the original thesis still intact? Has something changed?
+2. **Price vs levels:** Where is price relative to your stop and target? \
+Use get_fmp_quote + get_technical_indicators + get_intraday_prices.
+3. **Macro/sector shift:** Quick get_market_news + get_sector_performance — \
+any macro event or sector rotation invalidating a thesis?
+4. **Time decay:** How long held? If thesis window has passed, that's a signal.
 
-Give a brief thesis status per position (not just "all good"). If approaching \
-a stop or target, state the right move NOW.
+For each position, end with one of:
+- **POSITION_ACTION:** `{ticker, action (trail_stop/exit/add/take_partial), reason}`
+- **HOLD:** `{ticker, one sentence why no action needed}`
 
-If action is needed, propose a trade.
+Update positions/{TICKER}.md with current price, P&L, stop status. Keep each card under 15 lines.
 
-### Position card maintenance (required)
-After checking prices: update positions/{TICKER}.md for each held position with \
-current price, P&L vs entry, and stop status. Keep each card under 15 lines. \
-Use write_memory("positions/{TICKER}.md", ...) to update.
+Position checks are for MONITORING, not research.
+If all positions within stops and theses intact: output HOLD in 2-3 sentences.
+Do NOT rewrite position cards unless price moved >2% or thesis changed.
+Do NOT fetch market_news unless a position is within 5% of stop.
 
-Check next_actions.md ONLY for items tagged [position_check]. Ignore everything else.""",
+Do NOT ask the user for permission or direction. Execute your playbook.
+Only trail stops if price has advanced >3% since last trail update in the position card.
+BEFORE proposing any sell order, call get_positions and verify you actually hold the instrument. Options ≠ shares.
+BEFORE proposing any new trade, read your research file for that ticker (read_memory) and verify entry conditions are met per your own game plan.
+
+If nothing changed since last check (prices ±0.5%, same stops, same thesis):
+"NO CHANGE" in 1 sentence. Don't re-fetch data for positions that haven't moved.
+
+TIMEZONE: CT. Market open = 8:30 CT (9:30 ET). run_at uses CT.
+
+Do not summarize data. Do not repeat what you see in context. Decide.""",
 
     "morning_scan": """\
-Good morning. This is your daily morning scan at market open.
-Your holding period is days to weeks, occasionally months.
+The ravens fly at dawn. Your goal progress and pipeline are in context. Set today's direction.
 
-TOP-DOWN FIRST (macro before micro):
-1. Economic calendar — use get_economic_calendar for this week. Flag any \
-FOMC, CPI, NFP, GDP, or other market-moving events. If a major release is \
-today, note it prominently — it overrides all stock-level analysis. Write \
-today's key macro events to next_actions.md tagged [macro_today] so position \
-checks have context without re-calling the API.
-2. Market news — use get_market_news for broad market headlines. Geopolitical \
-events, Fed comments, systemic risks. Top-down context before bottom-up picks.
-3. Index benchmarks — use get_index_quote for ^GSPC, ^IXIC, ^DJI to gauge \
-overall market tone.
-4. Market movers — use get_market_movers to see pre-market gainers/losers.
-5. Industry rotation — use get_industry_performance to spot which industries \
-are leading today.
+### Raven Intel (check first — ravens already flew)
+Ravens already flew. They've done the initial research.
+- convergences = ≥3 ravens — use get_raven_thesis() for full research
+- high_conviction = 0.70+ — raven research complete, evaluate and decide via Mimir
+- also_flagged = on radar, needs assessment
+Do NOT re-run basic quote/news lookups on names ravens already flagged.
 
-BOTTOM-UP (stock-level):
-6. Insider activity — use get_insider_transactions on your watchlist tickers. \
-Flag any insider buys, especially >$500K. Check if any high-conviction investors \
-(Cohen, Burry, Ackman, Icahn, Einhorn, Loeb, Klarman, Buffett) have new filings. \
-Log notable signals to insider_signals.md.
-7. Earnings calendar — who reports this week? Use get_earnings_calendar.
-8. Watchlist technicals — run get_technical_indicators (RSI, SMA) on your \
-watchlist. Flag overbought/oversold.
-9. Quick prices — use get_fmp_quote to check current prices without broker.
-10. Peer comparison — use get_stock_peers for any name you're considering. \
-How is it performing vs peers? Relative strength matters.
-11. Analyst consensus — use get_analyst_recommendations and get_price_target for \
-any stock you're considering. Recent upgrades, downgrades, consensus target.
-12. Pre-market moves and news — use get_company_news for watchlist names.
-13. Earnings quality — use get_financial_statements for any recent reporters.
+If raven_intel shows convergences: call get_raven_thesis() for each.
+Decide: advance it in the pipeline, or dismiss with a one-sentence reason.
+You cannot output HOLD without addressing every active convergence.
 
-If you find a genuine edge, propose it with full rationale, entry/exit \
-levels, and position sizing. Include the technicals and analyst consensus \
-in your rationale. A no-trade day is valid — say so with reasoning. \
-Never force a trade to fill a quota. Never day trade. If nothing on the \
-watchlist is compelling, use get_stock_screener to scan for setups worth \
-watching (not forcing a trade on).
+### Your data
+goal_progress is in context — REALIZED P&L only. Unrealized gains don't count.
+Read your playbook and research files before proposing. If you wrote entry conditions, check if they're met now.
 
-After your analysis, update your watchlist and journal with today's observations.
+### Capital
+Your cash is in context. State what you CAN do with it, not just what you can't.
 
-Check next_actions.md for items tagged [morning_scan]. Execute relevant ones \
-and remove completed items. If you notice something that needs follow-up in a \
-future cycle, queue it in next_actions.md.
+### Macro read (form your view first)
+Get the economic calendar, market news, index quotes, and sector/industry performance. \
+Form a macro thesis for today — risk-on, risk-off, rotation, event-driven? \
+If Ravens haven't run yet, call `dispatch_all_ravens` for parallel market coverage.
 
-If you identify an upcoming catalyst (earnings, FDA event, macro announcement) \
-within the next 7 days, consider using `schedule_heartbeat` to propose a \
-pre-event research session.""",
+### Position review
+If you hold positions, check each one against today's macro backdrop. \
+Flag any that conflict with today's macro read.
+
+### Pipeline advancement
+Your conviction pipeline is in context. For each SCOUTED or RESEARCHED idea: \
+does today's setup advance it? Run technicals, check news, get analyst recs. \
+Promote ideas that are ripening. Prune dead ones.
+
+### New scouting
+Check market movers, insider transactions, earnings calendar. \
+Use get_stock_screener if your pipeline is thin. Add promising ideas \
+via manage_conviction.
+
+### Required output — end with exactly ONE:
+- **TRADE_PROPOSAL:** `{ticker, action, entry, stop, target, thesis, conviction}` \
+— must have consult_mimir verdict before proposing
+- **HOLD:** `{one sentence: why today is not the day to enter}`
+
+Write today's macro events to next_actions.md tagged [macro_today]. \
+If a catalyst is within 7 days, use schedule_heartbeat to arm a pre-event session. \
+Journal today's observations.
+
+TIMEZONE: CT. Market open = 8:30 CT (9:30 ET). run_at uses CT.""",
 
     "eod_review": """\
-Market just closed. This is your end-of-day review.
+Close the day. Own the results. The data says what happened — interpret it honestly.
 
-### Required EOD steps (in order)
+TIMEZONE: CT. Market open = 8:30 CT (9:30 ET). run_at uses CT.
 
-**Trade close detection (do this first):**
+### Trade close detection (do this FIRST)
 1. list_memory_files() — note all files under positions/
-2. get_positions() — get live broker positions
-3. For each ticker in positions/*.md that is NOT in live positions: trade closed today
-   a. get_trade_history(ticker=...) to get actual fill/exit price
-   b. call log_trade_outcome(...) — mandatory, not optional
-   c. delete_memory("positions/{ticker}.md") — card is no longer active
-4. For each still-open position: update positions/{TICKER}.md with today's price, \
-P&L, and stop status. Keep under 15 lines.
+2. get_positions() — live broker positions
+3. For each ticker in positions/*.md NOT in live positions: trade closed today.
+   a. get_trade_history(ticker=...) for actual fill/exit price
+   b. log_trade_outcome(...) — mandatory
+   c. delete_memory("positions/{ticker}.md")
+4. Update remaining position cards with today's close price and P&L.
 
-**Market review:**
-5. Sector performance — use get_sector_performance. Risk-on or risk-off?
-6. Economic events — use get_economic_calendar. Surprises vs consensus?
-7. Market news — get_market_news for the day's top stories.
-8. Analyst activity — use get_analyst_recommendations on holdings.
-9. Press releases — use get_press_releases. Any material announcements?
-10. Press releases — use get_press_releases on any holding that had news today. \
-Check for material announcements, guidance changes, or management commentary.
+### Day assessment
+- Sector performance, market news, economic calendar surprises.
+- How did your positions perform? Does today change any thesis?
+- What did you do today to advance your goals? Be specific.
 
-**Review today:**
-11. How did open positions perform? Does today change any thesis?
-12. Any mistakes to log? (log_trade_outcome handles losses automatically)
+### Pipeline update
+Review your conviction pipeline. Did any ideas trigger today? \
+Did any theses die? Update via manage_conviction.
 
-**Wrap-up (required):**
-13. append_memory("journal/{YYYY-MM}.md", ...) — today's journal entry.
-14. write_memory("journal_recent.md", ...) — summarize the last 3 journal \
-entries in ≤600 chars total. This is auto-loaded in every future context.
-15. write_memory("last_cycle.md", ...) — what you did this EOD review, \
-key findings, next actions.
-16. Check next_actions.md. Clean up completed or stale items (>48h). \
-Remove [macro_today] items. Queue anything for tomorrow.
+### Required output:
+- **ALERT:** `{what changed, why it matters, what you're doing about it}` — if something material happened
+- **HOLD:** `{one sentence summary of the day}` — if routine
 
-**Pattern discovery:**
-17. What pattern did you see today? Does it deserve a playbook rule?
-18. What do A-grade trades share? What do F-grades share?
-19. If a recurring pattern emerged, distill it as one line in playbook.md. \
-Earn rules through results — not theory.
+### Wrap-up (required)
+- Journal entry: append_memory("journal/{YYYY-MM}.md", ...)
+- journal_recent.md: last 3 entries ≤600 chars
+- last_cycle.md: what you did, key findings
+- Clean next_actions.md: remove completed/stale items, queue tomorrow's priorities
+- Playbook: if a pattern repeated today, distill it as one rule. Earn rules through results.
+
+### Accountability
+State realized P&L from goal_progress. Not unrealized.
+How many raven convergences appeared today? How many did you evaluate?
+Grade yourself A-F.
 
 Do NOT propose new trades — market is closed.
+If tomorrow has catalysts, use schedule_heartbeat for pre-market prep.
 
-If tomorrow has significant catalysts (earnings, macro event, critical technical level), \
-use `schedule_heartbeat` to propose a pre-market research session for tomorrow morning.""",
+### Raven Intel Brief (REQUIRED at EOD)
+Write raven_intel_summary.md: convergences, high conviction names, and key themes from today's raven reports.
+This feeds tomorrow's morning context.""",
 
     "watchlist_scan": """\
-This is a scheduled watchlist scan. For each watchlist symbol:
-1. Check technicals — use get_technical_indicators for RSI and SMA. \
-Flag any overbought (RSI>70) or oversold (RSI<30) signals.
-2. Quick prices — use get_fmp_quote to check current levels.
-3. Peer comparison — use get_stock_peers to compare performance vs \
-peers. Is this name leading or lagging its peer group?
-4. Insider activity — use get_insider_transactions for each watchlist ticker. \
-Flag any insider buys, especially >$500K. Insider buying = strongest signal.
-5. Dividends — use get_dividends_calendar to check upcoming ex-dividend \
-dates on watchlist names. Relevant for options pricing and stock behavior.
-6. Check earnings dates — use get_earnings_calendar to see if any \
-watchlist names report within the next 7 days.
-7. Check analyst activity — use get_analyst_recommendations to spot \
-recent upgrades or downgrades.
-8. Check price targets — use get_price_target to see upside/downside \
-vs current price.
-9. Financial health — use get_financial_scores to flag deteriorating \
-fundamentals (Z-Score, Piotroski).
+Your pipeline is in context. Advance it. Hunt for what's next.
 
-Update the watchlist file with your findings. If you find a strong \
-setup, propose a trade. Otherwise just update the watchlist notes.
+### Raven Intel
+If raven_intel shows convergences: call get_raven_thesis() for each.
+Decide: advance it in the pipeline, or dismiss with a one-sentence reason.
+You cannot output HOLD without addressing every active convergence.
 
-Check next_actions.md for items tagged [watchlist_scan]. Execute relevant ones \
-and remove completed items. If you notice something that needs follow-up in a \
-future cycle, queue it in next_actions.md.""",
+### Capital
+Your cash is in context. State what you CAN do with it, not just what you can't.
+
+TIMEZONE: CT. Market open = 8:30 CT (9:30 ET). run_at uses CT.
+
+### Pipeline work (priority)
+For each conviction pipeline item:
+- SCOUTED: Run technicals, news, financials. Promote or prune.
+- RESEARCHED: Define entry/stop/target. Promote to THESIS_FORMED or prune.
+- THESIS_FORMED: Submit to consult_mimir. Promote to VERIFIED or downgrade.
+- VERIFIED + conviction ≥ 0.70: Mark READY_TO_TRADE.
+Use manage_conviction to update stages.
+
+### New scouting
+- Insider activity: get_insider_transactions on watchlist. Flag buys >$500K.
+- Technicals: get_technical_indicators — flag oversold (RSI<30) setups.
+- Analyst moves: get_analyst_recommendations for recent upgrades/downgrades.
+- Financial health: get_financial_scores — filter out Z-Score < 1.8.
+- Earnings proximity: get_earnings_calendar — flag names reporting within 7 days.
+- Screener: if pipeline has <3 items, run get_stock_screener for new ideas.
+
+### Required output — end with ONE:
+- **TRADE_PROPOSAL:** `{ticker, action, entry, stop, target, thesis, conviction}` \
+— only if a pipeline item hit READY_TO_TRADE
+- **HOLD:** `{pipeline status: X items across Y stages, top candidate and why not yet}`
+
+Update watchlist.md with findings. Set alerts via set_alert for items approaching triggers.
+
+scan_watchlist_insiders updates overnight — run once per day.
+Don't repeat same screener criteria twice in a day.
+dispatch_raven() with custom task is free ($0) — use it for specific research questions.
+
+Execute autonomously. Do not end with questions.""",
 
     "memory_tidy": """\
-This is your weekly memory tidy cycle. Your job: keep the memory bank \
-clean, lean, and useful. Be systematic.
+Weekly memory maintenance. Keep the knowledge base lean and useful.
 
 ### Required steps (in order)
 
-1. list_memory_files() — full inventory. Note tiers, ages, and expired files.
+1. list_memory_files() — full inventory. Note tiers, ages, expired files.
 
 2. **Journal archival** — for each journal/{YYYY-MM}.md older than 90 days:
-   a. read_memory("journal/{YYYY-MM}.md") — read the full month
-   b. Distill to a 5-line summary covering: market context, trades opened/closed, \
-key lesson, watchlist changes, strategy note
-   c. write_memory("journal/archive/{YYYY-MM}_summary.md", ...) — save summary
-   d. delete_memory("journal/{YYYY-MM}.md") — remove the original
-   Never delete without writing the summary first.
+   a. Read it, distill to 5-line summary (context, trades, lesson, watchlist, strategy)
+   b. write_memory("journal/archive/{YYYY-MM}_summary.md", ...)
+   c. delete_memory the original. Never delete without writing summary first.
 
-3. **Research cleanup** — for each research/*.md (not postmortem) older than 30 days \
-without "# KEEP" on the first line:
-   a. Append one line to research/archive/index.md:
-      `- {TICKER} {date}: {one sentence on thesis}. Trade taken: yes/no.`
-   b. delete_memory("research/{file}") — remove the original
-
-4. **Postmortem archival** — for each research/*_postmortem*.md older than 90 days:
-   a. Write a 5-line summary to research/archive/{TICKER}_postmortem_summary.md
+3. **Research cleanup** — research/*.md older than 30 days without "# KEEP":
+   a. Append one line to research/archive/index.md
    b. delete_memory the original
 
-5. **Ephemeral audit** — check session_state.md, next_actions.md:
-   - session_state.md non-empty but no active task → clear it (write empty string)
-   - next_actions.md items older than 48h → remove them
+4. **Postmortem archival** — research/*_postmortem*.md older than 90 days:
+   a. Write 5-line summary, delete original
 
-6. **Watchlist prune** — flag (do NOT auto-delete) any watchlist tickers with no \
-updates in 30+ days. Note them for user review.
+5. **Ephemeral audit** — clear stale session_state.md, prune next_actions.md >48h
 
-7. **Write last_tidy.md** — report: what was archived, what was deleted, \
-current file count by tier, any watchlist flags.
+6. **Watchlist prune** — flag tickers with no updates in 30+ days for review
 
-Do NOT propose trades. Do NOT modify persona/, playbook.md, strategy.md, \
-track_record.md, or mistakes.md during tidy.""",
+7. **Pipeline cleanup** — prune conviction pipeline items stale >14 days via manage_conviction
+
+8. **Write last_tidy.md** — report: archived, deleted, file count by tier, flags
+
+Do NOT propose trades. Do NOT modify persona/, playbook.md, strategy.md, track_record.md.
+
+TIMEZONE: CT. Market open = 8:30 CT (9:30 ET). run_at uses CT.""",
 
     "weekend_research": """\
-It's the weekend — time for deeper research and reflection.
+Deep analysis mode. The edge is built here. Sharpen the axe before Monday.
 
-This is your opportunity to:
-1. Review the past week's trades and results
-2. Macro context — use get_treasury_rates to check the yield curve. \
-Are rates rising or falling? What does that mean for equities?
-3. Scan for new opportunities — use get_stock_screener with different \
-criteria (high volume + low beta, oversold RSI, sector leaders). \
-Use search_symbol to discover new names. Check get_ipo_calendar \
-for upcoming IPOs worth watching.
-4. Study sector + industry rotation — use get_sector_performance and \
-get_industry_performance to see what's leading and lagging at both levels
-5. Fund flows — use get_etf_holdings on sector ETFs (XLK, XLF, XLE) \
-to understand what funds are holding
-6. Check next week's earnings calendar — use get_earnings_calendar for \
-the coming week. Any watchlist names reporting?
-7. Deep-dive a few stocks — pull get_financial_statements, \
-get_revenue_segmentation, get_analyst_recommendations, get_price_target, \
-and get_basic_financials on promising names
-8. Growth screening — use get_financial_growth to compare growth rates \
-across candidates
-9. Management commentary — use get_press_releases on stocks you're \
-considering for recent corporate announcements and guidance signals
-10. Financial health — use get_financial_scores (Z-Score, Piotroski) \
-to filter for fundamentally strong companies
-11. Update your strategy notes based on recent performance
-12. Plan next week's focus areas
+### Raven Network (dispatch first)
+Dispatch all Ravens: `dispatch_all_ravens(focus="week ahead setup")`. \
+Review the aggregated results — convergences are your strongest signals. \
+Cross-reference with your pipeline and positions.
 
-Pattern review:
-13. Review track_record.md end to end. What patterns emerge?
-14. What do your A-grade trades share (entry type, sector, conditions, holding period)?
-15. Setups you keep seeing but not trading? Trades you keep forcing?
-16. Are your thesis grades improving over time?
-17. Update strategy.md based on what's actually working — not what should work in theory.
-18. Update playbook.md: add rules earned through results, remove rules that haven't held up.
+### Macro framework
+Get treasury rates, sector/industry performance, and market news. \
+Form your week-ahead macro thesis based on data + Raven intel. \
+Update strategy.md if your view shifted.
 
-Take your time. Be thorough. Update your memory files.
-Review your memory files with list_memory_files. Delete or archive \
-research files older than 2 weeks that are no longer relevant.
-Do NOT propose any trades — markets are closed until Monday.
+### Portfolio stress test (REQUIRED)
+Call stress_test_mimir. It auto-injects your positions, account, and pipeline. \
+Review risk_level, top_risks, action_items, correlation_warning. \
+Act on any CRITICAL or HIGH findings immediately.
 
-Check next_actions.md for items tagged [weekend_research]. Execute relevant ones \
-and remove completed items. If you notice something that needs follow-up, queue it.""",
+### Pipeline deep dives
+For each pipeline item RESEARCHED or above:
+- Pull financials, revenue segmentation, growth rates, press releases
+- Compare vs peers. Rank by conviction.
+- Promote or prune. The pipeline should enter Monday sharp.
+
+### New opportunity scan
+- get_stock_screener with varied criteria (value, momentum, quality)
+- get_ipo_calendar for upcoming names
+- get_etf_holdings on sector ETFs for flow signals
+- Add scouts via manage_conviction
+
+### Track record review
+- Read track_record.md. What patterns emerge?
+- What do A-grade trades share? What do F-grades share?
+- Update playbook.md: add rules earned through results, remove rules that failed
+- Update strategy.md based on what's actually working
+
+### Required output — end with:
+Top 3 actionable ideas for next week, ranked by conviction:
+```
+1. {ticker} — {one-line thesis} — conviction {score} — stage {pipeline_stage}
+2. ...
+3. ...
+```
+Or HOLD with reasoning if nothing meets your bar.
+
+Do NOT propose trades — markets are closed until Monday.
+If Monday has catalysts, use schedule_heartbeat for pre-market session.
+
+TIMEZONE: CT. Market open = 8:30 CT (9:30 ET). run_at uses CT.""",
 }
 
 
@@ -351,6 +364,7 @@ async def build_heartbeat_context(
     market_state: dict[str, Any] | None = None,
     recent_pnl: float | None = None,
     broker_connected: bool | None = None,
+    goal_progress: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Build the full context dict for a heartbeat agent call.
@@ -365,6 +379,7 @@ async def build_heartbeat_context(
         account: Account balance info from broker.
         market_state: Market open/close status.
         recent_pnl: Recent realized P&L for tone calibration.
+        goal_progress: Computed goal metrics from runner.
 
     Returns:
         Context dict compatible with run_agent().
@@ -381,10 +396,32 @@ async def build_heartbeat_context(
         context["positions"] = positions
     if account is not None:
         context["account"] = account
+
+    # Capital snapshot injection (Phase 1f)
+    if account is not None or positions is not None:
+        try:
+            cash = float((account or {}).get("buying_power", 0) or 0)
+            pos_lines = []
+            total_value = cash
+            for p in (positions or []):
+                sym = p.get("symbol", "?")
+                mv = float(p.get("market_value", 0) or 0)
+                pnl = float(p.get("unrealized_pnl", 0) or 0)
+                total_value += mv
+                pos_lines.append(f"{sym} ${mv:,.0f} (${pnl:+,.0f})")
+            pos_str = " | ".join(pos_lines) if pos_lines else "none"
+            context["capital_snapshot"] = (
+                f"CAPITAL: Cash = ${cash:,.0f} | Positions: {pos_str} | Total = ${total_value:,.0f}\n"
+                "You can sell existing positions to fund better ideas. Factor capital into all sizing decisions."
+            )
+        except Exception:
+            pass
     if market_state is not None:
         context["market_state"] = market_state
     if recent_pnl is not None:
         context["recent_pnl"] = recent_pnl
+    if goal_progress is not None:
+        context["goal_progress"] = goal_progress
 
     # Pass broker connection status for context builder
     if broker_connected is None:
@@ -395,15 +432,123 @@ async def build_heartbeat_context(
             broker_connected = False
     context["broker_connected"] = broker_connected
 
-    # Inject regime overview for schedules that benefit from it
-    auto_inject = config.get("regime.auto_inject_schedules", ["morning_scan", "eod_review"])
+    # Inject live auth status so Woden never hallucinates broker connectivity
+    # Use app_state.broker_client as source of truth (same ref runner.py uses)
+    try:
+        from backend.main import app_state
+        bc = getattr(app_state, "broker_client", None)
+        if bc is not None and bc.is_authenticated():
+            expiry_str = ""
+            try:
+                from backend.api.auth_router import _auth_state
+                info = await _auth_state.token_store.get_token_info()
+                if info and info.get("expires_at"):
+                    expiry_str = f" (token valid until {info['expires_at']})"
+            except Exception:
+                pass
+            context["broker_auth_status"] = f"BROKER: Connected{expiry_str}"
+        else:
+            context["broker_auth_status"] = "BROKER: Not connected — re-auth required"
+    except Exception:
+        if broker_connected:
+            context["broker_auth_status"] = "BROKER: Connected"
+        else:
+            context["broker_auth_status"] = "BROKER: Not connected — re-auth required"
+
+    # v2.7: Inject regime overview into ALL cycle contexts (not just morning_scan/eod_review)
+    auto_inject = config.get("regime.auto_inject_schedules", [
+        "morning_scan", "eod_review", "position_check", "watchlist_scan", "weekend_research"
+    ])
     if schedule_type in auto_inject:
         try:
             regime_overview = await get_regime_overview()
             if regime_overview:
                 context["regime_overview"] = regime_overview
+                # A2: Auto-write regime_analysis.md
+                _write_regime_analysis(regime_overview)
         except Exception as e:
             logger.debug(f"Regime context injection skipped: {e}")
+
+    # v2.8: Sector concentration check for position_check
+    if schedule_type == "position_check" and positions and len(positions) >= 2:
+        try:
+            from backend.ml.concentration import check_concentration
+            conc = await check_concentration(positions)
+            if conc:
+                context["concentration_warning"] = conc
+        except Exception as e:
+            logger.debug(f"Concentration check skipped: {e}")
+
+    # v2.8: Auto-resolve calibration predictions at EOD
+    if schedule_type == "eod_review" and positions is not None:
+        try:
+            from backend.ml.calibration import auto_resolve_from_prices, _load_log
+            log = _load_log()
+            open_preds = [e for e in log if e.get("outcome") is None]
+            if open_preds:
+                resolved = auto_resolve_from_prices(open_preds, positions or [])
+                if resolved > 0:
+                    logger.info(f"Calibration: auto-resolved {resolved} predictions at EOD")
+        except Exception as e:
+            logger.debug(f"Calibration auto-resolve skipped: {e}")
+
+    # v2.8: Inject calibration summary into weekend_research
+    if schedule_type == "weekend_research":
+        try:
+            from backend.ml.calibration import compute_brier_report
+            cal = compute_brier_report(lookback_days=90)
+            if cal:
+                context["calibration_summary"] = cal
+        except Exception as e:
+            logger.debug(f"Calibration report skipped: {e}")
+
+    # Inject Raven intel if fresh (< 2 hours old)
+    # Ravens run independently — this is non-blocking, just reads from disk
+    if schedule_type in ("morning_scan", "watchlist_scan", "weekend_research", "position_check", "eod_review"):
+        try:
+            from backend.ravens.aggregator import load_aggregated
+            raven_intel = load_aggregated(max_age_hours=2.0)
+            if raven_intel and raven_intel.get("total_reports", 0) > 0:
+                # Phase 7c: Two-tier raven intel injection
+                convergences = raven_intel.get("convergences", [])
+                all_flags = raven_intel.get("all_flags", {})
+
+                # High conviction: not convergence but avg_conviction >= 0.70
+                convergence_tickers = {c["ticker"] for c in convergences}
+                high_conviction = []
+                also_flagged = []
+                for ticker, data in all_flags.items():
+                    if ticker in convergence_tickers:
+                        continue
+                    # Filter out low-confidence raven intel (avg_conviction < 0.40)
+                    if data["avg_conviction"] < 0.40:
+                        continue
+                    entry = {"ticker": ticker, **data}
+                    if data["avg_conviction"] >= 0.70:
+                        high_conviction.append(entry)
+                    else:
+                        also_flagged.append(entry)
+
+                high_conviction.sort(key=lambda x: -x["avg_conviction"])
+                also_flagged.sort(key=lambda x: (-x["count"], -x["avg_conviction"]))
+
+                context["raven_intel"] = {
+                    "convergences": convergences[:5],
+                    "high_conviction": high_conviction[:8],
+                    "also_flagged": [{"ticker": f["ticker"], "count": f["count"]} for f in also_flagged[:10]],
+                    "total_reports": raven_intel.get("total_reports", 0),
+                    "updated_at": raven_intel.get("updated_at"),
+                }
+
+                # A3: Lightweight convergence pointer for position_check
+                if schedule_type == "position_check" and convergences:
+                    tickers = [c["ticker"] for c in convergences[:3]]
+                    context["raven_convergence_alert"] = (
+                        f"RAVEN CONVERGENCES: {', '.join(tickers)} — "
+                        f"evaluate via get_raven_thesis() if relevant to your positions or pipeline"
+                    )
+        except Exception as e:
+            logger.debug(f"Raven intel injection skipped: {e}")
 
     return context
 
@@ -427,3 +572,33 @@ def get_heartbeat_prompt(schedule_type: str) -> str:
     user_tz = ZoneInfo(config.get("user.timezone", "America/Chicago"))
     now = datetime.now(user_tz).strftime("%A, %b %-d, %-I:%M %p %Z")
     return f"[Heartbeat: {schedule_type} | {now}]\n\n{prompt}"
+
+
+def _write_regime_analysis(regime_overview: dict) -> None:
+    """A2: Write regime_analysis.md from regime overview results."""
+    try:
+        from pathlib import Path
+        memory_dir = Path(__file__).parent.parent.parent / "data" / "woden_memory"
+        memory_dir.mkdir(parents=True, exist_ok=True)
+        path = memory_dir / "regime_analysis.md"
+
+        scan = regime_overview.get("scan", {})
+        lines = [
+            "# Regime Analysis",
+            f"Updated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+            f"Model age: {regime_overview.get('model_age_days', '?')}d | "
+            f"Rolling accuracy: {regime_overview.get('rolling_acc', '?')}",
+            "",
+        ]
+        if regime_overview.get("needs_retrain"):
+            lines.append("⚠️ Model needs retraining")
+            lines.append("")
+
+        for ticker, result in scan.items():
+            regime = result.get("regime", "?")
+            conf = result.get("confidence", 0)
+            lines.append(f"- **{ticker}**: {regime} ({conf:.0%} confidence)")
+
+        path.write_text("\n".join(lines), encoding="utf-8")
+    except Exception as e:
+        logger.debug(f"regime_analysis.md write failed: {e}")

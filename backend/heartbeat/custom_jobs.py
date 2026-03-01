@@ -49,6 +49,7 @@ class CustomJob:
     status: JobStatus
     created_at: float                   # unix timestamp
     approved_at: float | None
+    task: str | None = None             # optional custom instruction for Claude when job fires
 
     @classmethod
     def new(
@@ -60,6 +61,7 @@ class CustomJob:
         max_runs: int | None,
         reason: str,
         label: str,
+        task: str | None = None,
     ) -> "CustomJob":
         return cls(
             id=uuid.uuid4().hex,
@@ -74,6 +76,7 @@ class CustomJob:
             status="pending_approval",
             created_at=time.time(),
             approved_at=None,
+            task=task,
         )
 
     def run_at_datetime(self) -> datetime | None:
@@ -83,10 +86,10 @@ class CustomJob:
         try:
             from datetime import timezone
             from zoneinfo import ZoneInfo
-            ET = ZoneInfo("America/New_York")
+            CT = ZoneInfo("America/Chicago")
             dt = datetime.fromisoformat(self.run_at)
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=ET)
+                dt = dt.replace(tzinfo=CT)
             return dt
         except Exception:
             return None

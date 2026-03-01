@@ -82,6 +82,15 @@ data/whatsapp-session/
 data/whatsapp-auth/
 data/woden_memory/
 data/custom_jobs.json
+data/cache/prices/
+data/models/
+data/conviction_pipeline.json
+data/sentinel_alerts.json
+data/heartbeat_api_usage.json
+data/ravens/*_report.json
+data/ravens/_aggregated.json
+data/ravens/dismissed.json
+data/ravens/universe.json
 
 # Logs
 *.log

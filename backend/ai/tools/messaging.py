@@ -15,7 +15,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-GATEWAY_API_URL = os.getenv("GATEWAY_API_URL", "http://gateway:18790")
+GATEWAY_API_URL = os.getenv("GATEWAY_API_URL", "http://gateway:18789")
 
 # ---------------------------------------------------------------------------
 # Tool schemas
@@ -23,7 +23,7 @@ GATEWAY_API_URL = os.getenv("GATEWAY_API_URL", "http://gateway:18790")
 
 SEND_TELEGRAM_SCHEMA: dict[str, Any] = {
     "name": "send_telegram_message",
-    "description": "Send a message to the user via Telegram.",
+    "description": "Send a message to the user via Telegram. Requires TELEGRAM_CHAT_ID env var to be set.",
     "input_schema": {
         "type": "object",
         "properties": {

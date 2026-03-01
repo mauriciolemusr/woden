@@ -14,6 +14,7 @@ Requires FMP_API_KEY to be set in environment/config.
 """
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -22,6 +23,46 @@ import httpx
 from backend.config import config
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Safe numeric converters (Fix 6)
+# ---------------------------------------------------------------------------
+
+def _safe_float(val: Any) -> float | None:
+    """Convert a value to float, returning None on failure."""
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return None
+
+
+def _safe_pct(val: Any) -> float | None:
+    """Convert a percent value to float, returning None on failure."""
+    return _safe_float(val)
+
+
+# ---------------------------------------------------------------------------
+# Stdlib TTL cache (Fix 7 — no cachetools dependency)
+# ---------------------------------------------------------------------------
+
+_cache: dict[str, tuple[Any, float]] = {}  # key -> (result, expires_at)
+
+
+def _get_cached(key: str) -> Any:
+    """Return cached value or None if missing/expired."""
+    if key in _cache:
+        result, expires_at = _cache[key]
+        if time.time() < expires_at:
+            return result
+        del _cache[key]
+    return None
+
+
+def _set_cached(key: str, value: Any, ttl_seconds: int) -> None:
+    """Store a value with TTL."""
+    _cache[key] = (value, time.time() + ttl_seconds)
 
 # ---------------------------------------------------------------------------
 # Shared HTTP client
@@ -719,6 +760,109 @@ GET_REVENUE_SEGMENTATION_SCHEMA: dict[str, Any] = {
     },
 }
 
+GET_INCOME_STATEMENT_SCHEMA: dict[str, Any] = {
+    "name": "get_income_statement",
+    "description": (
+        "Get income statement data for a company. Returns revenue, gross profit, "
+        "operating income, net income, EPS, and more. Annual or quarterly."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "ticker": {
+                "type": "string",
+                "description": "Stock ticker symbol (e.g. AAPL)",
+            },
+            "period": {
+                "type": "string",
+                "enum": ["annual", "quarter"],
+                "description": "Reporting period (default: annual)",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Number of periods to return (default 4)",
+            },
+        },
+        "required": ["ticker"],
+    },
+}
+
+GET_INSTITUTIONAL_OWNERSHIP_SCHEMA: dict[str, Any] = {
+    "name": "get_institutional_ownership",
+    "description": (
+        "Get top institutional holders of a stock. Shows fund name, shares held, "
+        "portfolio weight, and change from prior quarter. Top 15 holders."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "ticker": {
+                "type": "string",
+                "description": "Stock ticker symbol (e.g. AAPL)",
+            },
+        },
+        "required": ["ticker"],
+    },
+}
+
+GET_UPGRADES_DOWNGRADES_SCHEMA: dict[str, Any] = {
+    "name": "get_upgrades_downgrades",
+    "description": (
+        "Get recent analyst upgrades and downgrades for a stock. "
+        "Alias for get_analyst_recommendations — returns grade changes."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "ticker": {
+                "type": "string",
+                "description": "Stock ticker symbol (e.g. AAPL)",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Number of grade changes to return (default 10)",
+            },
+        },
+        "required": ["ticker"],
+    },
+}
+
+GET_EARNINGS_SURPRISES_SCHEMA: dict[str, Any] = {
+    "name": "get_earnings_surprises",
+    "description": (
+        "Get historical earnings surprises (beat/miss) for a company. "
+        "Shows actual vs estimated EPS and the surprise percentage for recent quarters."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "ticker": {
+                "type": "string",
+                "description": "Stock ticker symbol (e.g. AAPL)",
+            },
+        },
+        "required": ["ticker"],
+    },
+}
+
+GET_SHORT_INTEREST_SCHEMA: dict[str, Any] = {
+    "name": "get_short_interest",
+    "description": (
+        "Get short interest data for a stock: short float percentage, "
+        "shares shorted, days to cover. Useful for squeeze potential analysis."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "ticker": {
+                "type": "string",
+                "description": "Stock ticker symbol (e.g. AAPL)",
+            },
+        },
+        "required": ["ticker"],
+    },
+}
+
 GET_ETF_HOLDINGS_SCHEMA: dict[str, Any] = {
     "name": "get_etf_holdings",
     "description": (
@@ -796,7 +940,6 @@ FMP_TOOL_SCHEMAS = [
     GET_SECTOR_PERFORMANCE_SCHEMA,
     GET_STOCK_SCREENER_SCHEMA,
     GET_DIVIDENDS_CALENDAR_SCHEMA,
-    GET_FINANCIAL_STATEMENTS_SCHEMA,
     GET_MARKET_MOVERS_SCHEMA,
     GET_ECONOMIC_CALENDAR_SCHEMA,
     GET_FMP_QUOTE_SCHEMA,
@@ -812,6 +955,12 @@ FMP_TOOL_SCHEMAS = [
     GET_ETF_HOLDINGS_SCHEMA,
     GET_IPO_CALENDAR_SCHEMA,
     GET_INDEX_QUOTE_SCHEMA,
+    GET_INCOME_STATEMENT_SCHEMA,
+    GET_INSTITUTIONAL_OWNERSHIP_SCHEMA,
+    # GET_UPGRADES_DOWNGRADES_SCHEMA — retired: duplicate of get_analyst_recommendations
+    GET_EARNINGS_SURPRISES_SCHEMA,
+    GET_SHORT_INTEREST_SCHEMA,
+    # GET_FINANCIAL_STATEMENTS_SCHEMA — retired: use get_income_statement (more specific)
 ]
 
 # ---------------------------------------------------------------------------
@@ -916,8 +1065,13 @@ async def execute_get_earnings_calendar(input: dict) -> dict:
 
 
 async def execute_get_market_news(input: dict) -> dict:
-    """Fetch latest broad market news via FMP."""
+    """Fetch latest broad market news via FMP. Cached 15min."""
     limit = min(input.get("limit", 15), 50)
+
+    cache_key = f"market_news:{limit}"
+    cached = _get_cached(cache_key)
+    if cached is not None:
+        return cached
 
     try:
         data = await _fmp_get("/news/stock-latest", params={"limit": limit})
@@ -939,7 +1093,9 @@ async def execute_get_market_news(input: dict) -> dict:
             "symbol": article.get("symbol", ""),
         })
 
-    return {"count": len(results), "articles": results}
+    result = {"count": len(results), "articles": results}
+    _set_cached(cache_key, result, ttl_seconds=900)  # 15min TTL
+    return result
 
 
 async def execute_get_basic_financials(input: dict) -> dict:
@@ -1215,7 +1371,7 @@ async def execute_get_price_target(input: dict) -> dict:
 
 
 async def execute_get_technical_indicators(input: dict) -> dict:
-    """Fetch pre-computed technical indicator values via FMP."""
+    """Fetch pre-computed technical indicator values via FMP. Cached 5min."""
     ticker = input["ticker"].upper().strip()
     indicator = input.get("indicator", "rsi").lower()
     timeframe = input.get("timeframe", "1day")
@@ -1223,6 +1379,11 @@ async def execute_get_technical_indicators(input: dict) -> dict:
     # Default periods by indicator type
     default_periods = {"rsi": 14, "sma": 20, "ema": 20}
     period = input.get("period", default_periods.get(indicator, 14))
+
+    cache_key = f"tech:{ticker}:{indicator}:{period}:{timeframe}"
+    cached = _get_cached(cache_key)
+    if cached is not None:
+        return cached
 
     try:
         data = await _fmp_get(
@@ -1251,7 +1412,7 @@ async def execute_get_technical_indicators(input: dict) -> dict:
         entry[indicator] = bar.get(indicator)
         results.append(entry)
 
-    return {
+    result = {
         "symbol": ticker,
         "indicator": indicator,
         "period": period,
@@ -1259,28 +1420,62 @@ async def execute_get_technical_indicators(input: dict) -> dict:
         "count": len(results),
         "values": results,
     }
+    _set_cached(cache_key, result, ttl_seconds=300)  # 5min TTL
+    return result
 
 
 async def execute_get_sector_performance(input: dict) -> dict:
-    """Fetch S&P 500 sector performance snapshot via FMP."""
-    date = input.get("date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
-    try:
-        data = await _fmp_get("/sector-performance-snapshot", params={"date": date})
-    except Exception as e:
-        logger.error(f"FMP sector performance failed: {e}")
-        return {"error": f"Failed to fetch sector performance: {e}"}
+    """Fetch S&P 500 sector performance snapshot via FMP (cached 1h).
 
-    if not data:
-        return {"error": "No sector performance data available"}
+    Falls back to recent trading days if today's data has null percentages
+    (common during market hours).
+    """
+    requested_date = input.get("date")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    date = requested_date or today
+    cache_key = f"sector_perf:{date}"
+    cached = _get_cached(cache_key)
+    if cached is not None:
+        return cached
 
-    results = []
-    for sector in data:
-        results.append({
-            "sector": sector.get("sector", ""),
-            "change_percent": sector.get("changesPercentage"),
-        })
+    # Try requested date, then fall back up to 5 prior days
+    dates_to_try = [date]
+    if not requested_date:
+        # Auto-fallback: try previous trading days
+        from datetime import timedelta
+        base = datetime.now(timezone.utc).date()
+        for i in range(1, 6):
+            prev = base - timedelta(days=i)
+            dates_to_try.append(prev.strftime("%Y-%m-%d"))
 
-    return {"count": len(results), "sectors": results}
+    for try_date in dates_to_try:
+        try:
+            data = await _fmp_get("/sector-performance-snapshot", params={"date": try_date})
+        except Exception as e:
+            logger.error(f"FMP sector performance failed for {try_date}: {e}")
+            continue
+
+        if not data:
+            continue
+
+        results = []
+        for sector in data:
+            results.append({
+                "sector": sector.get("sector", ""),
+                "change_percent": sector.get("changesPercentage"),
+            })
+
+        # Skip dates where all percentages are null
+        if all(r["change_percent"] is None for r in results):
+            continue
+
+        result = {"count": len(results), "sectors": results, "as_of": try_date}
+        _set_cached(cache_key, result, ttl_seconds=3600)
+        return result
+
+    err = {"error": "Sector performance data unavailable. No recent trading day data found."}
+    _set_cached(cache_key, err, ttl_seconds=300)
+    return err
 
 
 async def execute_get_stock_screener(input: dict) -> dict:
@@ -1463,8 +1658,22 @@ async def execute_get_economic_calendar(input: dict) -> dict:
 
 
 async def execute_get_fmp_quote(input: dict) -> dict:
-    """Fetch a real-time stock quote via FMP (no broker needed)."""
+    """Fetch a real-time stock quote via FMP (no broker needed). Cached 60s."""
     ticker = input["ticker"].upper().strip()
+
+    # Check sentinel cache first (Phase 3b)
+    try:
+        from backend.heartbeat.sentinel import get_cached_quote
+        cached_quote = get_cached_quote(ticker)
+        if cached_quote is not None:
+            return cached_quote
+    except (ImportError, Exception):
+        pass
+
+    cache_key = f"quote:{ticker}"
+    cached = _get_cached(cache_key)
+    if cached is not None:
+        return cached
 
     try:
         data = await _fmp_get("/quote", params={"symbol": ticker})
@@ -1476,29 +1685,35 @@ async def execute_get_fmp_quote(input: dict) -> dict:
         return {"error": f"No quote data found for {ticker}"}
 
     q = data[0] if isinstance(data, list) else data
-    return {
+    result = {
         "symbol": ticker,
-        "price": q.get("price"),
-        "change": q.get("change"),
-        "change_percent": q.get("changesPercentage"),
-        "day_low": q.get("dayLow"),
-        "day_high": q.get("dayHigh"),
-        "year_low": q.get("yearLow"),
-        "year_high": q.get("yearHigh"),
-        "volume": q.get("volume"),
-        "avg_volume": q.get("avgVolume"),
-        "market_cap": q.get("marketCap"),
-        "pe": q.get("pe"),
-        "eps": q.get("eps"),
-        "open": q.get("open"),
-        "previous_close": q.get("previousClose"),
+        "price": _safe_float(q.get("price")),
+        "change": _safe_float(q.get("change")),
+        "change_percent": _safe_pct(q.get("changesPercentage")),
+        "day_low": _safe_float(q.get("dayLow")),
+        "day_high": _safe_float(q.get("dayHigh")),
+        "year_low": _safe_float(q.get("yearLow")),
+        "year_high": _safe_float(q.get("yearHigh")),
+        "volume": _safe_float(q.get("volume")),
+        "avg_volume": _safe_float(q.get("avgVolume")),
+        "market_cap": _safe_float(q.get("marketCap")),
+        "pe": _safe_float(q.get("pe")),
+        "eps": _safe_float(q.get("eps")),
+        "open": _safe_float(q.get("open")),
+        "previous_close": _safe_float(q.get("previousClose")),
         "timestamp": q.get("timestamp"),
     }
+    _set_cached(cache_key, result, ttl_seconds=60)
+    return result
 
 
 async def execute_get_stock_peers(input: dict) -> dict:
-    """Fetch peer companies via FMP."""
+    """Fetch peer companies via FMP (cached 24h)."""
     ticker = input["ticker"].upper().strip()
+    cache_key = f"peers:{ticker}"
+    cached = _get_cached(cache_key)
+    if cached is not None:
+        return cached
 
     try:
         data = await _fmp_get("/stock-peers", params={"symbol": ticker})
@@ -1527,7 +1742,9 @@ async def execute_get_stock_peers(input: dict) -> dict:
     elif isinstance(data, dict):
         # Shape D: {"symbol": "AAPL", "peersList": [...]} — single object (not in array)
         peers = data.get("peersList") or data.get("peers") or []
-    return {"symbol": ticker, "peers": peers}
+    result = {"symbol": ticker, "peers": peers}
+    _set_cached(cache_key, result, ttl_seconds=86400)  # 24h TTL
+    return result
 
 
 async def execute_search_symbol(input: dict) -> dict:
@@ -1701,8 +1918,12 @@ async def execute_get_financial_scores(input: dict) -> dict:
 
 
 async def execute_get_industry_performance(input: dict) -> dict:
-    """Fetch industry-level performance snapshot via FMP."""
+    """Fetch industry-level performance snapshot via FMP (cached 1h)."""
     date = input.get("date") or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cache_key = f"industry_perf:{date}"
+    cached = _get_cached(cache_key)
+    if cached is not None:
+        return cached
     params: dict[str, Any] = {"date": date}
 
     try:
@@ -1721,9 +1942,17 @@ async def execute_get_industry_performance(input: dict) -> dict:
             "change_percent": industry.get("changesPercentage"),
         })
 
+    # Guard against all-null data (same as sector performance)
+    if results and all(r["change_percent"] is None for r in results):
+        err = {"error": "Industry performance data unavailable. Try during market hours or after close."}
+        _set_cached(cache_key, err, ttl_seconds=300)
+        return err
+
     # Sort by absolute change to show biggest movers first
     results.sort(key=lambda x: abs(x.get("change_percent") or 0), reverse=True)
-    return {"count": len(results), "industries": results}
+    result = {"count": len(results), "industries": results}
+    _set_cached(cache_key, result, ttl_seconds=3600)  # 1h TTL
+    return result
 
 
 async def execute_get_treasury_rates(input: dict) -> dict:
@@ -1881,6 +2110,378 @@ async def execute_get_index_quote(input: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Phase 2: Raven options flow tool
+# ---------------------------------------------------------------------------
+
+GET_RAVEN_OPTIONS_FLOW_SCHEMA: dict[str, Any] = {
+    "name": "get_raven_options_flow",
+    "description": (
+        "Options flow analysis for ravens. Accepts explicit symbols (max 5), "
+        "fetches option expiry dates and chains for nearest 2 expiries. "
+        "Returns put/call ratio, unusual activity, top strikes, avg IV. "
+        "NO position linkage — ravens provide the symbols."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "symbols": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Tickers to scan (max 5). Required.",
+            },
+            "vol_oi_threshold": {
+                "type": "number",
+                "description": "Min volume/OI ratio to flag unusual (default: 3.0)",
+            },
+            "min_volume": {
+                "type": "integer",
+                "description": "Min absolute volume to consider (default: 50)",
+            },
+        },
+        "required": ["symbols"],
+    },
+}
+
+
+async def execute_get_raven_options_flow(input: dict) -> dict:
+    """Options flow analysis for ravens — FMP-based, no broker needed."""
+    symbols = [s.upper().strip() for s in input.get("symbols", [])][:5]
+    vol_oi_threshold = float(input.get("vol_oi_threshold", 3.0))
+    min_volume = int(input.get("min_volume", 50))
+
+    if not symbols:
+        return {"error": "symbols array is required (max 5 tickers)"}
+
+    results = {}
+    for symbol in symbols:
+        try:
+            # Get expiry dates
+            expiries_data = await _fmp_get(
+                "/options/expiration-dates", params={"symbol": symbol}
+            )
+            if not expiries_data:
+                results[symbol] = {"error": "No option expiries found"}
+                continue
+
+            # Take nearest 2 expiries
+            expiry_dates = expiries_data[:2] if isinstance(expiries_data, list) else []
+            if not expiry_dates:
+                results[symbol] = {"error": "No expiry dates returned"}
+                continue
+
+            all_unusual = []
+            total_call_vol = 0
+            total_put_vol = 0
+            iv_values = []
+            top_strikes = []
+
+            for expiry in expiry_dates:
+                try:
+                    chain = await _fmp_get(
+                        "/options/chain",
+                        params={"symbol": symbol, "expiration": expiry},
+                    )
+                    if not chain:
+                        continue
+
+                    for opt in chain:
+                        vol = opt.get("volume") or 0
+                        oi = opt.get("openInterest") or 0
+                        iv = opt.get("impliedVolatility")
+                        side = opt.get("side", "").lower()
+
+                        if side == "call":
+                            total_call_vol += vol
+                        elif side == "put":
+                            total_put_vol += vol
+
+                        if iv is not None:
+                            iv_values.append(float(iv))
+
+                        if vol >= min_volume and oi > 10:
+                            ratio = vol / oi
+                            if ratio >= vol_oi_threshold:
+                                all_unusual.append({
+                                    "strike": opt.get("strike"),
+                                    "expiry": expiry,
+                                    "side": side,
+                                    "volume": vol,
+                                    "oi": oi,
+                                    "vol_oi_ratio": round(ratio, 2),
+                                    "iv": round(float(iv), 4) if iv else None,
+                                    "last_price": opt.get("lastPrice"),
+                                })
+
+                        if vol > 0:
+                            top_strikes.append({
+                                "strike": opt.get("strike"),
+                                "expiry": expiry,
+                                "side": side,
+                                "volume": vol,
+                            })
+                except Exception:
+                    continue
+
+            # Sort unusual by vol_oi_ratio
+            all_unusual.sort(key=lambda x: -x.get("vol_oi_ratio", 0))
+            top_strikes.sort(key=lambda x: -x.get("volume", 0))
+
+            total_vol = total_call_vol + total_put_vol
+            results[symbol] = {
+                "put_call_ratio": round(total_put_vol / total_call_vol, 2) if total_call_vol > 0 else None,
+                "unusual_activity": all_unusual[:10],
+                "top_strikes": top_strikes[:5],
+                "avg_iv": round(sum(iv_values) / len(iv_values), 4) if iv_values else None,
+                "screened_contracts": total_vol,
+                "expiries_checked": expiry_dates,
+            }
+
+        except Exception as e:
+            results[symbol] = {"error": str(e)[:200]}
+
+    return {"symbols": symbols, "results": results}
+
+
+FMP_TOOL_SCHEMAS.append(GET_RAVEN_OPTIONS_FLOW_SCHEMA)
+
+
+# ---------------------------------------------------------------------------
+# Phase 0.5: 5 new FMP executors (previously broken stubs)
+# ---------------------------------------------------------------------------
+
+
+async def execute_get_income_statement(input: dict) -> dict:
+    """Fetch income statement data via FMP."""
+    ticker = input["ticker"].upper().strip()
+    period = input.get("period", "annual")
+    limit = min(input.get("limit", 4), 20)
+
+    try:
+        data = await _fmp_get(
+            "/income-statement",
+            params={"symbol": ticker, "period": period, "limit": limit},
+        )
+    except Exception as e:
+        logger.error(f"FMP income statement failed for {ticker}: {e}")
+        return {"error": f"Failed to fetch income statement for {ticker}: {e}"}
+
+    if not data:
+        return {"error": f"No income statement data found for {ticker}"}
+
+    return {
+        "symbol": ticker,
+        "period": period,
+        "count": len(data),
+        "statements": data[:limit],
+    }
+
+
+async def execute_get_institutional_ownership(input: dict) -> dict:
+    """Fetch top institutional holders via FMP."""
+    ticker = input["ticker"].upper().strip()
+
+    try:
+        data = await _fmp_get(
+            "/institutional-holder", params={"symbol": ticker}
+        )
+    except Exception as e:
+        logger.error(f"FMP institutional ownership failed for {ticker}: {e}")
+        return {"error": f"Failed to fetch institutional holders for {ticker}: {e}"}
+
+    if not data:
+        return {"error": f"No institutional ownership data found for {ticker}"}
+
+    results = []
+    for holder in data[:15]:
+        results.append({
+            "holder": holder.get("holder", ""),
+            "shares": holder.get("shares"),
+            "date_reported": holder.get("dateReported", ""),
+            "change": holder.get("change"),
+            "change_percent": holder.get("changeInSharesPercentage"),
+        })
+
+    return {"symbol": ticker, "count": len(results), "holders": results}
+
+
+async def execute_get_upgrades_downgrades(input: dict) -> dict:
+    """Alias for get_analyst_recommendations."""
+    return await execute_get_analyst_recommendations(input)
+
+
+async def execute_get_earnings_surprises(input: dict) -> dict:
+    """Fetch historical earnings surprises via FMP."""
+    ticker = input["ticker"].upper().strip()
+
+    try:
+        data = await _fmp_get(
+            "/earnings-surprises", params={"symbol": ticker}
+        )
+    except Exception as e:
+        logger.error(f"FMP earnings surprises failed for {ticker}: {e}")
+        return {"error": f"Failed to fetch earnings surprises for {ticker}: {e}"}
+
+    if not data:
+        return {"error": f"No earnings surprises data found for {ticker}"}
+
+    results = []
+    for entry in data[:8]:
+        results.append({
+            "date": entry.get("date", ""),
+            "eps_actual": entry.get("actualEarningResult"),
+            "eps_estimated": entry.get("estimatedEarning"),
+            "surprise": entry.get("earningsSurprise"),
+        })
+
+    return {"symbol": ticker, "count": len(results), "surprises": results}
+
+
+async def execute_get_short_interest(input: dict) -> dict:
+    """Fetch short interest data via FMP financial-scores fallback."""
+    ticker = input["ticker"].upper().strip()
+
+    # Try dedicated short-float endpoint first
+    try:
+        data = await _fmp_get(
+            "/short-interest", params={"symbol": ticker}
+        )
+        if data:
+            entry = data[0] if isinstance(data, list) else data
+            return {
+                "symbol": ticker,
+                "short_interest": entry.get("shortInterest"),
+                "short_percent_float": entry.get("shortPercentFloat"),
+                "short_percent_outstanding": entry.get("shortPercentOutstanding"),
+                "days_to_cover": entry.get("daysToCover"),
+                "date": entry.get("date", ""),
+            }
+    except Exception:
+        pass
+
+    # Fallback to financial-scores (has some short data)
+    try:
+        data = await _fmp_get("/financial-scores", params={"symbol": ticker})
+        if data:
+            scores = data[0] if isinstance(data, list) else data
+            return {
+                "symbol": ticker,
+                "short_interest": None,
+                "short_percent_float": None,
+                "note": "Short interest data unavailable. Financial scores returned as fallback.",
+                "altman_z_score": scores.get("altmanZScore"),
+                "piotroski_score": scores.get("piotroskiScore"),
+            }
+    except Exception as e:
+        return {"error": f"Failed to fetch short interest for {ticker}: {e}"}
+
+    return {"error": f"No short interest data available for {ticker}"}
+
+
+# ---------------------------------------------------------------------------
+# scan_watchlist_insiders — Fix 10c
+# ---------------------------------------------------------------------------
+
+SCAN_WATCHLIST_INSIDERS_SCHEMA: dict[str, Any] = {
+    "name": "scan_watchlist_insiders",
+    "description": (
+        "Scan all watchlist tickers for recent insider buying activity in one call. "
+        "Returns a ranked list of tickers with significant insider purchases (>$100K). "
+        "More efficient than calling get_insider_transactions for each ticker individually."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "min_value": {
+                "type": "number",
+                "description": "Minimum insider transaction value to include in USD (default: 100000)",
+            },
+        },
+        "required": [],
+    },
+}
+
+
+def _parse_tickers_from_watchlist(text: str) -> list[str]:
+    """Extract tickers from watchlist.md — matches **TICKER** or ## TICKER patterns."""
+    import re
+    patterns = [
+        r'\*\*([A-Z]{1,5})(?:\s+\([^)]+\))?\s*(?:—|\*\*)',  # **DDOG (Datadog) —
+        r'^##\s+([A-Z]{1,5})\b',                              # ## TICKER
+        r'^\s*[-*]\s+([A-Z]{1,5})\b',                         # - AAPL or * AAPL (bullet list)
+    ]
+    tickers: list[str] = []
+    for pat in patterns:
+        tickers.extend(re.findall(pat, text, re.MULTILINE))
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    result: list[str] = []
+    for t in tickers:
+        if t not in seen:
+            seen.add(t)
+            result.append(t)
+    return result
+
+
+async def execute_scan_watchlist_insiders(input: dict) -> dict:
+    """Scan watchlist tickers for significant insider buying."""
+    min_value = float(input.get("min_value", 100_000))
+
+    # Load watchlist tickers
+    try:
+        from pathlib import Path
+        wl_path = Path(__file__).parent.parent.parent.parent / "data" / "woden_memory" / "watchlist.md"
+        if not wl_path.exists():
+            return {"error": "watchlist.md not found — add tickers to your watchlist first"}
+        tickers = _parse_tickers_from_watchlist(wl_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        return {"error": f"Failed to load watchlist: {e}"}
+
+    if not tickers:
+        return {"tickers_scanned": 0, "signals": [], "message": "No tickers found in watchlist.md"}
+
+    signals: list[dict] = []
+    errors: list[str] = []
+
+    for ticker in tickers[:20]:  # cap at 20
+        try:
+            data = await _fmp_get("/insider-trading/search", params={"symbol": ticker, "limit": 10})
+            if not data:
+                continue
+            for t in data:
+                shares = t.get("securitiesTransacted", 0) or 0
+                price = t.get("price", 0) or 0
+                value = shares * price
+                tx_type = (t.get("transactionType", "") or "").lower()
+                if value >= min_value and "buy" in tx_type:
+                    signals.append({
+                        "ticker": ticker,
+                        "insider": t.get("reportingName", "Unknown"),
+                        "role": t.get("typeOfOwner", ""),
+                        "date": t.get("filingDate", t.get("transactionDate", "")),
+                        "shares": shares,
+                        "price": price,
+                        "value": round(value, 2),
+                        "transaction_type": t.get("transactionType", ""),
+                    })
+        except Exception as e:
+            errors.append(f"{ticker}: {e}")
+
+    # Sort by value descending
+    signals.sort(key=lambda x: x.get("value", 0), reverse=True)
+
+    return {
+        "tickers_scanned": len(tickers),
+        "signals": signals[:20],
+        "signal_count": len(signals),
+        "min_value_filter": min_value,
+        "errors": errors if errors else None,
+    }
+
+
+FMP_TOOL_SCHEMAS.append(SCAN_WATCHLIST_INSIDERS_SCHEMA)
+
+
+# ---------------------------------------------------------------------------
 # Executor map
 # ---------------------------------------------------------------------------
 
@@ -1916,4 +2517,11 @@ FMP_TOOL_EXECUTORS: dict[str, Any] = {
     "get_etf_holdings": execute_get_etf_holdings,
     "get_ipo_calendar": execute_get_ipo_calendar,
     "get_index_quote": execute_get_index_quote,
+    "scan_watchlist_insiders": execute_scan_watchlist_insiders,
+    "get_income_statement": execute_get_income_statement,
+    "get_institutional_ownership": execute_get_institutional_ownership,
+    "get_upgrades_downgrades": execute_get_upgrades_downgrades,
+    "get_earnings_surprises": execute_get_earnings_surprises,
+    "get_short_interest": execute_get_short_interest,
+    "get_raven_options_flow": execute_get_raven_options_flow,
 }

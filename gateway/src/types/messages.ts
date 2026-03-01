@@ -128,7 +128,8 @@ export type GatewayToBackendType =
   | 'platform.status'
   | 'message.inbound'
   | 'confirmation.response'
-  | 'ping';
+  | 'ping'
+  | 'stop';
 
 // WebSocket message types - Backend to Gateway
 export type BackendToGatewayType =
@@ -179,6 +180,11 @@ export interface PingMessage {
   timestamp: number;
 }
 
+export interface StopMessage {
+  type: 'stop';
+  timestamp: number;
+}
+
 // Backend to Gateway messages
 export interface BackendConnectedMessage {
   type: 'backend.connected';
@@ -220,7 +226,8 @@ export type GatewayToBackendMessage =
   | PlatformStatusMessage
   | InboundMessagePayload
   | ConfirmationResponseMessage
-  | PingMessage;
+  | PingMessage
+  | StopMessage;
 
 export type BackendToGatewayMessage =
   | BackendConnectedMessage

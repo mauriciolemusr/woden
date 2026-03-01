@@ -18,7 +18,7 @@ from backend.models.enums import MarketSession
 logger = logging.getLogger(__name__)
 
 # NYSE timezone
-NYSE_TZ = ZoneInfo("America/New_York")
+NYSE_TZ = ZoneInfo("America/Chicago")
 
 # Market hours (Eastern Time)
 PRE_MARKET_OPEN = time(4, 0)  # 4:00 AM ET

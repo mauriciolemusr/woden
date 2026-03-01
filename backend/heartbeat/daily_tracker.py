@@ -27,7 +27,12 @@ _MODEL_PRICING: dict[str, tuple[float, float]] = {
 def _get_pricing() -> tuple[float, float]:
     """Return (input_cost, output_cost) per million tokens for the configured model."""
     from backend.config import config
-    model = config.get("claude.model", "claude-sonnet-4-20250514")
+    model = config.get("claude.model", "claude-sonnet-4-6")
+    return _get_pricing_for_model(model)
+
+
+def _get_pricing_for_model(model: str) -> tuple[float, float]:
+    """Return (input_cost, output_cost) per million tokens for a specific model."""
     for prefix, pricing in _MODEL_PRICING.items():
         if model.startswith(prefix):
             return pricing
@@ -102,8 +107,18 @@ class DailyTracker:
         input_tokens: int,
         output_tokens: int,
         suggestions_found: int = 0,
+        model: str | None = None,
     ) -> None:
-        """Record a completed heartbeat cycle."""
+        """Record a completed heartbeat cycle.
+
+        Args:
+            schedule_type: Heartbeat schedule or cycle type (e.g. "morning_scan", "mimir_verification").
+            input_tokens: Input tokens consumed.
+            output_tokens: Output tokens consumed.
+            suggestions_found: Number of trade suggestions in this cycle.
+            model: Model used for this cycle. When provided, uses model-specific
+                   pricing instead of the configured default.
+        """
         day = self._ensure_day()
 
         day["input_tokens"] += input_tokens
@@ -111,8 +126,11 @@ class DailyTracker:
         day["heartbeat_cycles"] += 1
         day["suggestions_count"] += suggestions_found
 
-        # Estimate cost using configured model's pricing
-        input_rate, output_rate = _get_pricing()
+        # Estimate cost — use model-specific pricing when provided
+        if model:
+            input_rate, output_rate = _get_pricing_for_model(model)
+        else:
+            input_rate, output_rate = _get_pricing()
         cost = (
             (input_tokens / 1_000_000) * input_rate
             + (output_tokens / 1_000_000) * output_rate
@@ -120,14 +138,17 @@ class DailyTracker:
         day["estimated_cost_usd"] += cost
 
         # Append cycle detail (keep last 50 per day to limit file size)
-        day["cycles"].append({
+        cycle_detail: dict[str, Any] = {
             "type": schedule_type,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "suggestions": suggestions_found,
             "cost_usd": round(cost, 4),
             "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        }
+        if model:
+            cycle_detail["model"] = model
+        day["cycles"].append(cycle_detail)
         if len(day["cycles"]) > 50:
             day["cycles"] = day["cycles"][-50:]
 

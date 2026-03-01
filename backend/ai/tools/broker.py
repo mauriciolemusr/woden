@@ -21,6 +21,37 @@ from backend.models.enums import OrderSide, OrderType, OrderDuration
 
 logger = logging.getLogger(__name__)
 
+
+def _extract_error_info(e: Exception) -> dict:
+    """Extract structured error info from a broker exception, including response body and status code."""
+    body = getattr(e, 'response_body', None) or getattr(e, 'text', None)
+    if body is None and hasattr(e, 'response') and e.response is not None:
+        try:
+            body = e.response.text
+        except Exception:
+            pass
+    if isinstance(body, bytes):
+        try:
+            body = body.decode('utf-8')
+        except Exception:
+            body = repr(body)
+
+    status_code = getattr(e, 'status_code', None)
+    if status_code is None and hasattr(e, 'response') and e.response is not None:
+        try:
+            status_code = e.response.status_code
+        except Exception:
+            pass
+
+    info: dict[str, Any] = {"error": str(e)}
+    if status_code is not None:
+        info["status_code"] = status_code
+    if body:
+        info["response_body"] = str(body)[:500]
+    if status_code == 401:
+        info["hint"] = "401 = session expired. Call reauthenticate_etrade before retrying."
+    return info
+
 # ---------------------------------------------------------------------------
 # Singleton broker references — set during app startup via configure()
 # ---------------------------------------------------------------------------
@@ -106,7 +137,8 @@ PLACE_ORDER_SCHEMA: dict[str, Any] = {
     "description": (
         "Place an equity/stock order (buy, sell, short, cover). For options use place_option_order. "
         "Supports market, limit, stop, stop_limit, and trailing_stop orders. "
-        "Goes through the approval gate — the user must confirm before execution."
+        "Goes through the approval gate (async, non-blocking) — the user must confirm before execution. "
+        "The tool returns immediately with a pending status; execution happens after user approval."
     ),
     "input_schema": {
         "type": "object",
@@ -295,7 +327,8 @@ PLACE_OPTION_ORDER_SCHEMA: dict[str, Any] = {
         "Place an option order (open or close). Supports calls and puts. "
         "Use get_option_chain to find strikes/expiries first. "
         "buy_open opens a long, sell_close closes it. sell_open writes/shorts, buy_close closes a short. "
-        "Goes through the approval gate — the user must confirm before execution."
+        "Goes through the approval gate (async, non-blocking) — the user must confirm before execution. "
+        "The tool returns immediately with a pending status; execution happens after user approval."
     ),
     "input_schema": {
         "type": "object",
@@ -404,47 +437,56 @@ async def execute_get_quote(input: dict) -> dict:
 
 async def execute_get_positions(input: dict) -> dict:
     """Get all open positions from the brokerage account."""
-    client = _require_client()
-    account = _require_account()
-    ops = AccountOperations(client)
-    portfolio = await ops.get_portfolio(account)
-    return {
-        "positions": [
-            {
-                "symbol": p.symbol,
-                "quantity": float(p.quantity),
-                "position_type": p.position_type,
-                "current_price": float(p.current_price),
-                "average_cost": float(p.average_cost),
-                "market_value": float(p.market_value),
-                "cost_basis": float(p.cost_basis),
-                "pnl": float(p.pnl),
-                "pnl_percent": float(p.pnl_percent),
-                "day_pnl": float(p.day_pnl),
-                "description": p.symbol_description,
-            }
-            for p in portfolio.positions
-        ],
-        "total_market_value": float(portfolio.total_market_value),
-        "total_pnl": float(portfolio.total_pnl),
-        "total_day_pnl": float(portfolio.total_day_pnl),
-    }
+    try:
+        client = _require_client()
+        account = _require_account()
+        ops = AccountOperations(client)
+        portfolio = await ops.get_portfolio(account)
+        return {
+            "positions": [
+                {
+                    "symbol": p.symbol,
+                    "quantity": float(p.quantity),
+                    "position_type": p.position_type,
+                    "current_price": float(p.current_price),
+                    "average_cost": float(p.average_cost),
+                    "market_value": float(p.market_value),
+                    "cost_basis": float(p.cost_basis),
+                    "pnl": float(p.pnl),
+                    "pnl_percent": float(p.pnl_percent),
+                    "day_pnl": float(p.day_pnl),
+                    "description": p.symbol_description,
+                    "instrument_type": p.instrument_type,
+                }
+                for p in portfolio.positions
+            ],
+            "total_market_value": float(portfolio.total_market_value),
+            "total_pnl": float(portfolio.total_pnl),
+            "total_day_pnl": float(portfolio.total_day_pnl),
+        }
+    except Exception as e:
+        logger.error(f"get_positions failed: {e}")
+        return _extract_error_info(e)
 
 
 async def execute_get_account_balance(input: dict) -> dict:
     """Get account balance, cash, and buying power."""
-    client = _require_client()
-    account = _require_account()
-    ops = AccountOperations(client)
-    balance = await ops.get_balance(account)
-    return {
-        "total_account_value": float(balance.total_account_value),
-        "cash": float(balance.net_cash),
-        "cash_available_for_investment": float(balance.cash_available_for_investment),
-        "cash_available_for_withdrawal": float(balance.cash_available_for_withdrawal),
-        "margin_buying_power": float(balance.margin_buying_power) if balance.margin_buying_power else None,
-        "account_type": balance.account_type,
-    }
+    try:
+        client = _require_client()
+        account = _require_account()
+        ops = AccountOperations(client)
+        balance = await ops.get_balance(account)
+        return {
+            "total_account_value": float(balance.total_account_value),
+            "cash": float(balance.net_cash),
+            "cash_available_for_investment": float(balance.cash_available_for_investment),
+            "cash_available_for_withdrawal": float(balance.cash_available_for_withdrawal),
+            "margin_buying_power": float(balance.margin_buying_power) if balance.margin_buying_power else None,
+            "account_type": balance.account_type,
+        }
+    except Exception as e:
+        logger.error(f"get_account_balance failed: {e}")
+        return _extract_error_info(e)
 
 
 async def execute_place_order(input: dict) -> dict:
@@ -520,7 +562,7 @@ async def execute_place_order(input: dict) -> dict:
         }
     except Exception as e:
         logger.error(f"Order execution failed for {ticker}: {e}")
-        return {"error": f"Order execution failed: {e}"}
+        return _extract_error_info(e)
 
 
 async def execute_place_option_order(input: dict) -> dict:
@@ -608,109 +650,117 @@ async def execute_place_option_order(input: dict) -> dict:
         }
     except Exception as e:
         logger.error(f"Option order execution failed for {symbol}: {e}")
-        return {"error": f"Option order execution failed: {e}"}
+        return _extract_error_info(e)
 
 
 async def execute_get_order_history(input: dict) -> dict:
     """Get order history from E*TRADE."""
-    client = _require_client()
-    account = _require_account()
-    ops = OrderOperations(client)
+    try:
+        client = _require_client()
+        account = _require_account()
+        ops = OrderOperations(client)
 
-    days_back = min(input.get("days_back", 30), 180)
-    from_date = (datetime.now() - timedelta(days=days_back)).strftime("%m%d%Y")
-    status = input.get("status")
-    symbol = input.get("symbol", "").upper().strip() or None
-    count = input.get("count", 50)
+        days_back = min(input.get("days_back", 30), 180)
+        from_date = (datetime.now() - timedelta(days=days_back)).strftime("%m%d%Y")
+        status = input.get("status")
+        symbol = input.get("symbol", "").upper().strip() or None
+        count = input.get("count", 50)
 
-    to_date = datetime.now().strftime("%m%d%Y")
-    response = await client.get_orders(
-        account,
-        status=status,
-        from_date=from_date,
-        to_date=to_date,
-        symbol=symbol,
-        count=count,
-    )
+        to_date = datetime.now().strftime("%m%d%Y")
+        response = await client.get_orders(
+            account,
+            status=status,
+            from_date=from_date,
+            to_date=to_date,
+            symbol=symbol,
+            count=count,
+        )
 
-    orders_response = response.get("OrdersResponse", {})
-    orders = orders_response.get("Order", [])
-    if isinstance(orders, dict):
-        orders = [orders]
+        orders_response = response.get("OrdersResponse", {})
+        orders = orders_response.get("Order", [])
+        if isinstance(orders, dict):
+            orders = [orders]
 
-    results = []
-    for order_data in orders:
-        order_detail = order_data.get("OrderDetail", [{}])[0]
-        instrument = order_detail.get("Instrument", [{}])[0]
-        product = instrument.get("Product", {})
+        results = []
+        for order_data in orders:
+            order_detail = order_data.get("OrderDetail", [{}])[0]
+            instrument = order_detail.get("Instrument", [{}])[0]
+            product = instrument.get("Product", {})
 
-        placed_time = None
-        if order_data.get("placedTime"):
-            try:
-                placed_time = datetime.fromtimestamp(order_data["placedTime"] / 1000).isoformat()
-            except (ValueError, TypeError):
-                pass
+            placed_time = None
+            if order_data.get("placedTime"):
+                try:
+                    placed_time = datetime.fromtimestamp(order_data["placedTime"] / 1000).isoformat()
+                except (ValueError, TypeError):
+                    pass
 
-        executed_time = None
-        if order_data.get("executedTime"):
-            try:
-                executed_time = datetime.fromtimestamp(order_data["executedTime"] / 1000).isoformat()
-            except (ValueError, TypeError):
-                pass
+            executed_time = None
+            if order_data.get("executedTime"):
+                try:
+                    executed_time = datetime.fromtimestamp(order_data["executedTime"] / 1000).isoformat()
+                except (ValueError, TypeError):
+                    pass
 
-        results.append({
-            "order_id": str(order_data.get("orderId", "")),
-            "status": order_data.get("orderStatus", ""),
-            "symbol": product.get("symbol", ""),
-            "action": instrument.get("orderAction", ""),
-            "quantity": instrument.get("orderedQuantity", 0),
-            "filled_quantity": instrument.get("filledQuantity", 0),
-            "price_type": order_detail.get("priceType", ""),
-            "limit_price": order_detail.get("limitPrice"),
-            "stop_price": order_detail.get("stopPrice"),
-            "avg_execution_price": instrument.get("averageExecutionPrice"),
-            "placed_time": placed_time,
-            "executed_time": executed_time,
-        })
+            results.append({
+                "order_id": str(order_data.get("orderId", "")),
+                "status": order_data.get("orderStatus", ""),
+                "symbol": product.get("symbol", ""),
+                "action": instrument.get("orderAction", ""),
+                "quantity": instrument.get("orderedQuantity", 0),
+                "filled_quantity": instrument.get("filledQuantity", 0),
+                "price_type": order_detail.get("priceType", ""),
+                "limit_price": order_detail.get("limitPrice"),
+                "stop_price": order_detail.get("stopPrice"),
+                "avg_execution_price": instrument.get("averageExecutionPrice"),
+                "placed_time": placed_time,
+                "executed_time": executed_time,
+            })
 
-    return {"orders": results, "count": len(results)}
+        return {"orders": results, "count": len(results)}
+    except Exception as e:
+        logger.error(f"get_order_history failed: {e}")
+        return _extract_error_info(e)
 
 
 async def execute_get_transactions(input: dict) -> dict:
     """Get account transaction history from E*TRADE."""
-    client = _require_client()
-    account = _require_account()
-    ops = AccountOperations(client)
+    try:
+        client = _require_client()
+        account = _require_account()
+        ops = AccountOperations(client)
 
-    days_back = input.get("days_back", 30)
-    count = min(input.get("count", 50), 50)
-    start_date = (datetime.now() - timedelta(days=days_back)).strftime("%m%d%Y")
+        days_back = input.get("days_back", 30)
+        count = min(input.get("count", 50), 50)
+        start_date = (datetime.now() - timedelta(days=days_back)).strftime("%m%d%Y")
 
-    transactions = await ops.get_transactions(
-        account,
-        start_date=start_date,
-        count=count,
-    )
+        transactions = await ops.get_transactions(
+            account,
+            start_date=start_date,
+            count=count,
+        )
 
-    return {
-        "transactions": [
-            {
-                "transaction_id": tx.transaction_id,
-                "date": tx.date.isoformat(),
-                "description": tx.description,
-                "amount": float(tx.amount),
-                "type": tx.transaction_type,
-                "category": tx.category,
-                "symbol": tx.symbol,
-                "quantity": float(tx.quantity) if tx.quantity else None,
-                "price": float(tx.price) if tx.price else None,
-                "fee": float(tx.fee) if tx.fee else None,
-                "settlement_date": tx.settlement_date.isoformat() if tx.settlement_date else None,
-            }
-            for tx in transactions
-        ],
-        "count": len(transactions),
-    }
+        return {
+            "transactions": [
+                {
+                    "transaction_id": tx.transaction_id,
+                    "date": tx.date.isoformat(),
+                    "description": tx.description,
+                    "amount": float(tx.amount),
+                    "type": tx.transaction_type,
+                    "category": tx.category,
+                    "symbol": tx.symbol,
+                    "quantity": float(tx.quantity) if tx.quantity else None,
+                    "price": float(tx.price) if tx.price else None,
+                    "fee": float(tx.fee) if tx.fee else None,
+                    "settlement_date": tx.settlement_date.isoformat() if tx.settlement_date else None,
+                }
+                for tx in transactions
+            ],
+            "count": len(transactions),
+        }
+    except Exception as e:
+        logger.error(f"get_transactions failed: {e}")
+        return _extract_error_info(e)
 
 
 async def execute_get_option_chain(input: dict) -> dict:

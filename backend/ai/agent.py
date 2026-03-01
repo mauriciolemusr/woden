@@ -5,6 +5,7 @@ Multi-turn tool_use loop: sends messages to Claude, executes tool calls,
 feeds results back, and repeats until Claude returns a final text response.
 """
 
+import hashlib
 import json
 import logging
 import time
@@ -13,7 +14,7 @@ from typing import Any, Callable, Awaitable
 
 from backend.ai.client import ClaudeClient, ClaudeContextOverflowError, ClaudeResponse, ToolCall
 from backend.ai.context_builder import build_agent_context
-from backend.ai.prompts import build_system_prompt
+from backend.ai.prompts import build_system_prompt, get_static_prompt, get_dynamic_context
 from backend.ai.token_budget import (
     MODEL_CONTEXT_LIMIT,
     MAX_OUTPUT_TOKENS,
@@ -68,6 +69,8 @@ async def run_agent(
     approval_gate: ApprovalGate | None = None,
     enable_thinking: bool = False,
     thinking_budget: int = 10000,
+    system_prompt_override: str | None = None,
+    max_iterations: int | None = None,
 ) -> AgentResult:
     """
     Run the agent core loop.
@@ -100,25 +103,44 @@ async def run_agent(
     tools_called: list[str] = []
     total_input_tokens = 0
     total_output_tokens = 0
+    # Loop detection: track (tool_name, input_hash) tuples across all iterations
+    _recent_tool_calls: list[tuple[str, str]] = []
+    _loop_alerted_tools: set[str] = set()  # Avoid spamming same alert twice
 
     async def emit(event: AgentEvent) -> None:
         events.append(event)
         if on_event:
             await on_event(event)
 
-    # Build dynamic context string, then assemble the system prompt
-    context_str = await build_agent_context(
-        positions=context.get("positions"),
-        account=context.get("account"),
-        market_state=context.get("market_state"),
-        memory_files=context.get("memory_files"),
-        recent_pnl=context.get("recent_pnl"),
-        sizing=context.get("sizing"),
-        broker_connected=context.get("broker_connected", False),
-        conversation_summary=context.get("conversation_summary"),
-    )
-    tool_names = [t["name"] for t in tools] if tools else None
-    system_prompt = build_system_prompt(context=context_str, tool_names=tool_names)
+    # Build system prompt — use override for sub-agents, otherwise build from context
+    # For the main agent, split into static + dynamic blocks for prompt caching.
+    if system_prompt_override:
+        system_prompt = system_prompt_override
+    else:
+        context_str = await build_agent_context(
+            positions=context.get("positions"),
+            account=context.get("account"),
+            market_state=context.get("market_state"),
+            memory_files=context.get("memory_files"),
+            recent_pnl=context.get("recent_pnl"),
+            sizing=context.get("sizing"),
+            broker_connected=context.get("broker_connected", False),
+            conversation_summary=context.get("conversation_summary"),
+            goal_progress=context.get("goal_progress"),
+            broker_auth_status=context.get("broker_auth_status"),
+        )
+        tool_names = [t["name"] for t in tools] if tools else None
+        static_prompt = get_static_prompt(tool_names)
+        dynamic_context = get_dynamic_context(context_str)
+
+        # Two system blocks: static (cached across sessions) + dynamic (cached within tool loop)
+        system_prompt = [
+            {"type": "text", "text": static_prompt, "cache_control": {"type": "ephemeral"}},
+        ]
+        if dynamic_context:
+            system_prompt.append(
+                {"type": "text", "text": dynamic_context, "cache_control": {"type": "ephemeral"}},
+            )
 
     # Build messages: conversation history + new user message
     messages: list[dict] = list(conversation_history)
@@ -131,9 +153,20 @@ async def run_agent(
         else None
     )
 
-    system_prompt_tokens = estimate_tokens(system_prompt)
+    # API requires max_tokens > budget_tokens (strictly greater).
+    # Add 4096 headroom for actual text output; floor at 16k (docs recommend this for thinking tasks).
+    # Non-thinking runs: 16000 prevents truncation on large tool calls (e.g. memory writes).
+    if enable_thinking:
+        effective_max_tokens = max(thinking_budget + 4096, 16000)
+    else:
+        effective_max_tokens = 16000
 
-    for iteration in range(MAX_TOOL_ITERATIONS):
+    if isinstance(system_prompt, list):
+        system_prompt_tokens = sum(estimate_tokens(block["text"]) for block in system_prompt)
+    else:
+        system_prompt_tokens = estimate_tokens(system_prompt)
+
+    for iteration in range(max_iterations or MAX_TOOL_ITERATIONS):
         await emit(AgentEvent(type="thinking", data={"iteration": iteration}))
 
         # Mid-loop context check: trim older history if approaching the limit
@@ -157,6 +190,7 @@ async def run_agent(
                 tools=tools if tools else None,
                 tool_choice=iter_tool_choice,
                 thinking=thinking_config,
+                max_tokens=effective_max_tokens,
             )
         except ClaudeContextOverflowError:
             logger.warning("Context overflow from API, emergency trim and retry")
@@ -167,6 +201,7 @@ async def run_agent(
                 tools=tools if tools else None,
                 tool_choice=iter_tool_choice,
                 thinking=thinking_config,
+                max_tokens=effective_max_tokens,
             )
 
         # Emit thinking content for transparency (UI can display it)
@@ -199,6 +234,69 @@ async def run_agent(
         messages.append({"role": "assistant", "content": assistant_content})
 
         tool_results: list[dict] = []
+
+        # Parallel tool execution when multiple tools are requested
+        # Exceptions: approval-gated tools run sequentially, terminal tools run last
+        _approval_gated = {"place_order", "place_option_order", "cancel_order"}
+        _parallel_eligible = (
+            len(response.tool_calls) > 1
+            and not any(tc.name in _approval_gated for tc in response.tool_calls)
+            and not any(tc.name in TERMINAL_TOOLS for tc in response.tool_calls)
+            and not (approval_gate and any(approval_gate.requires_approval(tc.name) for tc in response.tool_calls))
+        )
+
+        if _parallel_eligible:
+            # Execute all tools concurrently
+            import asyncio as _aio
+
+            async def _run_one(tc):
+                tools_called.append(tc.name)
+                await emit(AgentEvent(
+                    type="tool_start", tool_name=tc.name,
+                    tool_call_id=tc.id, data={"input": tc.input},
+                ))
+                try:
+                    res = await _execute_tool(tc, tool_executors)
+                except Exception as e:
+                    res = {"error": str(e)}
+
+                # Loop detection
+                _ih = hashlib.md5(
+                    json.dumps(tc.input, sort_keys=True, default=str).encode()
+                ).hexdigest()[:8]
+                _recent_tool_calls.append((tc.name, _ih))
+
+                result_content = _serialize_tool_result(res)
+                await emit(AgentEvent(
+                    type="tool_end", tool_name=tc.name,
+                    tool_call_id=tc.id, data={"result_preview": result_content[:500]},
+                ))
+                return {"type": "tool_result", "tool_use_id": tc.id, "content": result_content}
+
+            parallel_results = await _aio.gather(
+                *[_run_one(tc) for tc in response.tool_calls],
+                return_exceptions=True,
+            )
+            for i, pr in enumerate(parallel_results):
+                if isinstance(pr, Exception):
+                    tc = response.tool_calls[i]
+                    tool_results.append({
+                        "type": "tool_result", "tool_use_id": tc.id,
+                        "content": _serialize_tool_result({"error": str(pr)}),
+                    })
+                else:
+                    tool_results.append(pr)
+
+            # Check for terminal tools after parallel execution
+            iteration_tools = {tc.name for tc in response.tool_calls}
+            if iteration_tools & TERMINAL_TOOLS:
+                return AgentResult(
+                    response="", events=events, tools_called=tools_called,
+                    usage={"input_tokens": total_input_tokens, "output_tokens": total_output_tokens,
+                           "total_tokens": total_input_tokens + total_output_tokens},
+                )
+            messages.append({"role": "user", "content": tool_results})
+            continue
 
         for tool_call in response.tool_calls:
             tools_called.append(tool_call.name)
@@ -259,6 +357,30 @@ async def run_agent(
 
             result = await _execute_tool(tool_call, tool_executors)
 
+            # Loop detection: track this call and inject warning if loop detected
+            _input_hash = hashlib.md5(
+                json.dumps(tool_call.input, sort_keys=True, default=str).encode()
+            ).hexdigest()[:8]
+            _recent_tool_calls.append((tool_call.name, _input_hash))
+            if _detect_loop(_recent_tool_calls) and tool_call.name not in _loop_alerted_tools:
+                _loop_alerted_tools.add(tool_call.name)
+                _loop_warning = (
+                    f"⚠️ SYSTEM: Loop detected — {tool_call.name} called 3× with identical parameters. "
+                    f"The result will not change. Stop repeating. Read the error, reason about it, "
+                    f"and try a different tool, a different input, or provide your best answer with the data you have. "
+                    f"An error is data, not noise — read it like you read a chart."
+                )
+                if isinstance(result, dict):
+                    result["__loop_warning"] = _loop_warning
+                try:
+                    import asyncio as _asyncio
+                    from backend.ai.tools.messaging import execute_send_telegram
+                    _asyncio.create_task(execute_send_telegram(
+                        {"message": f"⚠️ Loop: {tool_call.name} repeated 3× with same params"}
+                    ))
+                except Exception:
+                    pass
+
             result_content = _serialize_tool_result(result)
 
             await emit(AgentEvent(
@@ -295,11 +417,20 @@ async def run_agent(
         messages.append({"role": "user", "content": tool_results})
 
     # Iteration cap reached
-    logger.warning(f"Agent hit max tool iterations ({MAX_TOOL_ITERATIONS})")
+    cap = max_iterations or MAX_TOOL_ITERATIONS
+    logger.warning(f"Agent hit max tool iterations ({cap})")
     await emit(AgentEvent(
         type="error",
-        data={"message": f"Max tool iterations ({MAX_TOOL_ITERATIONS}) reached"},
+        data={"message": f"Max tool iterations ({cap}) reached"},
     ))
+    try:
+        import asyncio as _asyncio
+        from backend.ai.tools.messaging import execute_send_telegram
+        _asyncio.create_task(execute_send_telegram(
+            {"message": f"⚠️ Woden hit iteration limit ({cap} tool calls). Something got stuck."}
+        ))
+    except Exception:
+        pass
 
     return AgentResult(
         response=response.content if response.content else "I've reached my processing limit for this request. Here's what I found so far.",
@@ -316,6 +447,9 @@ async def run_agent(
 def _build_assistant_content(response: ClaudeResponse) -> list[dict]:
     """Build the assistant content blocks from a ClaudeResponse for the messages array."""
     content: list[dict] = []
+
+    # Thinking blocks must come first and be unmodified (API uses signature for verification)
+    content.extend(response.thinking_blocks)
 
     if response.content:
         content.append({"type": "text", "text": response.content})
@@ -343,6 +477,10 @@ async def _execute_tool(
 
     try:
         return await executor(tool_call.input)
+    except KeyError as e:
+        param = str(e).strip("'\"")
+        logger.error(f"Tool {tool_call.name} missing required parameter: {param}")
+        return {"error": f"Missing required parameter '{param}'. Check the tool schema and provide all required fields."}
     except Exception as e:
         logger.exception(f"Tool {tool_call.name} failed: {e}")
         return {"error": str(e)}
@@ -385,6 +523,34 @@ def _trim_preserving_tool_loop(messages: list[dict]) -> list[dict]:
         return messages[loop_start:]
     # Can't trim further — already minimal
     return messages
+
+
+def _detect_loop(recent_calls: list[tuple[str, str]], window: int = 8) -> bool:
+    """Detect loops in recent tool calls.
+
+    Two detection modes:
+    1. Exact loop: same (tool_name, input_hash) appears 3+ times in window.
+    2. Semantic loop: same tool_name appears 4+ times in window (regardless of params).
+    """
+    if len(recent_calls) < 3:
+        return False
+    window_slice = recent_calls[-window:]
+
+    # Exact match detection
+    exact_counts: dict[tuple[str, str], int] = {}
+    for call in window_slice:
+        exact_counts[call] = exact_counts.get(call, 0) + 1
+    if any(v >= 3 for v in exact_counts.values()):
+        return True
+
+    # Semantic detection: same tool name 4+ times regardless of params
+    name_counts: dict[str, int] = {}
+    for name, _ in window_slice:
+        name_counts[name] = name_counts.get(name, 0) + 1
+    if any(v >= 4 for v in name_counts.values()):
+        return True
+
+    return False
 
 
 def _is_successful_trade(tool_name: str, result: Any) -> bool:

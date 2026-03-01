@@ -40,7 +40,7 @@ def _get_session_id() -> uuid.UUID:
     Same trading day + app restart = same session (no orphaning).
     Before 4am ET counts as the previous day's session.
     """
-    et = datetime.now(ZoneInfo("America/New_York"))
+    et = datetime.now(ZoneInfo("America/Chicago"))
     if et.hour < 4:
         et = et - timedelta(days=1)
     return uuid.uuid5(_SESSION_NAMESPACE, et.strftime("%Y-%m-%d"))
@@ -90,18 +90,30 @@ def _db_messages_to_conversation_history(
     Convert DB ConversationMessageModel rows into the list[dict] format
     expected by run_agent (Claude messages API shape).
 
-    Only includes user/assistant chat messages — tool_call and tool_result
-    rows are stored for the UI but don't need to be replayed into the
-    agent's conversation_history because the agent builds those internally
-    during its own loop.
+    Only includes user/assistant chat messages + the single most recent
+    heartbeat message. Older heartbeat turns create conversational inertia
+    from stale autonomous plans — last_cycle.md in the system prompt already
+    captures heartbeat context comprehensively.
     """
+    # First pass: find index of the most recent heartbeat message
+    latest_heartbeat_idx = None
+    for i, msg in enumerate(db_messages):
+        if (
+            msg.role in ("user", "assistant")
+            and msg.message_type == "heartbeat"
+            and msg.content
+        ):
+            latest_heartbeat_idx = i
+
+    # Second pass: build history, keeping only the most recent heartbeat
     history: list[dict] = []
-    for msg in db_messages:
+    for i, msg in enumerate(db_messages):
         if msg.role not in ("user", "assistant"):
             continue
-        # Include chat messages and recent heartbeat messages
-        # so Woden can reference his own autonomous findings
-        if msg.message_type not in ("chat", "heartbeat"):
+        if msg.message_type == "heartbeat":
+            if i != latest_heartbeat_idx:
+                continue  # Skip all but the most recent heartbeat
+        elif msg.message_type != "chat":
             continue
         if not msg.content:
             continue
@@ -211,7 +223,7 @@ async def _get_or_inherit_summary(session_id: uuid.UUID) -> str | None:
             return summary
 
     # Look back up to 7 days for a prior session's summary
-    today = datetime.now(ZoneInfo("America/New_York")).date()
+    today = datetime.now(ZoneInfo("America/Chicago")).date()
     for days_back in range(1, 8):
         prior_date = today - timedelta(days=days_back)
         prior_id = _get_session_id_for_date(prior_date)
@@ -350,7 +362,7 @@ async def chat(req: ChatRequest):
         async with get_db() as session:
             repo = ConversationRepository(session)
             db_messages = await repo.get_recent_messages(
-                session_id=_get_session_id(), limit=200,
+                session_id=_get_session_id(), limit=50,
             )
         all_history = _db_messages_to_conversation_history(db_messages)
 
@@ -376,6 +388,11 @@ async def chat(req: ChatRequest):
         context = await _build_context(conversation_summary=summary)
 
         # 4. Set up event callback → WebSocket streaming
+        # Collect tool activity for end-of-cycle summary (item 10: no per-tool Telegram spam)
+        _cycle_tools: list[str] = []
+        _cycle_key_results: list[str] = []
+        _IMMEDIATE_TG_TOOLS = {"place_order", "place_option_order", "set_alert", "consult_mimir", "stress_test_mimir"}
+
         async def on_event(event: AgentEvent) -> None:
             if ws is None:
                 return
@@ -387,13 +404,18 @@ async def chat(req: ChatRequest):
             }
             await ws.broadcast_event(event.type, payload)
 
-            # Tool activity notification to Telegram
+            # Track tool calls for summary; only send immediate Telegram for critical tools
             if event.type == "tool_start" and event.tool_name:
                 tool_name = event.tool_name
-                if tool_name != "send_telegram_message":
+                _cycle_tools.append(tool_name)
+                if tool_name in _IMMEDIATE_TG_TOOLS and tool_name != "send_telegram_message":
                     tool_input = event.data.get("input", {})
                     msg = _format_tool_activity(tool_name, tool_input)
                     asyncio.create_task(execute_send_telegram({"message": msg}))
+            elif event.type == "tool_end" and event.tool_name:
+                preview = event.data.get("result_preview", "")[:100]
+                if preview and event.tool_name in _IMMEDIATE_TG_TOOLS:
+                    _cycle_key_results.append(f"{event.tool_name}: {preview}")
 
         # 5. Run the agent (reuse the startup AI client if available)
         from backend.main import app_state
@@ -434,6 +456,20 @@ async def chat(req: ChatRequest):
                 "event": "response_complete",
                 "done": True,
             })
+
+        # Send ONE cycle summary to Telegram (replaces per-tool spam)
+        if _cycle_tools and "send_telegram_message" not in result.tools_called:
+            unique_tools = list(dict.fromkeys(_cycle_tools))
+            summary_lines = [f"🔧 Cycle: {len(_cycle_tools)} tool calls ({len(unique_tools)} unique)"]
+            summary_lines.append(f"Tools: {', '.join(unique_tools[:10])}")
+            if _cycle_key_results:
+                summary_lines.append("Key: " + " | ".join(_cycle_key_results[:3]))
+            asyncio.create_task(execute_send_telegram({"message": "\n".join(summary_lines)}))
+
+        # Mirror response to Telegram (Telegram is the primary interface)
+        is_from_telegram = req.message.startswith("[Telegram]")
+        if result.response and not is_from_telegram and "send_telegram_message" not in result.tools_called:
+            asyncio.create_task(execute_send_telegram({"message": result.response}))
 
         # 7. Save assistant response
         tool_calls_data = None

@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # Cache configuration
 CACHE_TTL_SECONDS = 30
 CACHE_MAX_SIZE = 500
-MAX_BATCH_SIZE = 50
+MAX_BATCH_SIZE = 25
 
 
 @runtime_checkable
@@ -233,7 +233,7 @@ class QuoteProvider:
         Implements write-through caching: writes to both memory cache and database.
 
         Args:
-            symbols: List of symbols to fetch (max 50)
+            symbols: List of symbols to fetch (max 25 per E*TRADE API)
 
         Returns:
             Dict mapping symbol to Quote

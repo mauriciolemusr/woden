@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 
 # Default model for cost-effective analysis
-DEFAULT_MODEL = "claude-sonnet-4-20250514"
-MAX_TOKENS_DEFAULT = 4096
+DEFAULT_MODEL = "claude-sonnet-4-6"
+MAX_TOKENS_DEFAULT = 16000
 
 
 @dataclass
@@ -55,6 +55,7 @@ class ClaudeResponse:
     latency_ms: float
     tool_calls: list[ToolCall] = field(default_factory=list)
     thinking: str | None = None  # Extended thinking content, if enabled
+    thinking_blocks: list[dict] = field(default_factory=list)  # Raw blocks with signatures for round-tripping
 
     @property
     def total_tokens(self) -> int:
@@ -85,6 +86,11 @@ class ClaudeAPIError(ClaudeClientError):
     def __init__(self, message: str, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+class ClaudeOverloadedError(ClaudeClientError):
+    """API is overloaded (529) — temporary service unavailability."""
+    pass
 
 
 class ClaudeClient:
@@ -171,6 +177,7 @@ class ClaudeClient:
         content = ""
         tool_calls: list[ToolCall] = []
         thinking_parts: list[str] = []
+        thinking_blocks: list[dict] = []
 
         for block in response.content:
             if block.type == "text":
@@ -183,6 +190,18 @@ class ClaudeClient:
                 ))
             elif block.type == "thinking":
                 thinking_parts.append(block.thinking)
+                # Capture raw block with signature — required for round-tripping in tool loops
+                thinking_blocks.append({
+                    "type": "thinking",
+                    "thinking": block.thinking,
+                    "signature": block.signature,
+                })
+            elif block.type == "redacted_thinking":
+                # Must also be passed back unmodified
+                thinking_blocks.append({
+                    "type": "redacted_thinking",
+                    "data": block.data,
+                })
 
         return ClaudeResponse(
             content=content,
@@ -193,6 +212,7 @@ class ClaudeClient:
             latency_ms=latency_ms,
             tool_calls=tool_calls,
             thinking="\n".join(thinking_parts) if thinking_parts else None,
+            thinking_blocks=thinking_blocks,
         )
 
     async def complete(
@@ -241,7 +261,7 @@ class ClaudeClient:
 
     async def send_messages(
         self,
-        system_prompt: str,
+        system_prompt: str | list[dict],
         messages: list[dict],
         *,
         model: str | None = None,
@@ -259,7 +279,10 @@ class ClaudeClient:
         content blocks. These are parsed into ClaudeResponse.tool_calls.
 
         Args:
-            system_prompt: System instructions for Claude.
+            system_prompt: System instructions — either a single string or a list
+                of pre-built system blocks (each with type/text/cache_control).
+                When a list is provided, it's used directly as the system parameter,
+                enabling split static/dynamic caching.
             messages: Conversation messages (role + content).
             model: Override default model.
             max_tokens: Override default max tokens.
@@ -284,16 +307,22 @@ class ClaudeClient:
 
                 start_time = time.monotonic()
 
-                kwargs: dict[str, Any] = {
-                    "model": model,
-                    "max_tokens": max_tokens,
-                    "system": [
+                # Build system blocks: accept pre-built list or wrap a string
+                if isinstance(system_prompt, list):
+                    system_blocks = system_prompt
+                else:
+                    system_blocks = [
                         {
                             "type": "text",
                             "text": system_prompt,
                             "cache_control": {"type": "ephemeral"},
                         }
-                    ],
+                    ]
+
+                kwargs: dict[str, Any] = {
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "system": system_blocks,
                     "messages": messages,
                 }
                 # Extended thinking and temperature are mutually exclusive
@@ -367,6 +396,23 @@ class ClaudeClient:
                         raise ClaudeContextOverflowError(e.message) from e
                     logger.error(f"API error (no retry): {e.status_code} - {e.message}")
                     raise ClaudeAPIError(e.message, e.status_code) from e
+
+                # 529 — service overloaded; retry with backoff then raise distinct error
+                if e.status_code == 529:
+                    last_exception = e
+                    if attempt < self.retry_config.max_retries:
+                        delay = self._calculate_delay(attempt)
+                        logger.warning(
+                            f"API overloaded (529), retrying in {delay:.1f}s "
+                            f"(attempt {attempt + 1}/{self.retry_config.max_retries + 1})"
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    else:
+                        logger.error("API overloaded after all retries — service unavailable")
+                        raise ClaudeOverloadedError(
+                            f"API overloaded after {self.retry_config.max_retries + 1} attempts"
+                        ) from e
 
                 last_exception = e
                 if attempt < self.retry_config.max_retries:

@@ -22,6 +22,8 @@ import {
 // Callback data prefix
 const CONFIRM_PREFIX = 'confirm:';
 const REJECT_PREFIX = 'reject:';
+const SCHEDULE_APPROVE_PREFIX = 'sched_approve:';
+const SCHEDULE_REJECT_PREFIX = 'sched_reject:';
 
 export class TelegramBot {
   private bot: Telegraf;
@@ -35,6 +37,7 @@ export class TelegramBot {
     chatId: number;
     messageId?: number;
   }> = new Map();
+  private pendingSchedules: Map<string, { jobId: string; chatId: number; messageId?: number }> = new Map();
 
   constructor(token: string, allowedUsers: string[], wsServer: WebSocketServer) {
     this.token = token;
@@ -85,6 +88,7 @@ export class TelegramBot {
         'You will receive trade proposals here. Reply to confirm or reject.\n\n' +
         'Commands:\n' +
         '/status - Check system status\n' +
+        '/stop - Cancel running agent\n' +
         '/help - Show help message'
       );
     });
@@ -110,8 +114,15 @@ export class TelegramBot {
         '- Or reply with "yes" or "no"\n\n' +
         'Commands:\n' +
         '/status - System status\n' +
+        '/stop - Cancel running agent\n' +
         '/help - This message'
       );
+    });
+
+    // Stop command — cancel any running agent task
+    this.bot.command('stop', async (ctx) => {
+      this.wsServer.sendStopSignal();
+      await ctx.reply('Stop signal sent — Woden will halt at the next checkpoint.');
     });
 
     // Callback query handler (for inline buttons)
@@ -225,6 +236,42 @@ export class TelegramBot {
       confirmed = false;
     }
 
+    // Handle schedule approval buttons
+    let schedJobId: string | undefined;
+    let schedConfirmed: boolean | undefined;
+
+    if (data.startsWith(SCHEDULE_APPROVE_PREFIX)) {
+      schedJobId = data.substring(SCHEDULE_APPROVE_PREFIX.length);
+      schedConfirmed = true;
+    } else if (data.startsWith(SCHEDULE_REJECT_PREFIX)) {
+      schedJobId = data.substring(SCHEDULE_REJECT_PREFIX.length);
+      schedConfirmed = false;
+    }
+
+    if (schedJobId !== undefined && schedConfirmed !== undefined) {
+      logger.info('Telegram schedule button pressed', { schedJobId, schedConfirmed, userId });
+
+      // Route as inbound message — main.py will dispatch to ConfirmationRouter
+      this.wsServer.sendInboundMessage(createInboundMessage(
+        'telegram',
+        userId,
+        callbackQuery.from.id.toString(),
+        schedConfirmed ? 'yes' : 'no',
+        { senderName: this.formatUserName(callbackQuery.from) }
+      ));
+
+      const resultText = schedConfirmed ? '✅ Schedule approved' : '❌ Schedule rejected';
+      try {
+        await ctx.editMessageText(resultText);
+      } catch (error) {
+        logger.debug('Could not edit schedule proposal message', { error });
+      }
+
+      await ctx.answerCbQuery(schedConfirmed ? 'Approved' : 'Rejected');
+      this.pendingSchedules.delete(schedJobId);
+      return;
+    }
+
     if (proposalId !== undefined && confirmed !== undefined) {
       logger.info('Telegram button confirmation received', {
         proposalId,
@@ -322,7 +369,19 @@ export class TelegramBot {
       return;
     }
 
-    // Check if this is a proposal notification
+    // Check if this is a schedule proposal
+    const isSchedule = message.content.includes('Woden wants to schedule');
+    let schedJobId: string | undefined;
+
+    if (isSchedule) {
+      const jobMatch = message.content.match(/job:([a-f0-9]+)/);
+      if (jobMatch) {
+        schedJobId = jobMatch[1];
+        this.pendingSchedules.set(schedJobId, { jobId: schedJobId, chatId });
+      }
+    }
+
+    // Check if this is a trade proposal notification
     const isProposal = message.content.includes('TRADE PROPOSAL');
     let proposalId: string | undefined;
 
@@ -337,8 +396,15 @@ export class TelegramBot {
       }
     }
 
-    // Send message with buttons if it's a proposal
-    if (isProposal && proposalId) {
+    // Send message with appropriate buttons
+    if (isSchedule && schedJobId) {
+      this.sendScheduleProposalMessage(chatId, message.content, schedJobId).catch((error) => {
+        logger.error('Schedule proposal buttons failed, falling back to plain text', { error });
+        this.sendMessage(chatId, message.content).catch((err) => {
+          logger.error('Fallback message also failed', { err });
+        });
+      });
+    } else if (isProposal && proposalId) {
       this.sendProposalMessage(chatId, message.content, proposalId).catch((error) => {
         logger.error('Failed to send Telegram proposal message', { error });
       });
@@ -382,6 +448,28 @@ export class TelegramBot {
 
     } catch (error) {
       logger.error('Failed to send Telegram proposal message', { error, chatId });
+      throw error;
+    }
+  }
+
+  /**
+   * Send a schedule proposal message with APPROVE/REJECT buttons
+   */
+  async sendScheduleProposalMessage(chatId: number, content: string, jobId: string): Promise<void> {
+    try {
+      const keyboard = Markup.inlineKeyboard([
+        Markup.button.callback('✅ APPROVE', `${SCHEDULE_APPROVE_PREFIX}${jobId}`),
+        Markup.button.callback('❌ REJECT', `${SCHEDULE_REJECT_PREFIX}${jobId}`)
+      ]);
+
+      const sentMessage = await this.bot.telegram.sendMessage(chatId, content, keyboard);
+
+      const pending = this.pendingSchedules.get(jobId);
+      if (pending) pending.messageId = sentMessage.message_id;
+
+      logger.debug('Schedule proposal message sent', { chatId, jobId });
+    } catch (error) {
+      logger.error('Failed to send schedule proposal message', { error, chatId });
       throw error;
     }
   }

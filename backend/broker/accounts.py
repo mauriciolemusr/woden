@@ -59,6 +59,7 @@ class Position:
     day_pnl_percent: Decimal
     average_cost: Decimal
     symbol_description: str = ""
+    instrument_type: str = "EQ"  # EQ, OPTN, etc.
     quote_timestamp: Optional[datetime] = None
 
 
@@ -241,6 +242,7 @@ class AccountOperations:
                             cost_basis / quantity if quantity != 0 else Decimal("0")
                         ),
                         symbol_description=position_data.get("symbolDescription", ""),
+                        instrument_type=product.get("securityType", "EQ"),
                         quote_timestamp=datetime.now(),
                     )
                     positions.append(position)

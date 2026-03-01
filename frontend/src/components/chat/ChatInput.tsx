@@ -5,10 +5,11 @@ import { useChatStore } from '@/stores/chatStore';
 
 interface ChatInputProps {
   onSend: (content: string) => void;
+  onStop?: () => void;
   disabled?: boolean;
 }
 
-export function ChatInput({ onSend, disabled = false }: ChatInputProps) {
+export function ChatInput({ onSend, onStop, disabled = false }: ChatInputProps) {
   const [value, setValue] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
@@ -99,33 +100,23 @@ export function ChatInput({ onSend, disabled = false }: ChatInputProps) {
           rows={1}
           className="flex-1 min-w-0 resize-none rounded-lg bg-woden-surface border border-woden-border px-4 py-2.5 text-sm text-woden-text placeholder:text-woden-muted focus:outline-none focus:border-woden-accent/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         />
-        <button
-          onClick={handleSend}
-          disabled={isDisabled || !value.trim()}
-          className="flex-shrink-0 h-10 w-10 rounded-lg bg-woden-accent text-woden-bg flex items-center justify-center border border-transparent hover:bg-woden-accent-dim disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-          aria-label="Send message"
-        >
-          {isLoading ? (
-            <svg
-              className="w-4 h-4 animate-spin"
-              viewBox="0 0 24 24"
-              fill="none"
-            >
-              <circle
-                className="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                strokeWidth="3"
-              />
-              <path
-                className="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-              />
+        {isLoading ? (
+          <button
+            onClick={onStop}
+            className="flex-shrink-0 h-10 w-10 rounded-lg bg-red-600 text-white flex items-center justify-center border border-transparent hover:bg-red-700 transition-colors"
+            aria-label="Stop Woden"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="4" y="4" width="16" height="16" rx="1" />
             </svg>
-          ) : (
+          </button>
+        ) : (
+          <button
+            onClick={handleSend}
+            disabled={isDisabled || !value.trim()}
+            className="flex-shrink-0 h-10 w-10 rounded-lg bg-woden-accent text-woden-bg flex items-center justify-center border border-transparent hover:bg-woden-accent-dim disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            aria-label="Send message"
+          >
             <svg
               className="w-4 h-4"
               viewBox="0 0 24 24"
@@ -138,8 +129,8 @@ export function ChatInput({ onSend, disabled = false }: ChatInputProps) {
               <path d="M22 2L11 13" />
               <path d="M22 2L15 22L11 13L2 9L22 2Z" />
             </svg>
-          )}
-        </button>
+          </button>
+        )}
       </div>
     </div>
   );

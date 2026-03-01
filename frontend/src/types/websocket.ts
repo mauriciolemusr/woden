@@ -6,6 +6,7 @@ export type WsEventType =
   | 'thinking'
   | 'response_chunk'
   | 'approval_required'
+  | 'approval_resolved'
   | 'heartbeat'
   | 'auth_status'
   | 'system'
@@ -19,6 +20,6 @@ export interface WsEvent {
 
 // Outgoing messages from the frontend
 export interface WsOutgoingMessage {
-  type: 'user_message' | 'approval_response';
+  type: 'user_message' | 'approval_response' | 'stop';
   payload: Record<string, any>;
 }

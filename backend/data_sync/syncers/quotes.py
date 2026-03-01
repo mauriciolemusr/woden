@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # Cache configuration
 CACHE_TTL_SECONDS = 30
 CACHE_MAX_SIZE = 500
-MAX_BATCH_SIZE = 50
+MAX_BATCH_SIZE = 25
 
 
 @runtime_checkable
@@ -41,7 +41,7 @@ class QuoteSyncer:
     Features:
     - 30-second TTL cache for fast repeated lookups
     - Database write-through on cache miss
-    - Batch fetching up to 50 symbols per request
+    - Batch fetching up to 25 symbols per request (E*TRADE API limit)
     - Automatic cache invalidation
     - Fallback to DB when broker unavailable
     """

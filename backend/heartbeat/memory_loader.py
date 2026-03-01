@@ -100,6 +100,38 @@ _Format: DATE | TICKER | SIDE | ENTRY → EXIT | P&L | GRADE | STRATEGY_
 
 ---
 """,
+    "tool_workflow.md": """\
+# Tool Workflow Reference
+
+_My standard sequences for common workflows. Update as patterns evolve._
+
+## Pre-Trade Checklist (required before any new position)
+1. `search_memory("<TICKER>")` — prior analysis, past mistakes
+2. `get_fmp_quote` — live price vs stated entry
+3. `get_technical_indicators` (RSI, SMA) — setup validation
+4. `get_analyst_recommendations` + `get_price_target` — consensus check
+5. `get_financial_scores` — Altman Z, Piotroski (Z<1.8 or F<3 = pass)
+6. `get_insider_transactions` — insider buying signal
+7. `consult_mimir` — adversarial verification (REQUIRED)
+8. `place_order` or `place_option_order` — only after PASS or CAUTION
+
+## Morning Scan Sequence
+1. Top-down: `get_economic_calendar` → `get_market_news` → `get_index_quote`
+2. Movers: `get_market_movers` → `get_industry_performance`
+3. Watchlist: `scan_watchlist_insiders` → `get_technical_indicators` per ticker
+4. Proposals: if compelling setup → full pre-trade checklist above
+
+## Position Check Sequence
+1. `get_sector_performance` (context)
+2. `get_market_news` (macro pulse)
+3. Per position: `get_technical_indicators` → `get_intraday_prices` → assess thesis
+4. Update `positions/{TICKER}.md` for each
+
+## EOD Close Detection
+1. `list_memory_files` → `get_positions`
+2. Compare positions/.md vs live → closed = in .md but not live
+3. `log_trade_outcome` → delete positions/{TICKER}.md
+""",
     "session_state.md": "",
     "journal_recent.md": """\
 # Recent Journal
@@ -222,24 +254,54 @@ MEMORY_SUBSETS: dict[str, list[str]] = {
     "position_check": [
         "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
         "session_state.md", "journal_recent.md",
+        # Missing B: regime context for VIX/stop management decisions
+        "regime_analysis.md",
+        # v2.8: Learn from past mistakes during active trading
+        "mistakes.md",
     ],
     "morning_scan": [
         "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
         "session_state.md", "journal_recent.md", "regime_analysis.md",
+        # Fix 10a: strategy + tool workflow for proactive hunting
+        "strategy.md", "tool_workflow.md",
+        # Missing A: goals/mandate for Birthday Run calibration
+        "persona/goals.md",
+        # v2.5: Raven intelligence summary
+        "raven_intel_summary.md",
     ],
     "eod_review": [
         "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
         "session_state.md", "journal_recent.md",
         "track_record.md", "regime_analysis.md",
+        # Fix 10a: strategy context for EOD reflection
+        "strategy.md",
+        # Missing A: goals for performance-vs-target assessment
+        "persona/goals.md",
+        # B4: Raven intel for EOD accountability
+        "raven_intel_summary.md",
+        # v2.8: Review mistakes during EOD reflection
+        "mistakes.md",
     ],
     "watchlist_scan": [
         "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
         "session_state.md", "journal_recent.md",
+        # Fix 10a: strategy + tool workflow for watchlist decisions
+        "strategy.md", "tool_workflow.md",
+        # Missing A: goals for conviction threshold calibration
+        "persona/goals.md",
+        # v2.5: Raven intelligence summary
+        "raven_intel_summary.md",
     ],
     "weekend_research": [
         "playbook.md", "watchlist.md", "next_actions.md", "last_cycle.md",
         "session_state.md", "journal_recent.md",
         "track_record.md", "regime_analysis.md",
+        # Fix 10a: strategy for weekend reflection and updates
+        "strategy.md", "tool_workflow.md",
+        # Missing A: goals for weekly progress review
+        "persona/goals.md",
+        # v2.5: Raven intelligence summary
+        "raven_intel_summary.md",
     ],
     "memory_tidy": [
         "last_tidy.md",

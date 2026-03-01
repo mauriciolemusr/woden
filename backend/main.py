@@ -62,6 +62,9 @@ class AppState:
 
 app_state = AppState()
 
+# Reference to the currently running agent task — used by the "stop" handler
+_current_agent_task: "asyncio.Task | None" = None
+
 
 # =============================================================================
 # WebSocket Connection Manager (extracted to backend/api/websocket_manager.py)
@@ -698,7 +701,13 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
                 from backend.api.chat_router import chat, ChatRequest
                 task = asyncio.create_task(chat(ChatRequest(message=content)))
 
+                global _current_agent_task
+                _current_agent_task = task
+
                 def _on_chat_done(t: asyncio.Task) -> None:
+                    global _current_agent_task
+                    if _current_agent_task is t:
+                        _current_agent_task = None
                     if t.cancelled():
                         return
                     exc = t.exception()
@@ -796,6 +805,13 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
         logger.info("Manual reflection trigger requested")
         # Delegate to evolution engine (stub for now)
 
+    elif msg_type == "stop":
+        if _current_agent_task and not _current_agent_task.done():
+            _current_agent_task.cancel()
+            logger.info("Agent task cancelled via stop signal")
+        else:
+            logger.info("Stop signal received but no active agent task")
+
     elif msg_type == "ping":
         await websocket.send_json({"type": "pong", "timestamp": datetime.now(timezone.utc).isoformat()})
 
@@ -815,14 +831,31 @@ async def _handle_websocket_message(websocket: WebSocket, data: dict[str, Any]) 
                     logger.info(f"{platform}: rejected {proposal_id}")
 
     elif msg_type == "message.inbound":
-        # Telegram chat message → agent
+        # Telegram chat message → ConfirmationRouter (yes/no) or agent
         msg_data = data.get("message", {})
         content = (msg_data.get("content") or "").strip()
         platform = msg_data.get("platform")
         chat_id = msg_data.get("chatId", "")
         if platform == "telegram" and content:
-            from backend.messaging.confirmation_handler import handle_telegram_chat
-            asyncio.create_task(handle_telegram_chat(content, chat_id=chat_id))
+            from backend.messaging.confirmation_handler import (
+                parse_confirmation_reply, ConfirmationRouter, handle_telegram_chat,
+            )
+            parsed = parse_confirmation_reply(content)
+            if parsed["is_confirmation"] and app_state.approval_gate:
+                from backend.messaging.router import InboundMessage, Platform as MsgPlatform
+                inbound = InboundMessage(
+                    id=f"tg_{int(datetime.now().timestamp() * 1000)}",
+                    timestamp=datetime.now(),
+                    platform=MsgPlatform.TELEGRAM,
+                    sender_id=msg_data.get("senderId", "telegram"),
+                    sender_name=msg_data.get("senderName"),
+                    chat_id=chat_id,
+                    content=content,
+                )
+                router = ConfirmationRouter(app_state.approval_gate)
+                asyncio.create_task(router.handle_inbound(inbound))
+            else:
+                asyncio.create_task(handle_telegram_chat(content, chat_id=chat_id))
 
     elif msg_type == "platform.status":
         # Update message_router's platform status cache so other code can query it

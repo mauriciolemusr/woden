@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import type { ToolCall } from '@/stores/chatStore';
+import { MimirVerdictCard } from './MimirVerdictCard';
 
 function ChevronIcon({ open }: { open: boolean }) {
   return (
@@ -110,9 +111,13 @@ export function ToolCallTree({ toolCalls }: ToolCallTreeProps) {
         style={{ maxHeight: isOpen ? (contentHeight ?? 'none') : 0 }}
       >
         <div ref={contentRef} className="pl-5 pt-1 space-y-0.5">
-          {toolCalls.map((tc) => (
-            <ToolCallItem key={tc.id} toolCall={tc} />
-          ))}
+          {toolCalls.map((tc) =>
+            tc.name === 'consult_mimir' ? (
+              <MimirVerdictCard key={tc.id} toolCall={tc} />
+            ) : (
+              <ToolCallItem key={tc.id} toolCall={tc} />
+            )
+          )}
         </div>
       </div>
     </div>

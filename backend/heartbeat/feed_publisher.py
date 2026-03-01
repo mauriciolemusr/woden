@@ -49,10 +49,10 @@ def _get_session_id() -> uuid.UUID:
         from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
         NAMESPACE = uuid.UUID("a1b2c3d4-e5f6-7890-abcd-ef1234567890")
-        et = datetime.now(ZoneInfo("America/New_York"))
-        if et.hour < 4:
-            et = et - timedelta(days=1)
-        return uuid.uuid5(NAMESPACE, et.strftime("%Y-%m-%d"))
+        ct = datetime.now(ZoneInfo("America/Chicago"))
+        if ct.hour < 4:
+            ct = ct - timedelta(days=1)
+        return uuid.uuid5(NAMESPACE, ct.strftime("%Y-%m-%d"))
 
 
 def _get_ws_manager():

@@ -301,7 +301,9 @@ def _safe_path(file_path: str) -> Path:
 
 async def execute_read_memory(input: dict) -> dict:
     """Read a .md file from the memory bank."""
-    file_path = input["file_path"]
+    file_path = input.get("file_path")
+    if not file_path:
+        return {"error": "Missing required parameter 'file_path'. Use list_memory_files first to see available files."}
     target = _safe_path(file_path)
 
     if not target.exists():
@@ -315,9 +317,29 @@ async def execute_read_memory(input: dict) -> dict:
     }
 
 
+def _is_position_card_similar(existing: str, new: str, threshold: float = 0.90) -> bool:
+    """Check if a position card write is >threshold similar (skip trivial rewrites)."""
+    import difflib
+    # Strip volatile lines (timestamps, prices that change by pennies)
+    def _strip_volatile(text: str) -> str:
+        lines = []
+        for line in text.splitlines():
+            lower = line.lower().strip()
+            # Skip lines with timestamps, current price, P&L that change each cycle
+            if any(kw in lower for kw in ["last updated", "current price:", "unrealized", "as of "]):
+                continue
+            lines.append(line)
+        return "\n".join(lines)
+    a = _strip_volatile(existing)
+    b = _strip_volatile(new)
+    return difflib.SequenceMatcher(None, a, b).ratio() >= threshold
+
+
 async def execute_write_memory(input: dict) -> dict:
     """Write or update a .md file in the memory bank (blocked for persona/)."""
-    file_path = input["file_path"]
+    file_path = input.get("file_path")
+    if not file_path:
+        return {"error": "Missing required parameter 'file_path'. Provide the relative path (e.g. 'strategy.md')."}
     cleaned = Path(file_path).as_posix().lstrip("/")
     if cleaned.startswith(PERSONA_PREFIX):
         return {
@@ -327,13 +349,30 @@ async def execute_write_memory(input: dict) -> dict:
             )
         }
 
-    content = input["content"]
+    content = input.get("content")
+    if not content:
+        return {"error": "Missing required parameter 'content'. Provide the full markdown content to write."}
+
     target = _safe_path(file_path)
 
     # Ensure parent directories exist
     target.parent.mkdir(parents=True, exist_ok=True)
 
     existed = target.exists()
+
+    # Position card write-if-changed gate (Phase 1c)
+    if existed and cleaned.startswith("positions/"):
+        try:
+            existing_content = target.read_text(encoding="utf-8")
+            if _is_position_card_similar(existing_content, content):
+                return {
+                    "file_path": file_path,
+                    "status": "skipped",
+                    "reason": "no material change (>90% similar)",
+                }
+        except Exception:
+            pass  # Fall through to write
+
     target.write_text(content, encoding="utf-8")
 
     return {
@@ -430,7 +469,10 @@ async def execute_get_trade_history(input: dict) -> dict:
 
 async def execute_search_memory(input: dict) -> dict:
     """Search across all memory files for a keyword or phrase."""
-    query = input["query"].lower()
+    query = input.get("query")
+    if not query:
+        return {"error": "Missing required parameter 'query'. Provide a keyword or phrase to search for."}
+    query = query.lower()
     max_results = input.get("max_results", 20)
 
     MEMORY_DIR.mkdir(parents=True, exist_ok=True)
@@ -460,8 +502,13 @@ async def execute_search_memory(input: dict) -> dict:
 
 async def execute_append_memory(input: dict) -> dict:
     """Append content to a memory file without rewriting it."""
-    file_path = input["file_path"]
-    content = input["content"]
+    file_path = input.get("file_path")
+    if not file_path:
+        return {"error": "Missing required parameter 'file_path'. Provide the relative path to append to."}
+    content = input.get("content")
+    if not content:
+        return {"error": "Missing required parameter 'content'. Provide the text to append."}
+
     target = _safe_path(file_path)
 
     # Ensure parent directories exist
@@ -480,7 +527,9 @@ async def execute_append_memory(input: dict) -> dict:
 
 async def execute_delete_memory(input: dict) -> dict:
     """Delete a file from the memory bank (blocked for LOCKED and TIER-1 paths)."""
-    file_path = input["file_path"]
+    file_path = input.get("file_path")
+    if not file_path:
+        return {"error": "Missing required parameter 'file_path'. Provide the relative path to delete."}
     cleaned = Path(file_path).as_posix().lstrip("/")
 
     if cleaned.startswith(PERSONA_PREFIX):
@@ -499,7 +548,9 @@ async def execute_delete_memory(input: dict) -> dict:
 
 async def execute_write_persona_memory(input: dict) -> dict:
     """Write or update a file under persona/ — interactive use only."""
-    file_path = input["file_path"]
+    file_path = input.get("file_path")
+    if not file_path:
+        return {"error": "Missing required parameter 'file_path'. Provide the persona/ path (e.g. 'persona/goals.md')."}
     cleaned = Path(file_path).as_posix().lstrip("/")
 
     # Ensure the path is within persona/
@@ -511,7 +562,10 @@ async def execute_write_persona_memory(input: dict) -> dict:
             )
         }
 
-    content = input["content"]
+    content = input.get("content")
+    if not content:
+        return {"error": "Missing required parameter 'content'. Provide the full markdown content to write."}
+
     target = _safe_path(file_path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -546,6 +600,32 @@ async def execute_log_trade_outcome(input: dict) -> dict:
     is_win = pnl_dollars > 0
     today = datetime.now().strftime("%Y-%m-%d")
     results: list[str] = []
+
+    # Dedup check: skip if same ticker within ±3 days was already logged
+    try:
+        track_path_check = MEMORY_DIR / "track_record.md"
+        if track_path_check.exists():
+            existing_check = track_path_check.read_text(encoding="utf-8")
+            exit_dt = datetime.strptime(exit_date, "%Y-%m-%d")
+            # Check for same ticker logged within ±3 days
+            for line in existing_check.splitlines():
+                if f"| {ticker} |" not in line:
+                    continue
+                # Extract date from table row (first date column)
+                date_match = re.search(r'\| (\d{4}-\d{2}-\d{2}) \|', line)
+                if date_match:
+                    try:
+                        logged_dt = datetime.strptime(date_match.group(1), "%Y-%m-%d")
+                        if abs((exit_dt - logged_dt).days) <= 3:
+                            return {
+                                "ticker": ticker,
+                                "skipped": True,
+                                "reason": f"Trade {ticker} already logged on {date_match.group(1)} (within ±3 days of {exit_date}). No changes made.",
+                            }
+                    except ValueError:
+                        continue
+    except Exception:
+        pass
 
     # 1. Append to track_record.md
     try:
@@ -687,6 +767,51 @@ async def execute_log_trade_outcome(input: dict) -> dict:
         results.append(f"research/{ticker}_postmortem_{exit_date}.md written")
     except Exception as e:
         results.append(f"postmortem error: {e}")
+
+    # 5. Delete position card if it exists
+    try:
+        pos_card = MEMORY_DIR / "positions" / f"{ticker}.md"
+        if pos_card.exists():
+            pos_card.unlink()
+            results.append(f"positions/{ticker}.md deleted")
+    except Exception as e:
+        results.append(f"position card delete error: {e}")
+
+    # 6. Mark ticker as CLOSED in watchlist.md
+    try:
+        wl_path = MEMORY_DIR / "watchlist.md"
+        if wl_path.exists():
+            wl_text = wl_path.read_text(encoding="utf-8")
+            closed_marker = f"**STATUS: CLOSED {exit_date} | P&L: ${pnl_dollars:+.2f}**\n"
+            # Insert after header line matching **TICKER or ## TICKER
+            new_text = re.sub(
+                rf'(\*\*{re.escape(ticker)}[^\n]*\n)',
+                rf'\1{closed_marker}',
+                wl_text
+            )
+            if new_text == wl_text:
+                # Try ## TICKER pattern
+                new_text = re.sub(
+                    rf'(^##\s+{re.escape(ticker)}\b[^\n]*\n)',
+                    rf'\1{closed_marker}',
+                    wl_text,
+                    flags=re.MULTILINE
+                )
+            if new_text != wl_text:
+                wl_path.write_text(new_text, encoding="utf-8")
+                results.append(f"watchlist.md: marked {ticker} as CLOSED")
+    except Exception as e:
+        results.append(f"watchlist.md update error: {e}")
+
+    # 7. Append CLOSED note to session_state.md for next cycle awareness
+    try:
+        ss_path = MEMORY_DIR / "session_state.md"
+        closed_note = f"\nCLOSED: {ticker} on {exit_date} | P&L: ${pnl_dollars:+.2f} ({pnl_percent:+.1f}%)\n"
+        with open(ss_path, "a", encoding="utf-8") as f:
+            f.write(closed_note)
+        results.append("session_state.md: CLOSED note appended")
+    except Exception as e:
+        results.append(f"session_state.md update error: {e}")
 
     return {
         "ticker": ticker,

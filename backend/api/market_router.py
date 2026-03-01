@@ -73,6 +73,7 @@ class QuotesResponse(BaseModel):
 
     quotes: dict[str, QuoteResponse]
     count: int
+    error: str | None = None
 
 
 class WatchlistRequest(BaseModel):
@@ -381,10 +382,10 @@ async def get_watchlist_quotes(
     try:
         quotes = await quote_provider.get_quotes(watchlist.symbols)
     except ETradeOAuthError:
-        return {"quotes": {}, "auth_required": True, "error": "Broker authentication required"}
+        return QuotesResponse(quotes={}, count=0, error="Broker authentication required")
     except Exception as e:
         logger.error(f"Error fetching watchlist quotes: {e}")
-        return {"quotes": {}, "error": str(e)}
+        return QuotesResponse(quotes={}, count=0, error=str(e))
     return QuotesResponse(
         quotes={s: QuoteResponse.from_quote(q) for s, q in quotes.items()},
         count=len(quotes),

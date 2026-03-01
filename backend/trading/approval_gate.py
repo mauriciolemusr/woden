@@ -70,6 +70,28 @@ class ApprovalGate:
         self._mobile_forward = mobile_forward
 
     # ------------------------------------------------------------------
+    # Proposal TTL cleanup
+    # ------------------------------------------------------------------
+
+    _PROPOSAL_TTL_SECONDS = 15 * 60  # 15 minutes
+
+    def _sweep_stale_proposals(self) -> None:
+        """Auto-expire proposals older than TTL and clean up resolved ones."""
+        now = time.time()
+        stale_ids = []
+        for pid, p in self._proposals.items():
+            if p.status == "pending" and now - p.created_at > self._PROPOSAL_TTL_SECONDS:
+                p.status = "expired"
+                p._resolved.set()
+                stale_ids.append(pid)
+                logger.info(f"Approval gate: proposal {pid} auto-expired (TTL)")
+            elif p.status in ("approved", "rejected", "expired") and now - p.created_at > self._PROPOSAL_TTL_SECONDS:
+                stale_ids.append(pid)
+        for pid in stale_ids:
+            if self._proposals[pid].status != "pending":
+                del self._proposals[pid]
+
+    # ------------------------------------------------------------------
     # Core API
     # ------------------------------------------------------------------
 
@@ -85,6 +107,29 @@ class ApprovalGate:
         The dict includes an `_event` key (asyncio.Event) that the agent
         loop can await for resolution.
         """
+        # Sweep stale proposals on every create
+        self._sweep_stale_proposals()
+
+        # Dedup check: reject if similar proposal submitted recently
+        if tool_name in ("place_order", "place_option_order"):
+            try:
+                from backend.utils.deduplication import get_deduplicator
+                dedup = get_deduplicator()
+                symbol = tool_input.get("ticker") or tool_input.get("symbol") or ""
+                side = tool_input.get("action", "")
+                order_type = tool_input.get("order_type", "market")
+                quantity = int(tool_input.get("quantity", 0))
+                limit_price = tool_input.get("limit_price")
+                result = dedup.check(symbol, side, order_type, quantity, limit_price)
+                if result.is_duplicate:
+                    return {
+                        "status": "rejected",
+                        "reason": f"Duplicate proposal blocked: {result.reason}",
+                        "existing_proposal_id": result.existing_proposal_id,
+                    }
+            except Exception as e:
+                logger.debug(f"Dedup check failed (non-blocking): {e}")
+
         proposal_id = str(uuid.uuid4())
         now = time.time()
         expires_at = now + TRADE_APPROVAL_TIMEOUT_MINUTES * 60
@@ -97,6 +142,20 @@ class ApprovalGate:
             expires_at=expires_at,
         )
         self._proposals[proposal_id] = proposal
+
+        # Register with deduplicator after creation
+        if tool_name in ("place_order", "place_option_order"):
+            try:
+                from backend.utils.deduplication import get_deduplicator
+                dedup = get_deduplicator()
+                symbol = tool_input.get("ticker") or tool_input.get("symbol") or ""
+                side = tool_input.get("action", "")
+                order_type = tool_input.get("order_type", "market")
+                quantity = int(tool_input.get("quantity", 0))
+                limit_price = tool_input.get("limit_price")
+                dedup.register(proposal_id, symbol, side, order_type, quantity, limit_price)
+            except Exception:
+                pass
 
         logger.info(
             f"Approval gate: created proposal {proposal_id} "
@@ -113,15 +172,35 @@ class ApprovalGate:
                 self._mobile_forward_timer(proposal_id)
             )
 
+        # Flatten option-specific fields for frontend
+        is_option = "call_put" in tool_input
+        option_fields: dict[str, Any] = {}
+        if is_option:
+            ey = tool_input.get("expiry_year", "?")
+            em = tool_input.get("expiry_month", "?")
+            ed = tool_input.get("expiry_day", "?")
+            option_fields = {
+                "isOption": True,
+                "callPut": tool_input.get("call_put", ""),
+                "strikePrice": tool_input.get("strike_price"),
+                "expiry": (
+                    f"{ey}-{int(em):02d}-{int(ed):02d}"
+                    if isinstance(em, int) else f"{ey}-{em}-{ed}"
+                ),
+            }
+
         # Broadcast approval_required event via WebSocket
         event_payload = {
             "proposal_id": proposal_id,
             "tool_name": tool_name,
-            "order": tool_input,
+            "order": tool_input,           # keep nested for backward compat
             "message": _build_message(tool_input),
             "created_at": now,
             "expires_at": expires_at,
             "timeout_minutes": TRADE_APPROVAL_TIMEOUT_MINUTES,
+            # Flatten tool_input fields to top level so frontend can read directly
+            **tool_input,
+            **option_fields,
         }
         if self._broadcast:
             try:
@@ -203,6 +282,15 @@ class ApprovalGate:
         # Cancel pending mobile forward if UI responded first
         if proposal._mobile_timer and not proposal._mobile_timer.done():
             proposal._mobile_timer.cancel()
+
+        # Commit staged calibration prediction
+        try:
+            from backend.ml.calibration import commit_staged_prediction
+            symbol = proposal.tool_input.get("ticker") or proposal.tool_input.get("symbol") or ""
+            if symbol:
+                commit_staged_prediction(symbol)
+        except Exception as e:
+            logger.debug(f"Calibration commit skipped: {e}")
 
         logger.info(
             f"Approval gate: proposal {proposal_id} approved by {source}"
