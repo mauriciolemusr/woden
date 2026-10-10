@@ -92,6 +92,8 @@ def main() -> int:
             check = getattr(driver, "window_visible", None)
             if check is not None:
                 print(f"driver.window_visible() -> {check()}")
+                time.sleep(0.5)
+                print_windows("windows after driver.window_visible()", tree)
             else:
                 print("driver.window_visible: not present (no fix yet)")
             print(f"foreground window belongs to pid {winwin.foreground_pid()} (browser tree: {sorted(tree - {os.getpid()})[:6]}...)")
