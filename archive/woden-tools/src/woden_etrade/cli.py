@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         return partial.exit_code
     except ETradeError as error:
         watchdog.disarm()
-        output.write_error(error.name, error.reason)
+        output.write_error(error.name, error.reason, **error.extra)
         return error.exit_code
     except Exception as error:  # never print the message: it may hold a secret
         watchdog.disarm()

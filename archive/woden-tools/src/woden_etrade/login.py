@@ -41,6 +41,7 @@ from .errors import (
 #   role:<role>  a regular expression, matched against the accessible name
 #   text         a regular expression, matched against the visible text
 # Regular expressions are case-insensitive.
+ERROR_TEXT = r"(invalid|incorrect).{0,40}(user|password|id)|does not match|unable to log"
 SELECTORS: dict[str, list[tuple[str, str]]] = {
     "username": [
         ("css", "input[name='USER']"),
@@ -58,10 +59,12 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("role:button", r"log ?(on|in)|sign ?in"),
         ("css", "input[type='submit']"),
     ],
-    # The text of a failed log on. Checked only while the log on form is shown.
+    # The text of a failed log on. It counts only after the submit (the flow decides).
+    # An empty or unrelated error or alert element is not an error: only text that
+    # matches ERROR_TEXT counts, in any element or in an alert element.
     "login_error": [
-        ("css", ".error, .errorMessage, [role='alert']"),
-        ("text", r"(invalid|incorrect).{0,40}(user|password|id)|does not match|unable to log"),
+        ("text", ERROR_TEXT),
+        ("css", f"[role='alert']:text-matches(\"{ERROR_TEXT}\", \"i\")"),
     ],
     # A second factor: a code field, or words that name it.
     "twofa": [
@@ -74,7 +77,8 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("css", "button:has-text('Accept')"),
         ("text", r"^accept$"),
     ],
-    # Where the verifier shows. Old flows show it in an <input> value.
+    # Where the verifier shows. Old flows show it in an <input> value. The driver
+    # looks here only after the Accept click (these candidates are wide).
     "verifier": [
         ("css", "input#verifierCode, input[name='verifier'], input[name='oauth_verifier']"),
         ("css", "input[type='text'][readonly]"),
@@ -101,8 +105,12 @@ LOGOUT_URLS = [
 VERIFIER_FORMAT = re.compile(r"^[A-Za-z0-9]{4,8}$")
 POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
-MAX_RELOGIN_POLLS = 12  # the log on form is still there after submit: wait 6 s, then fail
+MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
 MAX_ACCEPT_POLLS = 20  # Accept was clicked but the page did not move on: wait 10 s, then fail
+FORM_STILL_SHOWN = (
+    f"login form still shown {MAX_RELOGIN_POLLS * POLL_SECONDS:g} s after submit "
+    "(rejected or page changed)"
+)
 TWOFA_HINT = "2FA needed: approve the E*TRADE login on your phone or in the browser window"
 
 # page states
@@ -117,14 +125,23 @@ UNKNOWN = "unknown"  # a page the driver does not know (or still loading)
 class PageDriver(Protocol):
     """What the flow needs from a browser. Nothing else may reach the browser."""
 
+    accept_clicked: bool  # the flow sets it to True after a successful `click_accept`
+
     def open(self, url: str) -> None:
         """Go to the URL."""
 
     def state(self) -> str:
-        """One of LOGIN, BAD_LOGIN, TWOFA, ACCEPT, VERIFIER, UNKNOWN. Must not wait long."""
+        """One of LOGIN, BAD_LOGIN, TWOFA, ACCEPT, VERIFIER, UNKNOWN. Must not wait long.
 
-    def sign_in(self, username: str, password: str) -> None:
-        """Type both values with real key events and submit. Raise LoginFailed if no form."""
+        Never VERIFIER while `accept_clicked` is False. A visible password field is
+        LOGIN or BAD_LOGIN, whatever else the page shows.
+        """
+
+    def type_credentials(self, username: str, password: str) -> None:
+        """Type both values with real key events. Raise LoginFailed if no form."""
+
+    def submit(self) -> None:
+        """Click the log on button (or press Enter)."""
 
     def click_accept(self) -> bool:
         """Click Accept. False if there is no Accept button."""
@@ -135,14 +152,48 @@ class PageDriver(Protocol):
     def log_out(self) -> None:
         """End the E*TRADE web session. Raise if it cannot."""
 
-    def save_debug(self, folder: Path) -> None:
-        """Save a screenshot and the page host and title. Never on the verifier page."""
+    def save_debug(self, folder: Path, trace: "Trace") -> None:
+        """Save the debug note. Save a screenshot only while `accept_clicked` is False."""
 
     def close(self) -> None:
         """Close the browser and every process it started. Must not raise."""
 
 
 DriverFactory = Callable[[str, bool, Path, float], PageDriver]
+
+
+class Trace:
+    """Facts about a run: the steps that ran and the last page states. No page text."""
+
+    MAX_STATES = 10
+
+    def __init__(self) -> None:
+        self.steps: list[str] = []
+        self.states: list[str] = []
+
+    def step(self, name: str) -> None:
+        if name not in self.steps:
+            self.steps.append(name)
+
+    def seen(self, state: str) -> None:
+        if not self.states or self.states[-1] != state:  # one entry per change
+            self.states.append(state)
+            del self.states[: -self.MAX_STATES]
+
+
+def debug_note(
+    host: str, title: str, trace: Trace, matched: dict[str, tuple[str, str]], screenshot: str
+) -> str:
+    """The text of the debug note. Facts only: `matched` holds table entries, never page text."""
+    lines = [
+        f"host: {host}",
+        f"title: {secrets.scrub(' '.join(title.split()))}",
+        f"screenshot: {screenshot}",
+        f"states: {', '.join(trace.states) or '-'}",
+        f"steps: {', '.join(trace.steps) or '-'}",
+    ]
+    lines += [f"matched {key}: {kind} {value}" for key, (kind, value) in matched.items()]
+    return "\n".join(lines) + "\n"
 
 
 # ---- the flow --------------------------------------------------------------
@@ -169,35 +220,55 @@ def run_flow(
     *,
     headed: bool,
     deadline: Deadline,
+    trace: Trace | None = None,
 ) -> str:
-    """Drive the page from the authorize URL to the verifier. Return the verifier."""
+    """Drive the page from the authorize URL to the verifier. Return the verifier.
+
+    The credential is typed and submitted at most one time. A login error counts
+    only after the submit, and only when it shows on 2 polls in a row. If an error
+    candidate was visible before the submit (static text), it never counts that way:
+    only the slow "form still shown" path can fail.
+    """
+    trace = trace if trace is not None else Trace()
     timeout = deadline.seconds
-    submitted = accepted = hinted = False
-    relogin = unknown = accept_polls = accept_missing = 0
+    submitted = accepted = hinted = error_before = False
+    relogin = bad_polls = unknown = accept_polls = accept_missing = 0
     waiting_2fa = False
     driver.open(authorize_url)
+    trace.step("opened")
     while True:
         try:
             deadline.check()
         except DeadlineExceeded:
             raise _fail_on_deadline(timeout, waiting_2fa) from None
         state = driver.state()
+        trace.seen(state)
         waiting_2fa = state == TWOFA
         if state == VERIFIER and not accepted:
             state = UNKNOWN  # a text field on an earlier page can look like a verifier
+        if state != BAD_LOGIN:
+            bad_polls = 0
         if state == VERIFIER:
             return valid_verifier(driver.read_verifier())
-        if state == BAD_LOGIN:
-            raise LoginFailed("E*TRADE rejected the username or password")
-        if state == LOGIN:
-            if not submitted:
-                driver.sign_in(username, password)
+        if state in (LOGIN, BAD_LOGIN):
+            if not submitted:  # an error shown before the submit is not an error
+                if state == BAD_LOGIN:
+                    error_before = True  # static text: BAD_LOGIN cannot prove a rejection later
+                    trace.step("error_text_before_submit")
+                driver.type_credentials(username, password)
+                trace.step("typed")
+                driver.submit()
                 submitted = True
+                trace.step("submitted")
             else:
                 relogin += 1
-                if relogin > MAX_RELOGIN_POLLS:
+                bad_polls += 1 if state == BAD_LOGIN and not error_before else 0
+                if bad_polls >= 2:
                     raise LoginFailed("E*TRADE rejected the username or password")
+                if relogin > MAX_RELOGIN_POLLS:
+                    raise LoginFailed(FORM_STILL_SHOWN)
         elif state == TWOFA:
+            trace.step("twofa_seen")
             if not headed:
                 raise LoginFailed("2FA needed: run `woden-etrade login --headed` one time")
             if not hinted:
@@ -208,6 +279,8 @@ def run_flow(
             if not accepted:
                 if driver.click_accept():
                     accepted = True
+                    driver.accept_clicked = True
+                    trace.step("accept_clicked")
                 else:  # the page may still be loading or on its way to the log on form
                     accept_missing += 1
                     if accept_missing > MAX_ACCEPT_POLLS:
@@ -280,13 +353,18 @@ def run(
     driver_factory: DriverFactory,
 ) -> api.Result:
     """The `login` command. Returns the envelope data; raises ETradeError on failure."""
+    trace = Trace()
     try:
-        return _run(headed, force, browser, debug, deadline, driver_factory)
+        return _run(headed, force, browser, debug, deadline, driver_factory, trace)
     except DeadlineExceeded:
-        raise LoginFailed(f"timeout after {deadline.seconds:g} s") from None
+        failure = LoginFailed(f"timeout after {deadline.seconds:g} s")
+    except LoginFailed as error:
+        failure = error
+    failure.extra["steps"] = list(trace.steps)  # a failure without --debug still says how far it went
+    raise failure from None
 
 
-def _run(headed, force, browser, debug, deadline, driver_factory) -> api.Result:
+def _run(headed, force, browser, debug, deadline, driver_factory, trace) -> api.Result:
     if not force:
         renewed = _renew_first(deadline)
         if renewed is not None:
@@ -306,14 +384,16 @@ def _run(headed, force, browser, debug, deadline, driver_factory) -> api.Result:
         except Exception:
             raise LoginFailed(f"browser could not start ({browser})") from None
         try:
-            verifier = run_flow(driver, url, username, password, headed=headed, deadline=deadline)
+            verifier = run_flow(
+                driver, url, username, password, headed=headed, deadline=deadline, trace=trace
+            )
         except ETradeError:
             if debug:
-                _save_debug(driver)
+                _save_debug(driver, trace)
             raise
         except Exception as error:  # a driver or browser error: say the class, never the text
             if debug:
-                _save_debug(driver)
+                _save_debug(driver, trace)
             raise LoginFailed(f"browser error ({type(error).__name__})") from None
         secrets.register(verifier)
         try:
@@ -326,9 +406,9 @@ def _run(headed, force, browser, debug, deadline, driver_factory) -> api.Result:
     return _result("browser", token, warnings)
 
 
-def _save_debug(driver: PageDriver) -> None:
+def _save_debug(driver: PageDriver, trace: Trace) -> None:
     try:
-        driver.save_debug(_debug_folder())
+        driver.save_debug(_debug_folder(), trace)
     except Exception:
         pass  # a debug file must never change the result
 

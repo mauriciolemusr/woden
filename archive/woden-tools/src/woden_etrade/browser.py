@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import procs, secrets
+from . import procs
 from .errors import LoginFailed
 from .login import (
     ACCEPT,
@@ -27,6 +27,8 @@ from .login import (
     UNKNOWN,
     VERIFIER,
     VERIFIER_FORMAT,
+    Trace,
+    debug_note,
 )
 
 ACTION_TIMEOUT_MS = 10_000  # one click, type or navigation
@@ -42,6 +44,8 @@ class PlaywrightDriver:
         self._pw = None
         self._context = None
         self._page = None
+        self.accept_clicked = False  # set by the flow; the verifier is only read after it
+        self.matched: dict[str, tuple[str, str]] = {}  # selector key -> table entry that matched
         try:
             from playwright.sync_api import sync_playwright
 
@@ -92,6 +96,7 @@ class PlaywrightDriver:
                 try:
                     element = self._locator(root, kind, value).first
                     if element.is_visible():
+                        self.matched[key] = (kind, value)  # a table entry, never page text
                         return element
                 except Exception:
                     continue
@@ -112,6 +117,7 @@ class PlaywrightDriver:
                         text = (text or "").strip()
                         if VERIFIER_FORMAT.fullmatch(text):
                             values.append(text)
+                            self.matched["verifier"] = (kind, value)
                 except Exception:
                     continue
         return values
@@ -122,19 +128,20 @@ class PlaywrightDriver:
         self._page.goto(url, wait_until="domcontentloaded", timeout=ACTION_TIMEOUT_MS)
 
     def state(self) -> str:
-        if self._visible("password"):
+        if self._visible("password"):  # a form wins over anything else on the page
             return BAD_LOGIN if self._visible("login_error") else LOGIN
         if self._visible("accept"):
             return ACCEPT
         if self._visible("twofa"):
             return TWOFA
-        if self._verifier_values():
+        # The verifier candidates are wide (any text field). Look only after Accept.
+        if self.accept_clicked and self._verifier_values():
             return VERIFIER
         if AUTHORIZE_PATH.search(urlsplit(self._page.url).path):
             return ACCEPT  # the authorize page without a known Accept button
         return UNKNOWN
 
-    def sign_in(self, username: str, password: str) -> None:
+    def type_credentials(self, username: str, password: str) -> None:
         user, secret = self._visible("username"), self._visible("password")
         if user is None or secret is None:
             raise LoginFailed("login form not found (page changed?)")
@@ -143,10 +150,15 @@ class PlaywrightDriver:
             field.press("Control+A")
             field.press("Delete")
             field.press_sequentially(text, delay=TYPE_DELAY_MS)  # real key events
-        submit = self._visible("submit")
-        if submit is not None:
-            submit.click()
+
+    def submit(self) -> None:
+        button = self._visible("submit")
+        if button is not None:
+            button.click()
         else:
+            secret = self._visible("password")
+            if secret is None:
+                raise LoginFailed("login form not found (page changed?)")
             secret.press("Enter")
         self._wait_load()
 
@@ -176,16 +188,15 @@ class PlaywrightDriver:
                 return
         raise RuntimeError("no logout link or URL worked")
 
-    def save_debug(self, folder: Path) -> None:
-        """Screenshot plus page host and title. Never on the verifier page, never HTML."""
+    def save_debug(self, folder: Path, trace: Trace) -> None:
+        """Debug note plus a screenshot. No screenshot after Accept (the verifier may show). Never HTML."""
         folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        on_verifier = bool(self._verifier_values())
         host = urlsplit(self._page.url).hostname or "?"
-        title = secrets.scrub(self._page.title())
-        note = f"host: {host}\ntitle: {title}\nscreenshot: {'skipped (verifier page)' if on_verifier else 'saved'}\n"
+        shot = "skipped (after Accept)" if self.accept_clicked else "saved"
+        note = debug_note(host, self._page.title(), trace, self.matched, shot)
         (folder / f"{stamp}.txt").write_text(note, encoding="utf-8")
-        if not on_verifier:
+        if not self.accept_clicked:
             self._page.screenshot(path=str(folder / f"{stamp}.png"))
 
     def close(self) -> None:

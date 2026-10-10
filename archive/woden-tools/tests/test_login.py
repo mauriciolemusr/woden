@@ -13,6 +13,7 @@ import pytest
 
 from woden_etrade import browser, cli, login
 from woden_etrade.deadline import Watchdog
+from woden_etrade.errors import LoginFailed
 from woden_etrade.login import ACCEPT, BAD_LOGIN, LOGIN, TWOFA, UNKNOWN, VERIFIER
 
 from conftest import ALL_FAKE_SECRETS, FAKE_CONSUMER_KEY, R, put_token, stored_token_json, text
@@ -22,6 +23,7 @@ FAKE_PASSWORD = "webpass_FAKE_01"
 FAKE_VERIFIER = "zQ7k2"
 WEB_SECRETS = (FAKE_USER, FAKE_PASSWORD, FAKE_VERIFIER, "REQTOK_FAKE_0001", "REQSEC_FAKE_0001")
 HAPPY = [LOGIN, ACCEPT, VERIFIER]
+MATCHED = {"password": ("css", "input[name='PASSWORD']"), "login_error": ("text", login.ERROR_TEXT)}
 
 SRC = pathlib.Path(login.__file__).parent
 
@@ -37,14 +39,19 @@ class FakeDriver:
         accept=True,
         logout_error=None,
         state_error=None,
+        type_error=None,
     ):
         self.states = list(states)
         self.verifier, self.accept = verifier, accept
         self.logout_error, self.state_error = logout_error, state_error
+        self.type_error = type_error
         self.events: list[str] = []
         self.signed_in: tuple[str, str] | None = None
         self.opened_url: str | None = None
         self.debug_folders: list = []
+        self.accept_clicked = False  # set by the flow
+        self.screenshots: list[bool] = []  # one entry per save_debug call
+        self.debug_notes: list[str] = []
 
     @property
     def closed(self):
@@ -59,9 +66,14 @@ class FakeDriver:
             raise self.state_error
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
-    def sign_in(self, username, password):
-        self.events.append("sign_in")
+    def type_credentials(self, username, password):
+        self.events.append("type")
+        if self.type_error:
+            raise self.type_error
         self.signed_in = (username, password)
+
+    def submit(self):
+        self.events.append("submit")
 
     def click_accept(self):
         self.events.append("accept")
@@ -75,8 +87,12 @@ class FakeDriver:
         if self.logout_error:
             raise self.logout_error
 
-    def save_debug(self, folder):
+    def save_debug(self, folder, trace):
         self.debug_folders.append(folder)
+        self.screenshots.append(not self.accept_clicked)
+        shot = "skipped (after Accept)" if self.accept_clicked else "saved"
+        title = f"Log on to E*TRADE {FAKE_USER}"  # a page title can hold a user name
+        self.debug_notes.append(login.debug_note("us.etrade.com", title, trace, MATCHED, shot))
 
     def close(self):
         self.events.append("close")
@@ -192,7 +208,7 @@ def test_happy_path_stores_token_logs_out_and_closes(login_run, oauth_routes, st
     assert out["ok"] is True and out["method"] == "browser" and out["warnings"] == []
     assert out["expiresAt"] == "2026-10-13T00:00:00-04:00"
     assert driver.signed_in == (FAKE_USER, FAKE_PASSWORD)
-    assert driver.events == ["open", "sign_in", "accept", "logout", "close"]  # logout before close
+    assert driver.events == ["open", "type", "submit", "accept", "logout", "close"]  # logout before close
     assert driver.opened_url.startswith("https://us.etrade.com/e/t/etws/authorize?")
     verifier_call = oauth_routes.calls[-1]
     assert f'oauth_verifier="{FAKE_VERIFIER}"' in verifier_call["headers"]["Authorization"]
@@ -214,6 +230,7 @@ def test_2fa_in_headless_is_exit_8(login_run, use):
         "ok": False,
         "error": "login_failed",
         "reason": "2FA needed: run `woden-etrade login --headed` one time",
+        "steps": ["opened", "typed", "submitted", "twofa_seen"],
     }
     assert driver.events[-2:] == ["logout", "close"]
 
@@ -246,11 +263,12 @@ def test_bad_credentials_is_exit_8(login_run, use):
     code, _, lines = login_run()
     assert code == 8
     assert last_error(lines)["reason"] == "E*TRADE rejected the username or password"
-    # the form comes back after submit and stays: the same reason
+    # the form comes back after submit and stays: the slow reason
     use(FakeDriver([LOGIN]))
     code, _, lines = login_run()
     assert code == 8
-    assert last_error(lines)["reason"] == "E*TRADE rejected the username or password"
+    assert last_error(lines)["reason"] == login.FORM_STILL_SHOWN
+    assert login.FORM_STILL_SHOWN == "login form still shown 15 s after submit (rejected or page changed)"
 
 
 def test_accept_not_found_is_exit_8(login_run, use):
@@ -290,7 +308,7 @@ def test_accept_race_recovers_when_the_page_is_still_loading(login_run, use):
     use(driver)
     code, out, lines = login_run()
     assert code == 0 and out["method"] == "browser" and lines == []
-    assert driver.events[:5] == ["open", "accept", "accept", "sign_in", "accept"]
+    assert driver.events[:6] == ["open", "accept", "accept", "type", "submit", "accept"]
 
 
 def test_verifier_before_accept_is_not_used(login_run, use, store):
@@ -300,6 +318,105 @@ def test_verifier_before_accept_is_not_used(login_run, use, store):
     assert code == 8 and last_error(lines)["reason"] == "page after login not recognised (page changed?)"
     assert "accept" not in driver.events and stored_token_json(store) is None
     assert driver.events[-2:] == ["logout", "close"]
+
+
+# ---- login error timing, steps, debug --------------------------------------
+
+
+def test_error_before_submit_does_not_fail_and_a_blip_after_submit_is_not_an_error(login_run, use):
+    # the error element is on the fresh page (BAD_LOGIN before the submit): type and submit anyway
+    driver = FakeDriver([BAD_LOGIN, BAD_LOGIN, LOGIN, BAD_LOGIN, ACCEPT, VERIFIER])
+    use(driver)
+    code, out, _ = login_run()
+    assert code == 0 and out["method"] == "browser"
+    # BAD_LOGIN after the submit needs 2 polls in a row: these were never in a row
+    assert driver.events[:3] == ["open", "type", "submit"]
+    use(FakeDriver([LOGIN, BAD_LOGIN, BAD_LOGIN, ACCEPT, VERIFIER]))
+    code, _, lines = login_run("--force")  # a token is stored now: skip the renew
+    assert code == 8
+    assert last_error(lines)["reason"] == "E*TRADE rejected the username or password"
+
+
+def test_error_text_before_submit_cannot_trigger_the_fast_rejection(login_run, use):
+    # static text matches the error regex on the fresh page and stays while the page works
+    driver = FakeDriver([BAD_LOGIN])
+    use(driver)
+    code, _, lines = login_run()
+    assert code == 8 and last_error(lines)["reason"] == login.FORM_STILL_SHOWN
+    assert last_error(lines)["steps"] == ["opened", "error_text_before_submit", "typed", "submitted"]
+    assert driver.events.count("type") == 1
+    # the page moves on after 2 s: no failure
+    use(FakeDriver([BAD_LOGIN] * 5 + [ACCEPT, VERIFIER]))
+    code, out, _ = login_run("--force")
+    assert code == 0 and out["method"] == "browser"
+
+
+def test_credential_is_typed_and_submitted_at_most_once(login_run, use):
+    for states in ([LOGIN], [BAD_LOGIN], [LOGIN, BAD_LOGIN, LOGIN, BAD_LOGIN, LOGIN]):
+        driver = FakeDriver(states)
+        use(driver)
+        code, _, _ = login_run()
+        assert code == 8, states
+        assert driver.events.count("type") == 1 and driver.events.count("submit") == 1, states
+
+
+def test_failure_before_the_submit_never_says_rejected(login_run, use):
+    use(FakeDriver([UNKNOWN]))
+    _, _, lines = login_run()
+    assert last_error(lines)["reason"] == "login form not found (page changed?)"
+    assert last_error(lines)["steps"] == ["opened"]
+    # an error text on a page with no fields to type into
+    missing = LoginFailed("login form not found (page changed?)")
+    driver = FakeDriver([BAD_LOGIN], type_error=missing)
+    use(driver)
+    _, _, lines = login_run()
+    assert last_error(lines)["reason"] == "login form not found (page changed?)"
+    assert last_error(lines)["steps"] == ["opened", "error_text_before_submit"]
+    assert "submit" not in driver.events
+
+
+def test_verifier_and_screenshot_wait_for_the_accept_click(tmp_path):
+    shots = []
+    page = SimpleNamespace(
+        url="https://us.etrade.com/login", title=lambda: "Log on", screenshot=lambda path: shots.append(path)
+    )
+    driver = browser.PlaywrightDriver.__new__(browser.PlaywrightDriver)
+    driver._page, driver.accept_clicked, driver.matched = page, False, {}
+    seen = {"password": True, "login_error": True}
+    driver._visible = lambda key: object() if seen.get(key) else None
+    driver._verifier_values = lambda: ["ab12C"]  # a look-alike: a filled text field
+    assert driver.state() == BAD_LOGIN  # the form wins over a verifier look-alike
+    seen.clear()
+    assert driver.state() == UNKNOWN  # before Accept, never VERIFIER
+    trace = login.Trace()
+    trace.step("opened")
+    driver.save_debug(tmp_path, trace)
+    assert len(shots) == 1 and "screenshot: saved" in next(tmp_path.glob("*.txt")).read_text()
+    driver.accept_clicked = True
+    assert driver.state() == VERIFIER
+    for old in tmp_path.glob("*"):
+        old.unlink()
+    shots.clear()
+    driver.save_debug(tmp_path, trace)
+    assert shots == [] and "skipped (after Accept)" in next(tmp_path.glob("*.txt")).read_text()
+
+
+def test_steps_and_debug_note_hold_facts_and_no_secret(login_run, use):
+    driver = FakeDriver([LOGIN, BAD_LOGIN])
+    use(driver)
+    _, _, lines = login_run("--debug")
+    assert last_error(lines)["steps"] == ["opened", "typed", "submitted"]
+    (note,) = driver.debug_notes
+    assert "host: us.etrade.com" in note and "title: Log on to E*TRADE" in note
+    assert "states: login, bad_login" in note and "steps: opened, typed, submitted" in note
+    assert "matched password: css input[name='PASSWORD']" in note
+    for secret in WEB_SECRETS:
+        assert secret not in note
+    assert "authorize" not in note and "oauth" not in note.lower()
+    # without --debug there is no note, but `steps` stays
+    use(FakeDriver([LOGIN, ACCEPT], accept=False))
+    _, _, lines = login_run()
+    assert last_error(lines)["steps"] == ["opened", "typed", "submitted"]
 
 
 # ---- exchange failure and clean up -----------------------------------------
