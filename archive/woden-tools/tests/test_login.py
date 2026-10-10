@@ -58,7 +58,6 @@ class FakeDriver:
         self.window_calls = 0
         self.send_code = send_code  # the "Send code" button shows
         self.code_field = code_field  # the SMS code field shows
-        self.raises: list[float] = []  # clock time of each raise_window call
         self.progress: list[tuple] = []  # (accept_clicked, seconds) per save_progress call
         self.count_calls = 0
         self.verifier, self.accept = verifier, accept
@@ -104,9 +103,6 @@ class FakeDriver:
     def window_visible(self):
         self.window_calls += 1
         return self.window
-
-    def raise_window(self):
-        self.raises.append(clock.monotonic())
 
     def click_send_code(self):
         self.events.append("send_code")
@@ -290,7 +286,7 @@ def test_2fa_in_headless_is_exit_8(login_run, use):
         "steps": ["opened", "typed", "submitted", "twofa_seen"],
     }
     assert driver.events[-2:] == ["logout", "close"]
-    assert "send_code" not in driver.events and driver.raises == []  # no SMS when nobody can type it
+    assert "send_code" not in driver.events  # no SMS when nobody can type it
 
 
 def test_2fa_in_headed_waits_then_continues(login_run, use, fake_clock):
@@ -331,22 +327,8 @@ def test_2fa_assist_never_clicks_send_code(assist_run, use):
     use(driver)
     code, out, lines = assist_run()
     assert code == 0 and out["method"] == "assist" and lines == [login.ASSIST_HINT]
-    assert "send_code" not in driver.events and driver.raises == []
+    assert "send_code" not in driver.events
     assert "type" not in driver.events and "submit" not in driver.events
-
-
-def test_2fa_raises_the_window_at_first_sight_and_every_30_s(login_run, use):
-    # 90 polls = 45 s of the 2FA step: a raise at 0 s and one at 30 s
-    driver = FakeDriver([LOGIN] + [TWOFA] * 90 + [ACCEPT, VERIFIER], send_code=False)
-    use(driver)
-    code, _, _ = login_run("--headed")
-    assert code == 0 and len(driver.raises) == 2
-    assert driver.raises[1] - driver.raises[0] >= login.RAISE_EVERY_SECONDS
-    # the window check at the start is not a 2FA raise: a run with no 2FA never raises
-    driver = FakeDriver()
-    use(driver)
-    login_run("--headed", "--force")
-    assert driver.raises == []
 
 
 def test_no_screenshot_once_the_sms_code_page_shows(login_run, use):
@@ -501,7 +483,7 @@ def test_verifier_and_screenshot_wait_for_the_accept_click(tmp_path):
     driver._page, driver.accept_clicked, driver.matched = page, False, {}
     seen = {"password": True, "login_error": True}
     driver._visible = lambda key: object() if seen.get(key) else None
-    driver._verifier_values = lambda: ["ab12C"]  # a look-alike: a filled text field
+    driver._find_verifier = lambda: "ab12C"  # a look-alike: a filled text field
     assert driver.state() == BAD_LOGIN  # the form wins over a verifier look-alike
     seen.clear()
     assert driver.state() == UNKNOWN  # before Accept, never VERIFIER
@@ -957,3 +939,148 @@ def test_process_tree_walk_finds_every_descendant_and_not_the_root():
     ]
     assert sorted(pid for pid, _ in procs.descendants(10, rows)) == [20, 21, 22, 23]
     assert procs.descendants(30, rows) == []
+
+
+# ---- the verifier page after Accept (round 2) ------------------------------------------------
+
+
+def stub_driver(**visible):
+    """A real driver with no browser. `_visible(key)` answers from `visible`."""
+    driver = browser.PlaywrightDriver.__new__(browser.PlaywrightDriver)
+    driver._page = SimpleNamespace(url="https://us.etrade.com/e/t/etws/authorize", title=lambda: "t")
+    driver.accept_clicked, driver.matched, driver._found = False, {}, None
+    driver._visible = lambda key: object() if visible.get(key) else None
+    return driver
+
+
+def test_verifier_page_that_matches_the_2fa_text_gives_the_verifier_after_accept():
+    # live run 5: the verifier page says "verification code", so the twofa text candidate matches
+    driver = stub_driver(twofa=True)
+    driver._find_verifier = lambda: "AB12C"
+    assert driver.state() == TWOFA  # before Accept: a 2FA step, the run waits for the human
+    driver.accept_clicked = True
+    assert driver.state() == VERIFIER and driver.read_verifier() == "AB12C"
+    # after Accept, no verifier and no code field: not a 2FA page, keep polling
+    driver._find_verifier = lambda: None
+    assert driver.state() == UNKNOWN
+    # after Accept, a code field and no verifier: a 2FA step
+    driver._visible = lambda key: object() if key in ("twofa", "twofa_code") else None
+    assert driver.state() == TWOFA
+
+
+def test_verifier_tiers_use_the_first_one_with_exactly_one_value():
+    driver = stub_driver()
+    calls = []
+
+    def tier(name, values):
+        def run():
+            calls.append(name)
+            return values
+
+        return run
+
+    driver._tier_input, driver._tier_leaf, driver._tier_text = (
+        tier("a", ["AB12C", "ZZ99Z"]),  # two different values: next tier
+        tier("b", ["QQ11Q", "QQ11Q"]),  # one distinct value: taken
+        tier("c", ["XX00X"]),
+    )
+    assert driver._find_verifier() == "QQ11Q" and calls == ["a", "b"]
+    driver._tier_leaf = tier("b", ["AB12C", "ZZ99Z"])
+    driver._tier_text = tier("c", [])
+    assert driver._find_verifier() is None  # no tier has exactly one: the state is UNKNOWN
+    # tier a: the narrow candidates keep the old wide format, any other field is strict
+    values = {"verifier": ["zQ7k2"], "verifier_input": ["AB12C", "ZZ99Z"]}
+    driver = stub_driver()
+    driver._input_values = lambda key, pattern: values[key]
+    assert driver._tier_input() == ["zQ7k2"]
+    values["verifier"] = []
+    assert driver._tier_input() == ["AB12C", "ZZ99Z"]
+
+
+def test_plain_text_code_is_read_by_the_leaf_and_the_body_tiers_and_trade_is_no_token():
+    text = "Verification code\nPlease enter this code in your application\nAB12C\nE*TRADE Securities"
+    assert set(login.tokens_in_text(text)) == {"AB12C"}  # repeats are fine: only distinct values count
+    for word in ("E*TRADE", "e*trade", "E*Trade"):
+        assert login.tokens_in_text(f"Your verification code: {word} Log off") == []
+    assert login.tokens_in_text("Verification code 123456 or AB12 or abcde") == []  # not strict tokens
+    assert login.tokens_in_text("code " + "x" * 120 + " AB12C") == []  # too far from the word
+    assert login.pick_one(login.tokens_in_text("code AB12C then ZZ99Z")) is None  # two values
+    assert login.pick_one(login.tokens_in_text("code AB12C then code AB12C")) == "AB12C"
+    # tier b: the own text of a leaf element, exactly a token; tier c: the body text
+    root = SimpleNamespace(
+        locator=lambda sel: SimpleNamespace(
+            all_inner_texts=lambda: ["Menu", "AB12C", " ", "Welcome back"],
+            inner_text=lambda timeout=None: text,
+        )
+    )
+    driver = stub_driver()
+    driver._roots = lambda: [root]
+    assert driver._tier_leaf() == ["AB12C"] and set(driver._tier_text()) == {"AB12C"}
+    assert driver._find_verifier() == "AB12C"
+    # the leaf rule excludes links, buttons and page chrome
+    for tag in ("a", "button", "nav", "header", "footer", "select", "label"):
+        assert f"{tag} *" in browser.LEAF_TEXT
+
+
+def test_failed_run_after_accept_saves_the_page_shape_with_no_text_and_no_value(tmp_path):
+    secret_text, secret_value = "AB12C", "zz9Z9"
+
+    class Element:
+        def __init__(self, text, **attrs):
+            self.text, self.attrs = text, attrs
+
+        def inner_text(self, timeout=None):
+            return self.text
+
+        input_value = inner_text
+
+        def get_attribute(self, name, timeout=None):
+            return self.attrs.get(name)
+
+    pages = {
+        "div:visible:not(:has(*))": [Element(secret_text, id="codeBox", **{"class": "c " + "x" * 80})],
+        "input:visible": [Element(secret_value, name="verifier")],
+    }
+    root = SimpleNamespace(
+        locator=lambda sel: SimpleNamespace(all=lambda: pages.get(sel, []))
+    )
+    driver = stub_driver()
+    driver._roots = lambda: [root]
+    driver._page.screenshot = lambda path: pytest.fail("no screenshot after Accept")
+    driver.accept_clicked = True
+    trace = login.Trace()
+    driver.save_debug(tmp_path, trace)  # the run did not fail: no structure
+    assert "element:" not in next(tmp_path.glob("*.txt")).read_text()
+    trace.failed = True
+    driver.save_debug(tmp_path, trace)
+    note = next(tmp_path.glob("*.txt")).read_text()
+    assert f"element: div id=codeBox name= class=c {'x' * 38} length=5 shape=AA99A" in note
+    assert "element: input id= name=verifier class= length=5 shape=AA9A9" in note
+    assert secret_text not in note and secret_value not in note and "screenshot: skipped (after Accept)" in note
+    assert login.shape_of("Ab-1 xyz 0123456789") == "AA-9-AAA-999" and len(login.shape_of("a" * 30)) == 12
+    assert len(login.structure_line("div", "i" * 60, "n", "c", 3, "A" * 20).split()[2]) == 3 + 40
+
+
+def test_the_verifier_gets_30_s_after_accept_then_fails(login_run, use, fake_clock):
+    driver = FakeDriver([LOGIN, ACCEPT] + [UNKNOWN] * 50 + [VERIFIER])  # the page shows it at 25 s
+    use(driver)
+    code, out, lines = login_run()
+    assert code == 0 and out["method"] == "browser" and sum(fake_clock.sleeps) >= 25
+    use(FakeDriver([LOGIN, ACCEPT, UNKNOWN]))
+    before = sum(fake_clock.sleeps)
+    code, _, lines = login_run("--force")
+    assert code == 8 and last_error(lines)["reason"] == "verifier not found on page"
+    assert 29 <= sum(fake_clock.sleeps) - before < 40  # about 30 s
+    use(FakeDriver([LOGIN, ACCEPT, ACCEPT], accept=True))
+    code, _, lines = login_run("--force")
+    assert code == 8 and last_error(lines)["reason"] == "verifier not found on page"
+
+
+def test_failed_run_after_accept_with_debug_keeps_the_verifier_and_the_screenshot_out(login_run, use):
+    driver = FakeDriver([LOGIN, ACCEPT, UNKNOWN])
+    use(driver)
+    code, _, lines = login_run("--debug")
+    assert code == 8 and last_error(lines)["steps"] == ["opened", "typed", "submitted", "accept_clicked"]
+    (note,) = driver.debug_notes
+    assert driver.screenshots == [False] and "screenshot: skipped (after Accept)" in note
+    assert FAKE_VERIFIER not in note and FAKE_VERIFIER not in "\n".join(lines)

@@ -167,10 +167,16 @@ Steps:
    - **Headed:** the tool clicks "Send code" **one time** per run (step `send_code_clicked`; `send_code` in `SELECTORS`). It never clicks "Resend code". Assist mode never clicks it.
    - **The tool never types the SMS code and never clicks "Submit" on page B. It does not change the "save this device" choice. You do.**
    - **Hint** (stderr, one line, once). Button clicked: `2FA: E*TRADE sent an SMS code to your phone. Type the 6-digit code in the browser window, keep 'Yes, save this device', then click Submit.` Button not found: `2FA: in the browser window click 'Send code', type the 6-digit SMS code, keep 'Yes, save this device', then click Submit.`
-   - **Window.** When the 2FA step is first seen, the tool raises the browser window above the other windows (the same force-show as the window check). It does it again every 30 s while the 2FA step stays. It sends no click and no key, so it does not take the typing from the code field.
+   - **Window.** The tool raises the window one time, at the start (the window check). It does not raise it again at the 2FA step.
+   - **"Save this device".** The tool does not touch it. It stays as E*TRADE sets it (default: yes).
    - **Deadline.** If you do not enter the code before the timeout: reason `2FA: SMS code not entered in the browser window before the timeout of N s`.
    - **Debug.** After "Send code" is clicked (or when the code field shows), `--debug` takes no more progress screenshots and no final screenshot, because a screenshot could show the code. The note says `screenshot: skipped (2FA code page)`. Screenshots of page A are fine.
-7. **Accept and verifier.** The tool clicks Accept. Only after that click does it look for the verifier (the verifier selectors are wide and can match a text field on an earlier page). It reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
+7. **Accept and verifier.** The tool clicks Accept. Only after that click does it look for the verifier. The verifier page can use the words "verification code", so after Accept the verifier check wins over the 2FA check. After Accept, a page with no verifier and no code field is never a 2FA page: the tool keeps polling. The tool reads the verifier in tiers. The format is `^[A-Z0-9]{5}$`, except for the narrow candidates of tier a. A tier counts only when it gives exactly **one** distinct value. With two or more values the tool goes to the next tier. If no tier gives one value, the page is not known yet.
+   - **Tier a, an `<input>` or `<textarea>` value.** First the narrow candidates (`input#verifierCode`, `name=verifier`, `name=oauth_verifier`; 4 to 8 letters or digits). Then any text field that is not a 2FA code field (`verifier_input` in `SELECTORS`).
+   - **Tier b, a plain-text element.** A visible element with no child element, outside `a`, `button`, `nav`, `header`, `footer`, `select` and `label`. Its own trimmed text must be the token.
+   - **Tier c, the visible body text.** A token that follows the word code, verifier or verification within 100 characters. The text "E*TRADE" (any case) is removed first, so "TRADE" is never a token.
+   - **Wait.** After Accept the tool waits up to 30 s for the verifier. Then it fails with `verifier not found on page`.
+   Then it calls `/oauth/access_token`. The core stores the token.
 8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
 
 Success (stdout, exit 0). `method` is `browser`, `assist` or `renew`. The two keys are at the top level and also in `data`:
@@ -185,7 +191,7 @@ The output never holds the token, the verifier, the user name, the password or t
 
 - Launch: `launch_persistent_context` with the installed Edge and the dedicated profile `var/browser-profile/`. Arguments: `--no-first-run`, `--no-default-browser-check`, `--disable-blink-features=AutomationControlled`. Playwright's default `--enable-automation` is dropped (`ignore_default_args`). Headed adds `--window-position=80,80` and `--window-size=1280,900`. No other stealth code, no script injection, no user-agent change.
 - **Window check (headed and assist).** Before the tool opens E*TRADE, it forces the browser windows to show (restore, move to the primary monitor, bring to the top, foreground on a best-effort basis) and checks them with win32: visible, not minimized, on a monitor. Step `window_visible` in `steps`. If no window passes, exit 8, reason `browser window is not visible on the desktop (start the command from your own PowerShell)`. Nothing was opened and nothing was typed.
-- A window can be visible and still behind other windows. The tool raises it to the top, but Windows may refuse the keyboard focus for a process that a background agent started.
+- A window can be visible and still behind other windows. The tool raises it to the top one time, at the start, but Windows may refuse the keyboard focus for a process that a background agent started.
 - Proof: `uv run python scripts/proof_window_visible.py` prints the session id, window station and desktop, STARTUPINFO flags, job membership and each browser window. It exits 0 only if a window is visible, not minimized and on a monitor.
 - **If the window does not show when an agent starts the command, run it yourself:** `powershell -File scripts/run3.ps1`. It changes to the repo root, runs `uv run woden-etrade login --headed --debug`, and prints the exit code and the last stderr line only.
 
@@ -216,7 +222,7 @@ What the tool does:
 - It **types nothing and submits nothing**. It does not read the web credential from the Credential Manager (the credential does not need to exist).
 - It waits while the page is the log on form, a log on error, a 2FA step or a page it does not know. Only the deadline ends the wait.
 - When an Accept button shows, the tool clicks it. If the page has no Accept button the tool can click, you click Accept yourself.
-- After the Accept click it reads the verifier. If you clicked Accept, the tool takes a verifier only when it has exactly 5 characters (capital letters or digits) and the same value shows on 4 polls in a row (2 s). A 6-digit 2FA code is never taken.
+- After the Accept click it reads the verifier with the same tiers as the automatic flow (step 7). If you clicked Accept, the tool takes a verifier only when it has exactly 5 characters (capital letters or digits) and the same value shows on 4 polls in a row (2 s). A 6-digit 2FA code is never taken.
 - It exchanges the verifier, stores the token, logs out of the web session and closes the browser. The envelope has `"method": "assist"`.
 
 What you do:
@@ -258,7 +264,7 @@ Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` l
 | ``2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window`` | a headless run met the 2FA step. It sends no SMS |
 | `2FA: SMS code not entered in the browser window before the timeout of N s` | a headed run waited in the 2FA step until the deadline |
 | `Accept button not found` | the authorize page has no Accept button |
-| `verifier not found on page` | no 4 to 8 character verifier after Accept |
+| `verifier not found on page` | no single verifier on the page 30 s after the Accept click |
 | `page after login not recognised (page changed?)` | a page the table does not know |
 | `token exchange failed: ...` | E*TRADE rejected the verifier, or the reply was bad |
 | `browser could not start (msedge)` | the browser is not installed, or Playwright failed |
@@ -281,6 +287,8 @@ E*TRADE changes its pages without notice (note 22, section 6.6). All selectors a
 - `steps`: the steps that ran (same names as in the stderr line);
 - `busy seconds`: how long the page was busy after the submit (only if it was);
 - `matched <key>: <kind> <value>`: for each selector key, the `SELECTORS` table entry that matched. It is a table entry, never page text and never a field value. Keys: `username`, `password` (step `typed`), `submit` (`submitted`), `twofa` (`twofa_seen`), `send_code` (`send_code_clicked`), `accept` (`accept_clicked`), `login_error`, `verifier`.
+
+**Page structure after Accept.** If a run fails after the Accept click, the note also holds up to 60 lines `element: <tag> id=<id> name=<name> class=<class> length=<n> shape=<shape>` for the visible elements with no child element and for the `input` and `textarea` fields. `id`, `name` and `class` are cut to 40 characters. `length` is the length of the text or value. `shape` has at most 12 characters: a letter is `A`, a digit is `9`, any other character is `-`. **It holds no text and no value**, so the verifier never reaches a file. Use it to fix the `SELECTORS` table or the tiers after one failed run.
 
 **Progress screenshots.** With `--debug`, between the submit and the Accept click (and before the SMS code page shows), the tool also saves a screenshot every 10 s: `<stamp>-s<NN>.png`, NN = seconds after the submit. It never saves one after Accept and never in assist mode. At most 12 files per run: 10 progress screenshots, the note and the final screenshot (the three share one `<stamp>`).
 

@@ -41,6 +41,7 @@ from .errors import (
 #   role:<role>  a regular expression, matched against the accessible name
 #   text         a regular expression, matched against the visible text
 # Regular expressions are case-insensitive.
+NOT_CODE_FIELD = ":not([name*='otp' i]):not([name*='securityCode' i]):not([name*='passcode' i])"
 ERROR_TEXT = r"(invalid|incorrect).{0,40}(user|password|id)|does not match|unable to log"
 SELECTORS: dict[str, list[tuple[str, str]]] = {
     "username": [
@@ -90,12 +91,15 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("css", "button:has-text('Accept')"),
         ("text", r"^accept$"),
     ],
-    # Where the verifier shows. Old flows show it in an <input> value. The driver
-    # looks here only after the Accept click (these candidates are wide).
+    # Where the verifier shows. The driver looks here only after the Accept click.
+    # Tier a, narrow: the names and ids of an old flow. Any value of the wide format counts.
     "verifier": [
         ("css", "input#verifierCode, input[name='verifier'], input[name='oauth_verifier']"),
-        ("css", "input[type='text'][readonly]"),
-        ("css", "input[type='text']"),
+    ],
+    # Tier a, any text field (not a 2FA code field): only the strict format counts.
+    "verifier_input": [
+        ("css", "input[type='text'][readonly], textarea[readonly]"),
+        ("css", f"input[type='text']{NOT_CODE_FIELD}, input:not([type]){NOT_CODE_FIELD}, textarea"),
     ],
     # The page is busy after the submit: a spinner or a progress element. The driver counts
     # it only with the log on form still shown. The candidates are wide on purpose.
@@ -128,10 +132,17 @@ VERIFIER_FORMAT = re.compile(r"^[A-Za-z0-9]{4,8}$")
 # Assist, human-clicked Accept: the strict format. The E*TRADE verifier has 5 characters.
 # A 2FA code (6 digits) or a lower case word is not taken.
 HAND_VERIFIER_FORMAT = re.compile(r"^[A-Z0-9]{5}$")
+VERIFIER_STRICT = HAND_VERIFIER_FORMAT  # the format of every tier except the narrow input candidates
+# Tier c: a strict token that follows one of these words within WORD_WINDOW characters.
+VERIFIER_WORDS = re.compile(r"code|verifier|verification", re.IGNORECASE)
+STRICT_TOKEN = re.compile(r"(?<![A-Za-z0-9])[A-Z0-9]{5}(?![A-Za-z0-9])")
+WORD_WINDOW = 100
+BRAND = re.compile(r"E\*TRADE", re.IGNORECASE)  # "TRADE" must never be a token
 POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
 MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
-MAX_ACCEPT_POLLS = 20  # Accept was clicked but the page did not move on: wait 10 s, then fail
+MAX_ACCEPT_POLLS = 20  # no Accept button on the Accept page: wait 10 s, then fail
+MAX_VERIFIER_POLLS = 60  # after the Accept click: wait 30 s for the verifier, then fail
 MAX_BUSY_SECONDS = 90.0  # busy after the submit (disabled button or spinner): wait this long
 BUSY_TOO_LONG = (
     f"login still processing {MAX_BUSY_SECONDS:g} s after submit "
@@ -158,7 +169,6 @@ TWOFA_HEADLESS = (
     "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window"
 )
 MAX_SEND_CODE_POLLS = 6  # the tool looks for "Send code" on this many 2FA polls (3 s), then stops
-RAISE_EVERY_SECONDS = 30.0  # headed 2FA: show the window above the others this often
 SHOT_SKIPPED_CODE = "skipped (2FA code page)"
 ASSIST_HINT = "assist: log on by hand in the browser window; do not close it"
 ASSIST_CLOSED = "assist: the browser window was closed"
@@ -209,9 +219,6 @@ class PageDriver(Protocol):
 
     def window_visible(self) -> bool:
         """Headed only: show the browser window and say if it is visible on the desktop."""
-
-    def raise_window(self) -> None:
-        """Headed only: show the window above the others again. No click, no key."""
 
     def click_send_code(self) -> bool:
         """Click the "Send code" button of the 2FA page. False if there is none. Never clicks
@@ -282,6 +289,8 @@ class Trace:
         self.counts: dict[str, dict[str, list[int]]] = {}  # assist: "login" / "accept" -> counts
         self.busy_seconds = 0.0  # time the page was busy after the submit
         self.code_page = False  # the SMS code page is (or was) shown: no screenshot of it
+        self.failed = False  # the run failed (set before the debug note is saved)
+        self.structure: list[str] = []  # note lines: the page shape after Accept, no content
 
     def step(self, name: str) -> None:
         if name not in self.steps:
@@ -329,6 +338,7 @@ def debug_note(
     if trace.busy_seconds:
         lines.append(f"busy seconds: {trace.busy_seconds:.1f}")
     lines += [f"matched {key}: {kind} {value}" for key, (kind, value) in matched.items()]
+    lines += trace.structure
     if trace.assist:
         lines += _assist_lines(trace)
     return "\n".join(lines) + "\n"
@@ -354,6 +364,37 @@ def _assist_lines(trace: Trace) -> list[str]:
 
 
 # ---- the flow --------------------------------------------------------------
+
+
+def pick_one(values) -> str | None:
+    """The value, if there is exactly one distinct value. Otherwise None."""
+    distinct = set(values)
+    return next(iter(distinct)) if len(distinct) == 1 else None
+
+
+def tokens_in_text(text: str) -> list[str]:
+    """Tier c: strict tokens that follow a word like code, verifier or verification within
+    WORD_WINDOW characters. "E*TRADE" is removed first."""
+    text = BRAND.sub(" ", text)
+    found: list[str] = []
+    for word in VERIFIER_WORDS.finditer(text):
+        found += STRICT_TOKEN.findall(text[word.end() : word.end() + WORD_WINDOW])
+    return found
+
+
+def shape_of(text: str) -> str:
+    """A letter is `A`, a digit is `9`, any other character is `-`. At most 12 characters."""
+    return "".join("A" if c.isalpha() else "9" if c.isdigit() else "-" for c in text[:12])
+
+
+def structure_line(tag: str, ident: str, name: str, css: str, length: int, shape: str) -> str:
+    """One note line about one element: names and a length, never its text or value."""
+
+    def cut(value: str) -> str:
+        return " ".join((value or "").split())[:40]
+
+    line = f"element: {cut(tag)} id={cut(ident)} name={cut(name)} class={cut(css)} length={length} shape={shape[:12]}"
+    return secrets.scrub(line)
 
 
 def valid_verifier(value: str | None) -> str:
@@ -383,7 +424,7 @@ def run_flow(
     """Drive the page from the authorize URL to the verifier. Return the verifier.
 
     The tool never types the SMS code and never clicks Submit on the code page. In a
-    headed run it clicks "Send code" one time and raises the window; the human does the rest.
+    headed run it clicks "Send code" one time; the human does the rest.
     The credential is typed and submitted at most one time. A login error counts
     only after the submit, and only when it shows on 2 polls in a row. If an error
     candidate was visible before the submit (static text), it never counts that way:
@@ -400,7 +441,6 @@ def run_flow(
     relogin = bad_polls = unknown = accept_polls = accept_missing = shots = 0
     waiting_2fa = was_busy = send_clicked = False
     twofa_polls = 0
-    last_raise: float | None = None
     submit_at = last_poll = 0.0
     busy_total = 0.0
     driver.open(authorize_url)
@@ -418,9 +458,7 @@ def run_flow(
         state = driver.state()
         trace.seen(state)
         waiting_2fa = state == TWOFA
-        if not waiting_2fa:
-            last_raise = None  # the next 2FA step raises the window again
-        elif not trace.code_page and driver.code_field_visible():
+        if waiting_2fa and not trace.code_page and driver.code_field_visible():
             trace.code_page = True  # a typed code can show: no more screenshots
         if state == VERIFIER and not accepted:
             state = UNKNOWN  # a text field on an earlier page can look like a verifier
@@ -470,9 +508,6 @@ def run_flow(
             if not headed:
                 raise LoginFailed(TWOFA_HEADLESS)  # nobody can type the SMS code: send none
             twofa_polls += 1
-            if last_raise is None or now - last_raise >= RAISE_EVERY_SECONDS:
-                last_raise = now
-                _raise_window(driver)
             if not send_clicked and twofa_polls <= MAX_SEND_CODE_POLLS and not trace.code_page:
                 if driver.click_send_code():  # one time in the run; the human types the code
                     send_clicked = trace.code_page = True
@@ -493,13 +528,13 @@ def run_flow(
                         raise LoginFailed("Accept button not found")
             else:
                 accept_polls += 1
-                if accept_polls > MAX_ACCEPT_POLLS:
+                if accept_polls > MAX_VERIFIER_POLLS:
                     raise LoginFailed("verifier not found on page")
         else:
             unknown += 1
-            if unknown > MAX_UNKNOWN_POLLS:
-                if accepted:
-                    raise LoginFailed("verifier not found on page")
+            if accepted and unknown > MAX_VERIFIER_POLLS:
+                raise LoginFailed("verifier not found on page")
+            if not accepted and unknown > MAX_UNKNOWN_POLLS:
                 if submitted:
                     raise LoginFailed("page after login not recognised (page changed?)")
                 raise LoginFailed("login form not found (page changed?)")
@@ -507,13 +542,6 @@ def run_flow(
             deadline.sleep(POLL_SECONDS)
         except DeadlineExceeded:
             raise _fail_on_deadline(timeout, waiting_2fa) from None
-
-
-def _raise_window(driver: PageDriver) -> None:
-    try:
-        driver.raise_window()
-    except Exception:
-        pass  # a window that cannot be raised must not end the run
 
 
 def _assist_look(driver: AssistDriver, trace: Trace) -> tuple[str, str]:
@@ -710,10 +738,12 @@ def _run(headed, force, browser, debug, deadline, driver_factory, trace, assist)
                     debug_folder=_debug_folder() if debug else None,
                 )
         except ETradeError:
+            trace.failed = True
             if debug:
                 _save_debug(driver, trace)
             raise
         except Exception as error:  # a driver or browser error: say the class, never the text
+            trace.failed = True
             if debug:
                 _save_debug(driver, trace)
             raise LoginFailed(f"browser error ({type(error).__name__})") from None
