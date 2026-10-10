@@ -2,6 +2,8 @@
 
 Read-only tools for the Woden bot. First tool: `woden-etrade`, a read-only E*TRADE command-line client.
 
+Second tool: `woden-data`, free market data with no API key (bars, technicals, scan). See the section "woden-data" at the end of this file.
+
 - It reads accounts, balances, positions, quotes, option chains and transactions.
 - It has no code, path or payload for any write call. The HTTP client sends GET only, to a fixed allowlist.
 - Every command starts, does its job and exits. There is no daemon, no database and no background process.
@@ -379,3 +381,179 @@ Estimates use the 0.4 s E*TRADE round trip from note 22 and the limits in the co
 - Limits inside the flow: unknown page 10 s, log on form still shown after submit 15 s, no page change after Accept 10 s.
 - Clean up after the deadline: web logout 8 s at most, then the close. The watchdog ends the run at deadline + 10 s. So the worst case is **190 s headless and 310 s headed** (deadline 180 s or 300 s).
 - Load: 2 API requests per day for `login`, plus 1 per 75 minutes for `renew` (about 6 per day). The hourly API limits are far away.
+
+## woden-data
+
+`woden-data` is the second tool in this repo. It gives the Woden bot free market data. It needs no API key and holds no secret.
+
+- Commands in this version: `bars`, `technicals`, `scan`. More commands (earnings, fundamentals, news, sentiment, macro, chart) are added as files in `src/woden_data/commands/`. See `docs/woden-data-core.md`.
+- Every command starts, does its job and exits. There is no daemon. The only state is the SQLite file `var/data.sqlite`.
+- The HTTP client sends GET only, over https, to a fixed list of 12 hosts. Any other host raises before a socket opens.
+- Source today: the Yahoo chart endpoint (unofficial). The source name is in every data block (`"source": "yahoo_chart"`). A source can be replaced with one new file and an env setting (see "Source switch").
+
+```
+uv run woden-data bars GME --range 1y
+uv run woden-data technicals GME
+uv run woden-data scan --symbols-file watchlist.txt
+```
+
+## woden-data: output
+
+Success: one JSON object on stdout, exit 0.
+
+```
+{"ok": true, "command": "bars", "asOf": "2026-10-10T12:00:00-04:00", "data": ..., "warnings": []}
+```
+
+Failure: nothing on stdout. One JSON line on stderr and a non-zero exit code.
+
+```
+{"ok": false, "error": "usage", "reason": "unknown symbol ZZZZ"}
+```
+
+Partial data (for example `scan` with one bad symbol): stdout holds the envelope with `"ok": false, "complete": false, "missing": [...]`, and the exit code is 10. The rows that worked are still in `data`.
+
+Rules for `data`:
+
+- Every number sits in a block with `source` and `asOf` (the last bar date, or the fetch time).
+- A value that is stale or cannot be computed is a warning. It is never a silent default and never 0. A missing value is `null`.
+- Prices are rounded to 4 decimals and ratios and percents to 2, in the output only.
+- Where data goes through the cache, the block has `"cache": {"hit": true|false, "fetchedAt": "..."}`.
+
+## woden-data: exit codes
+
+Defined once, in `src/woden_data/config.py`.
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 2 | usage error (bad argument, unknown symbol) |
+| 4 | rate limited by a source (HTTP 429 or a rate-limit reply, after 2 retries; or the pacing wait does not fit in the deadline) |
+| 5 | source not available (HTTP 5xx or maintenance, after 2 retries) |
+| 6 | source error or changed shape (not JSON, field missing, other HTTP 4xx), or a broken command module |
+| 7 | network error or timeout (including the command deadline) |
+| 9 | config missing (for example `WODEN_DATA_SEC_CONTACT`) |
+| 10 | partial data (`complete: false`) |
+
+## woden-data: commands
+
+All commands take `--timeout SECONDS` (hard deadline for the whole command, default 60; 120 for `scan`) and `--no-cache` (fetch fresh data, skip the cache read; the fresh data is still stored).
+
+### `bars SYM [--range 1y|2y]`
+
+Daily bars (open, high, low, close, adjusted close, volume). The tool always fetches 2 years and cuts to the range (default `2y`).
+
+```
+data: {symbol, source, asOf, range, count, firstDate, lastDate,
+       meta{currency, exchangeName, instrumentType, regularMarketPrice, regularMarketTime, exchangeTimezoneName},
+       bars[{date, open, high, low, close, adjClose, volume, partial?}], cache{hit, fetchedAt}}
+```
+
+- The symbol must match `^[A-Za-z0-9.^=-]{1,12}$`. The tool upper-cases it.
+- A bar date is the exchange-local date. Rows with a null price are dropped and counted in a warning.
+- `"partial": true` on the last bar means its session was not finished when the bars were fetched. The session ends at 16:00 New York time. Holidays and half days are not modelled.
+- Warnings: fewer bars than expected for the range, a last bar older than 4 calendar days (stale), a partial last bar, dropped rows.
+- An unknown symbol is a usage error (exit 2).
+
+### `technicals SYM`
+
+Indicators computed locally from the 2-year daily bars. Pure Python, no extra library. One function per formula in `src/woden_data/indicators.py`, each with its exact definition in the docstring.
+
+All values use the last finished session. If the last bar is partial, the tool computes on the finished bars and says so in a warning. `lastPrice` is the source live price with its own time.
+
+The JSON shape is the same for every symbol, with these keys in this order:
+
+```
+symbol, source, asOf, basis ("last finished session"), basisDate, close,
+lastPrice{value, time},
+sma{"20","50","200"}, ema{"9","21"}, rsi14,
+macd{line, signal, histogram}, atr14, atrPct,
+bollinger{upper, middle, lower, percentB},
+volume{last, avg20, ratio},
+range52w{high, highDate, low, lowDate, pctFromHigh, pctFromLow},
+levels{support[], resistance[]}      each level {price, date, touches}
+trend{aboveSma50, aboveSma200, sma50AboveSma200, lastCross{type: golden|death|null, date}, label},
+breakout{flag, close, high20, volumeRatio},
+bars{count, firstDate, lastDate}, cache{hit, fetchedAt}
+```
+
+| Value | Definition |
+|---|---|
+| `sma` | mean of the last N closes |
+| `ema` | seed = SMA of the first N closes, then k = 2/(N+1) |
+| `rsi14` | Wilder smoothing (first average = mean of 14 changes, then (prev × 13 + now) / 14) |
+| `macd` | line = EMA12 − EMA26; signal = EMA9 of the line; histogram = line − signal |
+| `atr14`, `atrPct` | Wilder ATR (first = mean of 14 true ranges); `atrPct` = ATR / close × 100 |
+| `bollinger` | SMA20 ± 2 × population standard deviation; `percentB` = (close − lower) / (upper − lower) |
+| `volume` | `avg20` = mean of the 20 sessions before the basis session; `ratio` = last / avg20 |
+| `range52w` | highest high and lowest low of the last 365 days; `pctFromHigh` and `pctFromLow` use the close |
+| `levels` | pivots (a bar higher or lower than the 5 bars on each side) from the last 120 bars; prices within 1 % merge; nearest 3 below the close (support) and nearest 3 at or above it (resistance) |
+| `trend.label` | `uptrend` = close > SMA50 > SMA200; `downtrend` = close < SMA50 < SMA200; `mixed` = other; `unknown` = SMA50 or SMA200 is null |
+| `trend.lastCross` | latest change of side between SMA50 and SMA200: `golden` (SMA50 above) or `death`; date of the first bar on the new side |
+| `breakout.flag` | close above the highest high of the 20 sessions before the basis session AND volume ratio > 1.5 |
+
+A value that needs more bars than exist is `null` plus a warning (for example SMA 200 on a new listing).
+
+### `scan --symbols-file PATH`
+
+Runs `technicals` for each symbol in one process. The file has one symbol per line. Blank lines and `#` comments are skipped. Text after the symbol is ignored.
+
+```
+data: {source, asOf, count, rows[{symbol, close, rsi14, sma20, sma50, sma200, atrPct, volumeRatio,
+       pctFromHigh52w, trendLabel, breakout, lastCross{type, date}, basisDate}],
+       requests, cacheHits, seconds}
+```
+
+- A symbol that fails goes to `missing` as `{"symbol", "reason"}`. Then `complete` is false and the exit code is 10. The working rows are still printed.
+- If the deadline passes or a source rate-limits, the run stops and the symbols not yet run go to `missing` with the reason `not run: ...`.
+- If no symbol works, the command fails with the error of the first symbol.
+- Pacing: 0.5 s between two Yahoo requests. The default deadline is 120 s.
+
+## woden-data: cache
+
+- File: `var/data.sqlite` (gitignored). Env `WODEN_DATA_DB` sets another path. The folder and the tables are created on first use. Two processes can use the file at the same time (busy timeout 10 s).
+- Tables: daily bars per symbol, a generic response cache (key, source, fetched_at, body; the caller chooses the TTL), and the rate table.
+- Bars rule: stored bars are used when they are younger than 15 minutes, or when the market is closed now and the bars were fetched after the last session close. Bars fetched before a close that has passed since are never used.
+- The minimum gap between two requests to one host holds across processes (the last request time per host is in the SQLite file). If the wait is longer than the time left in the deadline, the command fails at once with exit 4. It does not sleep past the deadline.
+
+## woden-data: config
+
+`config.setting(NAME)` reads env `WODEN_DATA_<NAME>`, then the key `NAME` in `var/woden-data.json` (gitignored), else nothing. No setting has a default in the repo and no setting is a secret.
+
+| Setting | Use |
+|---|---|
+| `DB` (env only: `WODEN_DATA_DB`) | path of the SQLite file |
+| `BARS_SOURCE` | which bars source to use (default `yahoo`) |
+| `SEC_CONTACT` | an email for the SEC user agent (`woden-tools/<version> (<contact>)`). Needed only by the SEC sources. Missing = exit 9 with the reason "set WODEN_DATA_SEC_CONTACT (an email) for the SEC user agent" |
+
+### Source switch
+
+`sources.get("bars")` returns the selected bars source. Today only `yahoo` exists. A new source is one file in `src/woden_data/sources/` with `KIND`, `NAME`, `SOURCE` and `fetch(ctx, symbol)`. Select it with `WODEN_DATA_BARS_SOURCE=<NAME>`. No caller changes.
+
+## woden-data: errors and retries
+
+| Case | Retries | Result |
+|---|---|---|
+| HTTP 429, or a 200 reply that says "too many requests" | 2, exponential backoff with jitter (a `Retry-After` header sets a minimum) | rate limited (4) |
+| HTTP 5xx | 2, same backoff | not available (5) |
+| network error or timeout | 1 | network (7) |
+| HTTP 404 | none | `not_found` (a source error, 6); `bars` turns it into an unknown symbol (2) |
+| 200 reply that is not JSON when JSON was asked | none | source error (6) |
+
+Request timeouts: connect 10 s, read 20 s. A backoff that would pass the deadline is not slept: the error is raised at once. A watchdog thread stops the process at deadline + 3 s as a backstop. It is stopped and joined before exit.
+
+## woden-data: add a command
+
+Add one file to `src/woden_data/commands/` with `NAME`, `HELP`, `add_arguments(parser)` and `run(args, ctx)`. Nothing else changes. The full interface is in `docs/woden-data-core.md`.
+
+## woden-data: scale check
+
+Measured on this PC, 2026-10-10, live Yahoo, empty cache for the cold run.
+
+| Run | Requests | Time |
+|---|---|---|
+| `scan` of 15 symbols, cold cache | 15 | 7.1 s (0.5 s pacing × 14 + round trips) |
+| `scan` of 15 symbols, warm cache | 0 | 0.05 s |
+| `bars` or `technicals`, one symbol, cold | 1 | 0.5 s (process start included) |
+
+The cold time is about 0.5 s per symbol. A 120 s deadline fits about 200 symbols.
