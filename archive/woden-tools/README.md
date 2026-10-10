@@ -54,7 +54,7 @@ Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` 
 | `chains SYM --expiry YYYY-MM-DD [--strike-near N] [--strikes N] [--type CALL\|PUT\|CALLPUT]` | `/v1/market/optionchains` | always `priceType=ALL`, `includeWeekly=true`, `skipAdjusted=true`; output has `pairsReturned` |
 | `transactions --account LAST4 [--start D] [--end D] [--max N]` | `/v1/accounts/{key}/transactions` | 50 per page, follows `marker`; `--max` cuts the output and sets `truncated` |
 | `renew` | `/oauth/renew_access_token` | resets the 2-hour idle timer |
-| `login [--headed] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
+| `login [--headed] [--assist] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
 | `status` | none | token state; no network call |
 
 `--account` takes the last 4 digits of the account number. The tool resolves the account key itself. No match, or more than one match, is a usage error (exit 2).
@@ -152,7 +152,7 @@ schtasks /Create /TN "woden-etrade-renew" /SC MINUTE /MO 75 /ST 07:30 /ET 15:30 
 
 ## Login
 
-`woden-etrade login [--headed] [--force] [--timeout N] [--browser msedge|chrome|chromium] [--debug]`
+`woden-etrade login [--headed] [--assist] [--force] [--timeout N] [--browser msedge|chrome|chromium] [--debug]`
 
 Steps:
 
@@ -165,7 +165,7 @@ Steps:
 7. **Accept and verifier.** The tool clicks Accept. Only after that click does it look for the verifier (the verifier selectors are wide and can match a text field on an earlier page). It reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
 8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
 
-Success (stdout, exit 0). `method` is `browser` or `renew`. The two keys are at the top level and also in `data`:
+Success (stdout, exit 0). `method` is `browser`, `assist` or `renew`. The two keys are at the top level and also in `data`:
 
 ```
 {"ok": true, "command": "login", "asOf": "...", "data": {"method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00"}, "method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00", "warnings": []}
@@ -184,6 +184,43 @@ uv run woden-etrade login --headed --force
 Approve the 2FA prompt when the window asks. The browser profile in `var/browser-profile/` keeps the "trusted device" state, so later headless runs may skip the prompt. If E*TRADE asks for 2FA every day, headless `login` exits 8 each morning with the 2FA reason. Then the daily login needs a human, or a later design change.
 
 The request token lives 5 minutes. A 2FA wait longer than that ends with `token exchange failed: E*TRADE rejected the verifier`. Run `login --headed` again.
+
+### Assist mode (`login --assist`)
+
+Use it when the automatic log on fails or when you do not want the tool to type your credential.
+
+```
+uv run woden-etrade login --assist --force
+```
+
+What the tool does:
+
+- It opens the E*TRADE authorize page in a headed window. `--assist` implies `--headed`. The deadline is 300 s (`--timeout N` changes it). Renew-first stays; `--force` skips it.
+- It writes one line on stderr: `assist: log on by hand in the browser window; do not close it`.
+- It **types nothing and submits nothing**. It does not read the web credential from the Credential Manager (the credential does not need to exist).
+- It waits while the page is the log on form, a log on error, a 2FA step or a page it does not know. Only the deadline ends the wait.
+- When an Accept button shows, the tool clicks it. If the page has no Accept button the tool can click, you click Accept yourself.
+- After the Accept click it reads the verifier. If you clicked Accept, the tool takes a verifier only when the same value shows on 2 polls in a row.
+- It exchanges the verifier, stores the token, logs out of the web session and closes the browser. The envelope has `"method": "assist"`.
+
+What you do:
+
+1. Run the command. A browser window opens on the E*TRADE log on page.
+2. Log on by hand in that window. Approve 2FA if it asks.
+3. Click Accept if the tool does not click it.
+4. Do not close the window. If you close it, the run ends with exit 8, reason `assist: the browser window was closed`.
+
+**The request token lives 5 minutes.** Log on and accept within that time. A later verifier ends with `token exchange failed: E*TRADE rejected the verifier`. Run the command again.
+
+Deadline: reason `assist: no verifier before the timeout of N s` (exit 8, with `steps`).
+
+With `--debug`, assist mode writes the debug note to `var/login-debug/` on success **and** on failure. It never saves a screenshot and never holds the page title, because you type the credential in the window. The note holds:
+
+- `host`, `screenshot: skipped (assist)`, `states` and `steps` as before, and the `matched <key>` lines (table entries only);
+- up to 30 changes of page state: `change N: <state> <host><path>`. It holds the URL host and path only. Never the query string, never a fragment. `changes dropped: N` shows if older changes fell off;
+- for the keys `username`, `password`, `submit`, `login_error`, `twofa`, `accept`, `logout`: `count at login <key>` and `count at accept <key>`. They give, for each candidate in the `SELECTORS` table, the number of visible matches on the page when the page first showed the log on form, and again when it first showed the Accept page. Numbers only.
+
+The note never holds page text, field values, the verifier, cookies or HTML. Use it to fix the `SELECTORS` table for the automatic flow.
 
 ### Failure contract
 
@@ -209,6 +246,8 @@ Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` l
 | `browser could not start (msedge)` | the browser is not installed, or Playwright failed |
 | `browser error (ClassName)` | a Playwright error; the class name only, never the text |
 | `timeout after N s` | the deadline passed |
+| `assist: no verifier before the timeout of N s` | an assist run got no verifier before the deadline |
+| `assist: the browser window was closed` | you closed the assist window |
 
 The other exit codes of the core stay: 9 (secret or config), 5 (E*TRADE not available), 7 (network). A failed login never changes or deletes a stored token: the core writes the token only after E*TRADE accepts the verifier.
 

@@ -40,8 +40,16 @@ class FakeDriver:
         logout_error=None,
         state_error=None,
         type_error=None,
+        verifiers=None,
+        gate_verifier=False,
+        closed_after=None,
     ):
         self.states = list(states)
+        self.verifiers = list(verifiers) if verifiers is not None else None
+        self.gate_verifier = gate_verifier  # like the real driver: no VERIFIER before accept_clicked
+        self.closed_after = closed_after  # assist: the window is gone after this many looks
+        self.looks = 0
+        self.count_calls = 0
         self.verifier, self.accept = verifier, accept
         self.logout_error, self.state_error = logout_error, state_error
         self.type_error = type_error
@@ -64,7 +72,23 @@ class FakeDriver:
     def state(self):
         if self.state_error:
             raise self.state_error
-        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        if state == VERIFIER and self.gate_verifier and not self.accept_clicked:
+            return UNKNOWN
+        return state
+
+    # assist mode: the human types, so the flow only looks
+    def window_closed(self):
+        self.looks += 1
+        return self.closed_after is not None and self.looks > self.closed_after
+
+    def where(self):
+        return "us.etrade.com/e/t/etws/authorize"
+
+    def count_matches(self):
+        self.count_calls += 1  # 1st call (login): one match each; later calls: none
+        one = 1 if self.count_calls == 1 else 0
+        return {key: [one] * len(login.SELECTORS[key]) for key in login.COUNT_KEYS}
 
     def type_credentials(self, username, password):
         self.events.append("type")
@@ -80,6 +104,8 @@ class FakeDriver:
         return self.accept
 
     def read_verifier(self):
+        if self.verifiers is not None:
+            return self.verifiers.pop(0) if len(self.verifiers) > 1 else self.verifiers[0]
         return self.verifier
 
     def log_out(self):
@@ -89,8 +115,12 @@ class FakeDriver:
 
     def save_debug(self, folder, trace):
         self.debug_folders.append(folder)
-        self.screenshots.append(not self.accept_clicked)
-        shot = "skipped (after Accept)" if self.accept_clicked else "saved"
+        self.screenshots.append(not (self.accept_clicked or trace.assist))
+        shot = "saved"
+        if trace.assist:
+            shot = "skipped (assist)"
+        elif self.accept_clicked:
+            shot = "skipped (after Accept)"
         title = f"Log on to E*TRADE {FAKE_USER}"  # a page title can hold a user name
         self.debug_notes.append(login.debug_note("us.etrade.com", title, trace, MATCHED, shot))
 
@@ -482,6 +512,131 @@ def test_debug_only_on_failure_and_only_with_the_flag(login_run, use):
     use(driver)
     login_run("--debug")
     assert driver.debug_folders == []  # success: nothing saved
+
+
+# ---- assist: the human logs on by hand --------------------------------------
+
+
+@pytest.fixture
+def assist_run(login_run, monkeypatch):
+    """`login --assist`. The web credential is not readable: a read fails the test."""
+
+    def no_read(service, user):
+        raise AssertionError("assist read the web credential")
+
+    monkeypatch.setattr(keyring, "get_credential", no_read)
+    return lambda *argv: login_run("--assist", *argv)
+
+
+def test_assist_types_nothing_reads_no_credential_and_sets_the_method(assist_run, use, store):
+    driver = FakeDriver([LOGIN, ACCEPT, VERIFIER])
+    use(driver)
+    code, out, lines = assist_run()
+    assert code == 0 and out["method"] == "assist" and out["data"]["method"] == "assist"
+    assert lines == [login.ASSIST_HINT]  # one short line: no URL, no secret
+    assert driver.events == ["open", "accept", "logout", "close"]  # never type, never submit
+    assert driver.signed_in is None
+    assert use.calls[0][1] is True and 299 < use.calls[0][3] <= 300  # implies headed, 300 s
+    assert "ACCTOK_FAKE_0002" in stored_token_json(store)
+
+
+def test_assist_waits_for_the_human_through_long_login_2fa_and_unknown(assist_run, use, fake_clock):
+    states = [LOGIN] * 40 + [BAD_LOGIN] * 10 + [TWOFA] * 30 + [UNKNOWN] * 40 + [LOGIN, ACCEPT, VERIFIER]
+    driver = FakeDriver(states)
+    use(driver)
+    code, out, lines = assist_run()
+    assert code == 0 and out["method"] == "assist"  # 20 s of UNKNOWN: non-assist fails at 10 s
+    assert sum(fake_clock.sleeps) >= 120 * login.POLL_SECONDS
+    assert "type" not in driver.events and "submit" not in driver.events
+    assert lines == [login.ASSIST_HINT]
+
+
+def test_assist_human_accept_takes_a_verifier_only_after_two_equal_polls(assist_run, use):
+    # no Accept button the tool can click: the human clicks it and the page moves on
+    states = [LOGIN, ACCEPT, UNKNOWN, VERIFIER, VERIFIER, VERIFIER]
+    driver = FakeDriver(states, accept=False, gate_verifier=True, verifiers=["aaa11", "bbb22", "bbb22"])
+    use(driver)
+    code, out, _ = assist_run()
+    assert code == 0 and out["method"] == "assist"
+    assert driver.verifiers == ["bbb22"]  # aaa11 showed 1 poll only; bbb22 showed 2 in a row
+    assert "type" not in driver.events and "submit" not in driver.events
+    # a value that never repeats is never taken: the run ends at the deadline
+    changing = ["a1b2c", "d3e4f", "g5h6i", "j7k8l"] * 20
+    use(FakeDriver([ACCEPT, UNKNOWN, VERIFIER], accept=False, gate_verifier=True, verifiers=changing))
+    code, _, lines = assist_run("--force", "--timeout", "5")
+    assert code == 8 and last_error(lines)["reason"] == "assist: no verifier before the timeout of 5 s"
+    # a verifier look-alike before any Accept page is never used
+    use(FakeDriver([LOGIN, VERIFIER], gate_verifier=True))
+    code, _, lines = assist_run("--force", "--timeout", "5")
+    assert code == 8 and "no verifier" in last_error(lines)["reason"]
+
+
+def test_assist_deadline_and_closed_window_reasons(assist_run, use):
+    driver = FakeDriver([TWOFA])
+    use(driver)
+    code, out, lines = assist_run("--timeout", "3")
+    assert (code, out) == (8, None)
+    error = last_error(lines)
+    assert error["reason"] == "assist: no verifier before the timeout of 3 s"
+    assert error["steps"] == ["opened"]  # `steps` stays
+    assert driver.events[-2:] == ["logout", "close"] and "type" not in driver.events
+    # the human closes the window: exit 8 at once, no hang
+    driver = FakeDriver([LOGIN], closed_after=4)
+    use(driver)
+    code, _, lines = assist_run("--force")
+    assert code == 8 and last_error(lines)["reason"] == "assist: the browser window was closed"
+    assert driver.events[-2:] == ["logout", "close"]
+    # the window goes away during a look: the same reason, not a browser error
+    driver = FakeDriver([LOGIN], state_error=RuntimeError("Target closed"), closed_after=1)
+    use(driver)
+    _, _, lines = assist_run("--force")
+    assert last_error(lines)["reason"] == "assist: the browser window was closed"
+
+
+def test_assist_debug_note_has_states_paths_counts_and_no_secret(assist_run, use):
+    driver = FakeDriver([LOGIN, LOGIN, ACCEPT, VERIFIER])
+    use(driver)
+    code, _, _ = assist_run("--debug")
+    assert code == 0 and len(driver.debug_notes) == 1  # success: the note is written too
+    (note,) = driver.debug_notes
+    assert driver.screenshots == [False] and "screenshot: skipped (assist)" in note
+    assert "title:" not in note
+    assert "change 1: login us.etrade.com/e/t/etws/authorize" in note
+    assert "change 3: verifier us.etrade.com/e/t/etws/authorize" in note
+    assert "count at login username: css input[name='USER']=1 | css #USER=1" in note
+    assert "count at accept accept: role:button ^accept$=0" in note
+    for key in login.COUNT_KEYS:
+        assert f"count at login {key}:" in note and f"count at accept {key}:" in note
+    for secret in WEB_SECRETS:
+        assert secret not in note
+    assert "oauth" not in note.lower() and "token" not in note.lower()
+    # a failure writes it as well; without --debug nothing is written
+    driver = FakeDriver([LOGIN])
+    use(driver)
+    assist_run("--force", "--debug", "--timeout", "2")
+    assert len(driver.debug_notes) == 1
+    driver = FakeDriver()
+    use(driver)
+    assist_run("--force")
+    assert driver.debug_folders == []
+
+
+def test_assist_driver_hides_query_and_fragment_and_keeps_30_changes(tmp_path):
+    page = SimpleNamespace(
+        url="https://us.etrade.com/e/t/etws/authorize?key=K_SECRET&token=T_SECRET#frag_SECRET"
+    )
+    driver = browser.PlaywrightDriver.__new__(browser.PlaywrightDriver)
+    driver._page, driver.accept_clicked, driver.matched = page, False, {}
+    assert driver.where() == "us.etrade.com/e/t/etws/authorize"
+    trace = login.Trace(assist=True)
+    for number in range(45):
+        trace.moved(LOGIN if number % 2 else UNKNOWN, f"us.etrade.com/p{number}")
+    trace.moved(UNKNOWN, "us.etrade.com/p44")  # no change: not a new entry
+    assert len(trace.changes) == 30 and trace.dropped == 15
+    driver.save_debug(tmp_path, trace)
+    note = next(tmp_path.glob("*.txt")).read_text()
+    assert "SECRET" not in note and "title:" not in note and not list(tmp_path.glob("*.png"))
+    assert "changes dropped: 15" in note and "change 30: unknown us.etrade.com/p44" in note
 
 
 # ---- watchdog and source rules --------------------------------------------
