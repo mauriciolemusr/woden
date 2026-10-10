@@ -20,7 +20,10 @@ def add_arguments(parser) -> None:
 
 def _rounded(row: dict) -> dict:
     """Prices to 4 decimals in the output only; the cache keeps full precision."""
-    return {k: (round(v, 4) if k in PRICE_FIELDS and v is not None else v) for k, v in row.items()}
+    out = {k: (round(v, 4) if k in PRICE_FIELDS and v is not None else v) for k, v in row.items()}
+    if out["volume"] is not None and float(out["volume"]).is_integer():
+        out["volume"] = int(out["volume"])
+    return out
 
 
 def run(args, ctx: Context) -> Result:

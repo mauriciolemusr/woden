@@ -137,9 +137,9 @@ def test_user_agent_browser_and_sec(web, client, monkeypatch):
     with pytest.raises(ConfigError) as caught:  # no contact set: the SEC user agent cannot be built
         client.get("https://data.sec.gov/x")
     assert caught.value.exit_code == 9 and "WODEN_DATA_SEC_CONTACT" in caught.value.reason
-    monkeypatch.setenv("WODEN_DATA_SEC_CONTACT", "someone@example.test")
+    monkeypatch.setenv("WODEN_DATA_SEC_CONTACT", "FAKE_CONTACT_1")
     client.get("https://data.sec.gov/x")
-    assert web.calls[-1]["headers"]["User-Agent"] == f"woden-tools/{__version__} (someone@example.test)"
+    assert web.calls[-1]["headers"]["User-Agent"] == f"woden-tools/{__version__} (FAKE_CONTACT_1)"
 
 
 def test_pacing_holds_across_two_clients_on_one_sqlite_file(web, fake_clock):
@@ -220,10 +220,10 @@ def test_watchdog_fires_once_and_leaves_no_thread():
 
 def test_settings_env_first_then_json_file(monkeypatch, tmp_path):
     assert config.setting("SEC_CONTACT") is None
-    (tmp_path / "woden-data.json").write_text(json.dumps({"SEC_CONTACT": "file@example.test"}))
-    assert config.sec_contact() == "file@example.test"
-    monkeypatch.setenv("WODEN_DATA_SEC_CONTACT", "env@example.test")
-    assert config.sec_contact() == "env@example.test"
+    (tmp_path / "woden-data.json").write_text(json.dumps({"SEC_CONTACT": "FAKE_CONTACT_2"}))
+    assert config.sec_contact() == "FAKE_CONTACT_2"
+    monkeypatch.setenv("WODEN_DATA_SEC_CONTACT", "FAKE_CONTACT_3")
+    assert config.sec_contact() == "FAKE_CONTACT_3"
 
 
 def test_response_cache_ttl_and_database_schema(fake_clock):

@@ -120,7 +120,7 @@ def compute(loaded: Loaded) -> tuple[dict, list[str]]:
             "lower": _r4(lower),
             "percentB": _r2(ind.percent_b(close, upper, lower)),
         },
-        "volume": {"last": vol_last, "avg20": _r2(vol_avg), "ratio": _r2(vol_ratio)},
+        "volume": {"last": None if vol_last is None else int(vol_last), "avg20": _r2(vol_avg), "ratio": _r2(vol_ratio)},
         "range52w": {
             "high": _r4(hl["high"]),
             "highDate": hl["highDate"],
