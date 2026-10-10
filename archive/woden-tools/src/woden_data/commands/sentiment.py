@@ -1,0 +1,71 @@
+"""`sentiment SYM [--reddit-wait]`: three separate retail blocks (ApeWisdom, StockTwits, Reddit).
+
+There is no blended score. Each block has its own `source`, `asOf` and `cache`.
+"""
+
+import argparse
+
+from .. import bardata
+from ..core import Context, Result
+from ..sources import apewisdom, reddit, stocktwits
+from ..sources._util import attempt, raise_if_all_failed
+
+NAME = "sentiment"
+HELP = "Retail sentiment for one symbol: ApeWisdom, StockTwits, Reddit. Three blocks, no blended score."
+
+
+class _RedditWait(argparse.Action):
+    """`--reddit-wait` waits for the Reddit limit, so it raises the deadline (watchdog included)."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, default=False, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.reddit_wait = True
+        namespace.timeout = max(namespace.timeout, reddit.WAIT_TIMEOUT)
+
+
+def add_arguments(parser) -> None:
+    parser.add_argument("symbol", metavar="SYM")
+    parser.add_argument(
+        "--reddit-wait",
+        action=_RedditWait,
+        help=f"wait for the Reddit limit (one request per 65 s) and read all 3 feeds; deadline {reddit.WAIT_TIMEOUT:g} s",
+    )
+
+
+def run(args, ctx: Context) -> Result:
+    symbol = bardata.check_symbol(args.symbol)
+    warnings: list[str] = []
+    missing: list[dict] = []
+    errors = []
+    data = {"symbol": symbol, "apewisdom": None, "stocktwits": None, "reddit": None}
+
+    got, error = attempt(apewisdom.read, ctx, symbol)
+    if error is not None:
+        errors.append(error)
+        missing.append({"source": apewisdom.SOURCE, "reason": error.reason})
+    else:
+        data["apewisdom"] = got[0]
+        warnings.extend(got[1])
+        missing.extend(got[2])
+
+    got, error = attempt(stocktwits.read, ctx, symbol)
+    if error is not None:
+        errors.append(error)
+        missing.append({"source": stocktwits.SOURCE, "reason": error.reason})
+    else:
+        data["stocktwits"], extra = got
+        warnings.extend(extra)
+
+    block, extra, gaps = reddit.read(ctx, symbol, bool(getattr(args, "reddit_wait", False)))
+    data["reddit"] = block
+    warnings.extend(extra)
+    missing.extend(gaps)
+
+    raise_if_all_failed(
+        sum(1 for k in ("apewisdom", "stocktwits") if data[k] is not None)
+        + sum(1 for v in block["subs"].values() if v is not None),
+        errors,
+    )
+    return Result(data, warnings, missing)

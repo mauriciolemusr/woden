@@ -1,0 +1,127 @@
+"""`fundamentals`: SEC company facts, TTM arithmetic, debt parts, not-applicable cases."""
+
+import json
+from datetime import date
+
+from woden_data.sources import sec
+
+from ._sources_helpers import js, reply, sec_contact  # noqa: F401  (sec_contact is a fixture)
+from .conftest import R
+
+TICKERS = r"www\.sec\.gov/files/company_tickers\.json"
+FACTS = r"data\.sec\.gov/api/xbrl/companyfacts/CIK"
+
+
+def sec_web(web, facts="sec_facts_acme.json"):
+    web.add(TICKERS, reply("sec_tickers.json"))
+    web.add(FACTS + "0001234567", reply("sec_facts_acme.json"))
+    web.add(FACTS + "0002345678", reply("sec_facts_nodebt.json"))
+    web.add(FACTS + "0003456789", reply("sec_facts_nogaap.json"))
+    web.add(FACTS + "0007654321", R(404, "{}"))
+
+
+def test_no_contact_is_a_config_error_and_sends_nothing(web, run):
+    sec_web(web)
+    code, out, err = run("fundamentals", "ACME")
+    assert code == 9 and out is None and err["error"] == "config" and web.calls == []
+
+
+def test_values_with_their_filings(web, run, sec_contact):
+    sec_web(web)
+    code, out, err = run("fundamentals", "acme")
+    assert code == 0 and err is None
+    data = out["data"]
+    assert data["applicable"] is True and data["cik"] == 1234567 and data["source"] == "sec_companyfacts"
+    assert data["cash"] == {
+        "value": 500, "unit": "USD", "periodEnd": "2026-06-30", "filed": "2026-08-05", "form": "10-Q",
+        "accession": "0001234567-26-000030", "concept": "us-gaap:CashAndCashEquivalentsAtCarryingValue",
+        "source": "sec_companyfacts",
+    }
+    debt = data["debt"]
+    assert debt["value"] == 330  # 300 noncurrent + 20 current + 10 short-term borrowings
+    assert [p["concept"] for p in debt["parts"]] == [
+        "us-gaap:LongTermDebtNoncurrent", "us-gaap:LongTermDebtCurrent", "us-gaap:ShortTermBorrowings"]
+    assert debt["periodEnd"] == "2026-06-30"
+    assert any("CommercialPaper" in w and "2026-03-31" in w for w in out["warnings"])  # other period end: not added
+    shares = data["sharesOutstanding"]
+    assert (shares["value"], shares["unit"], shares["periodEnd"], shares["concept"]) == (
+        12345678, "shares", "2026-07-31", "dei:EntityCommonStockSharesOutstanding")
+    assert data["asOf"] == "2026-08-05" and data["cache"]["facts"]["hit"] is False
+    ua = [c["headers"]["User-Agent"] for c in web.calls]
+    assert all("tester@example.com" in a for a in ua) and len(web.calls) == 2
+
+
+def test_revenue_ttm_is_fy_plus_ytd_minus_year_ago_ytd(web, run, sec_contact):
+    sec_web(web)
+    _, out, _ = run("fundamentals", "ACME")
+    rev = out["data"]["revenueTtm"]
+    assert rev["value"] == 1000 + 540 - 480 == 1060  # hand computed
+    assert rev["basis"] == "TTM" and rev["periodEnd"] == "2026-06-30" and rev["form"] == "10-Q"
+    assert rev["periods"]["fy"] == {"start": "2025-01-01", "end": "2025-12-31", "value": 1000, "accession": "0001234567-26-000010"}
+    assert rev["periods"]["ytd"]["value"] == 540 and rev["periods"]["priorYtd"]["value"] == 480
+
+
+def test_revenue_falls_back_to_the_last_year_when_the_ttm_cannot_be_built():
+    def row(start, end, val, form):
+        return {"start": start, "end": end, "val": val, "accn": "a", "form": form, "filed": end}
+
+    year = row("2025-01-01", "2025-12-31", 1000, "10-K")
+    ytd = row("2026-01-01", "2026-06-30", 540, "10-Q")
+    warnings: list[str] = []
+    got = sec.build_revenue({"Revenues": [year, ytd]}, warnings)  # no year-ago YTD value
+    assert (got["value"], got["basis"]) == (1000, "FY") and "year-ago" in warnings[0]
+    assert sec.build_revenue({"Revenues": [ytd]}, []) is None  # no fiscal year at all: null
+    assert sec.build_revenue({"Revenues": [year]}, [])["basis"] == "FY"  # the annual report is the latest
+
+
+def test_missing_debt_is_null_with_a_warning_and_concepts_fall_back(web, run, sec_contact):
+    sec_web(web)
+    code, out, _ = run("fundamentals", "NODEBT")
+    data = out["data"]
+    assert code == 0 and data["debt"] is None  # never 0
+    assert any(w.startswith("debt:") for w in out["warnings"])
+    assert data["cash"]["concept"].endswith("CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+    assert data["revenueTtm"]["concept"] == "us-gaap:Revenues" and data["revenueTtm"]["basis"] == "FY"
+
+
+def test_funds_and_unknown_symbols_are_not_applicable(web, run, sec_contact):
+    sec_web(web)
+    for symbol, reason in (
+        ("FUNDX", "no SEC company facts (fund or not an SEC operating company)"),  # facts reply is HTTP 404
+        ("NOGAAP", "no SEC company facts (fund or not an SEC operating company)"),  # no us-gaap block
+        ("YSAG", "symbol is not in the SEC ticker file"),
+    ):
+        code, out, _ = run("fundamentals", symbol)
+        data = out["data"]
+        assert code == 0 and data["applicable"] is False and data["reason"].startswith(reason)
+        assert [data[k] for k in ("cash", "debt", "sharesOutstanding", "revenueTtm")] == [None] * 4
+
+
+def test_cache_ttl_ticker_file_7_days_facts_1_day(web, run, sec_contact, fake_clock):
+    sec_web(web)
+    run("fundamentals", "ACME")
+    _, out, _ = run("fundamentals", "ACME")
+    assert len(web.calls) == 2 and out["data"]["cache"]["tickers"]["hit"] and out["data"]["cache"]["facts"]["hit"]
+    fake_clock.t = 2 * 86400  # facts are older than 1 day, the ticker file is not older than 7 days
+    _, out, _ = run("fundamentals", "ACME")
+    assert len(web.calls) == 3 and web.calls[-1]["url"].endswith("CIK0001234567.json")
+    assert out["data"]["cache"]["tickers"]["hit"] and not out["data"]["cache"]["facts"]["hit"]
+    assert any("stale" in w for w in out["warnings"]) is False  # the 2026-08-05 filing is 67 days old
+
+
+def test_stale_filing_warns_after_200_days(web, run, sec_contact, fake_clock):
+    sec_web(web)
+    fake_clock.t = 200 * 86400  # 2027-04-28: the 2026-08-05 filings are 266 days old
+    _, out, _ = run("fundamentals", "ACME")
+    assert sum("stale data" in w for w in out["warnings"]) == 4
+    values, warnings = sec.extract(
+        {"usGaap": {}, "dei": {}}, date(2026, 10, 10))
+    assert set(values.values()) == {None} and len(warnings) == 4
+
+
+def test_a_changed_facts_shape_is_exit_6(web, run, sec_contact):
+    web.add(TICKERS, reply("sec_tickers.json"))
+    web.add(FACTS, R(200, json.dumps({"cik": 1234567, "data": []})))
+    code, out, err = run("fundamentals", "ACME")
+    assert code == 6 and out is None and "different shape" in err["reason"]
+    assert js("sec_facts_acme.json")["facts"]  # the fixture itself keeps the real shape
