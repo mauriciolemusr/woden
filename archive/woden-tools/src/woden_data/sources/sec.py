@@ -1,0 +1,305 @@
+"""SEC EDGAR: ticker -> CIK map and XBRL company facts.
+
+The facts reply of a large company is several MB. The cache keeps only the concepts this
+tool reads (`NEEDED`), so a cache entry is small. `extract` is pure: it turns the slim facts
+into the values `fundamentals` prints, so the arithmetic is testable without HTTP.
+"""
+
+import json
+from datetime import date, timedelta
+
+from .. import config
+from ..core import CacheInfo, Context
+from ..errors import NotFound, SourceError
+
+SOURCE = "sec_companyfacts"
+TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+TICKERS_TTL = 7 * 86400
+FACTS_TTL = 86400
+STALE_FILING_DAYS = 200
+
+CASH = ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+LONG_DEBT = "LongTermDebt"
+LONG_DEBT_NONCURRENT = "LongTermDebtNoncurrent"
+LONG_DEBT_CURRENT = "LongTermDebtCurrent"
+SHORT_DEBT = ("ShortTermBorrowings", "CommercialPaper")
+REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
+SHARES = "EntityCommonStockSharesOutstanding"
+
+US_GAAP_NEEDED = (
+    *CASH, LONG_DEBT, LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT, *SHORT_DEBT, *REVENUE,
+)
+KEEP = ("start", "end", "val", "accn", "form", "filed")
+
+
+# ---- loading -------------------------------------------------------------------------
+
+
+def _stored(ctx: Context, key: str, ttl: float):
+    if ctx.no_cache:
+        return None
+    return ctx.cache.get_response(key, ttl, ctx.now())
+
+
+def load_cik(ctx: Context, symbol: str) -> tuple[int | None, CacheInfo]:
+    """Return (CIK or None when the symbol is not in the SEC ticker file, cache info)."""
+    key = "sec_tickers_map"
+    hit = _stored(ctx, key, TICKERS_TTL)
+    if hit is not None:
+        mapping, info = json.loads(hit[0]), CacheInfo(True, hit[1])
+    else:
+        raw = ctx.http.get(TICKERS_URL)
+        if not isinstance(raw, dict) or not raw:
+            raise SourceError("SEC ticker file has a different shape")
+        mapping = {}
+        for row in raw.values():
+            if not isinstance(row, dict) or "ticker" not in row or "cik_str" not in row:
+                raise SourceError("SEC ticker file has a different shape")
+            mapping.setdefault(str(row["ticker"]).upper(), int(row["cik_str"]))
+        fetched = ctx.now()
+        ctx.cache.put_response(key, SOURCE, json.dumps(mapping), fetched)
+        info = CacheInfo(False, fetched)
+    return mapping.get(symbol.replace(".", "-")), info
+
+
+def _slim_entries(units: dict, unit: str) -> list[dict]:
+    out = []
+    for entry in units.get(unit) or []:
+        if not isinstance(entry, dict) or "end" not in entry or not isinstance(entry.get("val"), (int, float)):
+            continue
+        row = {k: entry.get(k) for k in KEEP}
+        if row["end"] and row["filed"] and row["accn"] and row["form"]:
+            out.append(row)
+    return out
+
+
+def _slim(raw) -> dict:
+    facts = raw.get("facts") if isinstance(raw, dict) else None
+    if not isinstance(facts, dict):
+        raise SourceError("SEC company facts have a different shape")
+    gaap = facts.get("us-gaap") if isinstance(facts.get("us-gaap"), dict) else {}
+    dei = facts.get("dei") if isinstance(facts.get("dei"), dict) else {}
+    slim = {"entityName": raw.get("entityName"), "hasUsGaap": bool(gaap), "usGaap": {}, "dei": {}}
+    for name in US_GAAP_NEEDED:
+        node = gaap.get(name)
+        if isinstance(node, dict) and isinstance(node.get("units"), dict):
+            entries = _slim_entries(node["units"], "USD")
+            if entries:
+                slim["usGaap"][name] = entries
+    node = dei.get(SHARES)
+    if isinstance(node, dict) and isinstance(node.get("units"), dict):
+        entries = _slim_entries(node["units"], "shares")
+        if entries:
+            slim["dei"][SHARES] = entries
+    return slim
+
+
+def load_facts(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None]:
+    """Return (slim facts, cache info). (None, None) when the CIK has no company facts (HTTP 404)."""
+    key = f"sec_facts_slim:{cik:010d}"
+    hit = _stored(ctx, key, FACTS_TTL)
+    if hit is not None:
+        return json.loads(hit[0]), CacheInfo(True, hit[1])
+    try:
+        raw = ctx.http.get(FACTS_URL.format(cik=cik))
+    except NotFound:
+        return None, None
+    slim = _slim(raw)
+    fetched = ctx.now()
+    ctx.cache.put_response(key, SOURCE, json.dumps(slim), fetched)
+    return slim, CacheInfo(False, fetched)
+
+
+# ---- extraction (pure) ---------------------------------------------------------------
+
+
+def _d(text: str) -> date:
+    return date.fromisoformat(text)
+
+
+def latest(entries: list[dict]) -> dict:
+    """Latest by period end, then by filed date."""
+    return max(entries, key=lambda e: (e["end"], e["filed"]))
+
+
+def _item(value, unit: str, concept: str, entry: dict, **more) -> dict:
+    return {
+        "value": value,
+        "unit": unit,
+        "periodEnd": entry["end"],
+        "filed": entry["filed"],
+        "form": entry["form"],
+        "accession": entry["accn"],
+        "concept": concept,
+        "source": SOURCE,
+        **more,
+    }
+
+
+def _stale(field: str, item: dict, today: date, warnings: list[str]) -> None:
+    age = (today - _d(item["filed"])).days
+    if age > STALE_FILING_DAYS:
+        warnings.append(f"stale data: {field} comes from a filing of {item['filed']} ({age} days old)")
+
+
+def pick_cash(gaap: dict, warnings: list[str]) -> dict | None:
+    present = [n for n in CASH if n in gaap]
+    if not present:
+        warnings.append("cash: no cash concept in the SEC facts; set to null")
+        return None
+    # The concept with the newest period end wins; a tie goes to the earlier name in CASH.
+    name = max(present, key=lambda n: (latest(gaap[n])["end"], -CASH.index(n)))
+    entry = latest(gaap[name])
+    return _item(entry["val"], "USD", f"us-gaap:{name}", entry)
+
+
+def _at(entries: list[dict] | None, end: str) -> dict | None:
+    """The entry for this period end (latest filed when a filing restated it)."""
+    found = [e for e in entries or [] if e["end"] == end]
+    return max(found, key=lambda e: e["filed"]) if found else None
+
+
+def build_debt(gaap: dict, warnings: list[str]) -> dict | None:
+    """Total debt from the latest period end that the long-term concepts have."""
+    options = []
+    if LONG_DEBT in gaap:
+        options.append((latest(gaap[LONG_DEBT])["end"], 0, [LONG_DEBT]))
+    if LONG_DEBT_NONCURRENT in gaap:
+        options.append((latest(gaap[LONG_DEBT_NONCURRENT])["end"], 1, [LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT]))
+    if not options:
+        warnings.append("debt: no long-term debt concept in the SEC facts; set to null (not 0)")
+        return None
+    anchor, _, names = max(options, key=lambda o: (o[0], -o[1]))
+    parts = []
+    for name in names:
+        entry = _at(gaap.get(name), anchor)
+        if entry is None:
+            warnings.append(f"debt: {name} has no value for {anchor}; total may be understated")
+            continue
+        parts.append((name, entry))
+    for name in SHORT_DEBT:
+        if name not in gaap:
+            continue
+        entry = _at(gaap[name], anchor)
+        if entry is None:
+            warnings.append(f"debt: {name} latest value is for {latest(gaap[name])['end']}, not {anchor}; not added")
+            continue
+        parts.append((name, entry))
+    if not parts:
+        warnings.append("debt: no concept has a value for the latest period end; set to null (not 0)")
+        return None
+    total = sum(entry["val"] for _, entry in parts)
+    newest = max((e for _, e in parts), key=lambda e: e["filed"])
+    return _item(
+        total,
+        "USD",
+        "+".join(f"us-gaap:{n}" for n, _ in parts),
+        newest,
+        parts=[{"concept": f"us-gaap:{n}", "value": e["val"], "accession": e["accn"], "filed": e["filed"]} for n, e in parts],
+    )
+
+
+def build_shares(dei: dict, warnings: list[str]) -> dict | None:
+    entries = dei.get(SHARES)
+    if not entries:
+        warnings.append("sharesOutstanding: no cover-page share count in the SEC facts; set to null")
+        return None
+    best = latest(entries)
+    same = {e["val"] for e in entries if e["end"] == best["end"] and e["filed"] == best["filed"]}
+    if len(same) > 1:
+        warnings.append(
+            f"sharesOutstanding: {len(same)} different values for {best['end']} (share classes?); showing one"
+        )
+    return _item(best["val"], "shares", f"dei:{SHARES}", best)
+
+
+def _near(a: date, b: date, days: int = 7) -> bool:
+    return abs((a - b).days) <= days
+
+
+def _ttm(entries: list[dict]) -> tuple[str, dict] | None:
+    """Return (basis, parts) for one revenue concept. None when it has no full fiscal year."""
+    years = [
+        e for e in entries
+        if e["start"] and e["form"].startswith("10-K") and 350 <= (_d(e["end"]) - _d(e["start"])).days <= 380
+    ]
+    if not years:
+        return None
+    fy = latest(years)
+    ytd_list = [
+        e for e in entries
+        if e["start"] and e["form"].startswith("10-Q") and e["end"] > fy["end"]
+        and 0 <= (_d(e["start"]) - _d(fy["end"])).days <= 7
+    ]
+    if not ytd_list:
+        return "FY", {"fy": fy}  # the last report is the annual one: the year is the trailing twelve months
+    ytd = latest(ytd_list)
+    prior_list = [
+        e for e in entries
+        if e["start"] and e["form"].startswith("10-Q")
+        and _near(_d(e["start"]), _d(ytd["start"]) - timedelta(days=365))
+        and _near(_d(e["end"]), _d(ytd["end"]) - timedelta(days=365))
+    ]
+    if not prior_list:
+        return "FY?", {"fy": fy, "ytd": ytd}  # a quarter is newer, but the year-ago value is missing
+    return "TTM", {"fy": fy, "ytd": ytd, "priorYtd": max(prior_list, key=lambda e: e["filed"])}
+
+
+def _period(entry: dict) -> dict:
+    return {"start": entry["start"], "end": entry["end"], "value": entry["val"], "accession": entry["accn"]}
+
+
+def _revenue(name: str, entries: list[dict]) -> tuple[dict, list[str]] | None:
+    built = _ttm(entries)
+    if built is None:
+        return None
+    basis, parts = built
+    concept = f"us-gaap:{name}"
+    periods = {k: _period(v) for k, v in parts.items()}
+    if basis == "TTM":
+        value = parts["fy"]["val"] + parts["ytd"]["val"] - parts["priorYtd"]["val"]
+        return _item(value, "USD", concept, parts["ytd"], basis="TTM", periods=periods), []
+    warnings = []
+    if basis == "FY?":
+        warnings.append(
+            "revenueTtm: the year-ago year-to-date value is missing; showing the last fiscal year (basis FY)"
+        )
+    return _item(parts["fy"]["val"], "USD", concept, parts["fy"], basis="FY", periods=periods), warnings
+
+
+def build_revenue(gaap: dict, warnings: list[str]) -> dict | None:
+    """Build the result of each revenue concept. The newest period end wins; a tie goes to the earlier name."""
+    built = [(name, got) for name in REVENUE if (got := _revenue(name, gaap.get(name, []))) is not None]
+    if not built:
+        warnings.append("revenueTtm: no annual revenue concept in the SEC facts; set to null")
+        return None
+    name, (item, found) = max(built, key=lambda b: (b[1][0]["periodEnd"], -REVENUE.index(b[0])))
+    warnings.extend(found)
+    return item
+
+
+def extract(slim: dict, today: date) -> tuple[dict, list[str]]:
+    """Return ({cash, debt, sharesOutstanding, revenueTtm}, warnings) from slim facts."""
+    warnings: list[str] = []
+    gaap, dei = slim["usGaap"], slim["dei"]
+    values = {
+        "cash": pick_cash(gaap, warnings),
+        "debt": build_debt(gaap, warnings),
+        "sharesOutstanding": build_shares(dei, warnings),
+        "revenueTtm": build_revenue(gaap, warnings),
+    }
+    for field, item in values.items():
+        if item is not None:
+            _stale(field, item, today, warnings)
+    return values, warnings
+
+
+def not_applicable_reason(slim: dict | None) -> str | None:
+    if slim is None or not slim.get("hasUsGaap"):
+        return "no SEC company facts (fund or not an SEC operating company)"
+    return None
+
+
+def config_check() -> None:
+    config.sec_contact()  # raises the config error (exit 9) when no contact is set

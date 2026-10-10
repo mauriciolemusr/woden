@@ -26,7 +26,7 @@ CHART = "https://query1.finance.yahoo.com/v8/finance/chart/GME"
 HOSTS = [
     "query1.finance.yahoo.com", "query2.finance.yahoo.com", "feeds.finance.yahoo.com",
     "api.nasdaq.com", "www.nasdaq.com", "www.sec.gov", "data.sec.gov", "apewisdom.io",
-    "api.stocktwits.com", "www.reddit.com", "cdn.cboe.com", "home.treasury.gov",
+    "api.stocktwits.com", "www.reddit.com", "cdn.cboe.com", "cdn-api.cboe.com", "home.treasury.gov",
 ]
 
 
@@ -57,7 +57,7 @@ def test_allowlist_rejects_other_host_non_get_and_plain_http(web, client):
         http.check_allowed("GET", f"https://{host}/x")
 
 
-def test_host_table_has_the_12_hosts_and_the_paces():
+def test_host_table_has_the_13_hosts_and_the_paces():
     assert sorted(http.HOSTS) == sorted(HOSTS)
     gaps = {h: p.min_gap for h, p in http.HOSTS.items()}
     assert gaps["query1.finance.yahoo.com"] == 0.5
