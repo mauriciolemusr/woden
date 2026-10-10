@@ -1,7 +1,7 @@
 [project]
 name = "woden-etrade"
 version = "0.1.0"
-description = "Read-only E*TRADE command-line tool for the Woden bot"
+description = "Read-only command-line tools for the Woden bot: E*TRADE (woden-etrade) and free market data (woden-data)"
 requires-python = ">=3.12"
 dependencies = [
     "requests",
@@ -13,9 +13,13 @@ dependencies = [
 
 [project.scripts]
 woden-etrade = "woden_etrade.cli:main"
+woden-data = "woden_data.cli:main"
 
 [dependency-groups]
 dev = ["pytest"]
+
+[tool.uv.build-backend]
+module-name = ["woden_etrade", "woden_data"]
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]
