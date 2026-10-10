@@ -98,6 +98,12 @@ def build_parser() -> argparse.ArgumentParser:
         f"{config.LOGIN_DEADLINE_HEADED:g} with --headed)",
     )
     p.add_argument("--headed", action="store_true", help="show the browser window")
+    p.add_argument(
+        "--assist",
+        action="store_true",
+        help="show the window and type nothing: you log on by hand, the tool does the rest "
+        "(implies --headed)",
+    )
     p.add_argument("--force", action="store_true", help="skip the renew step; always log in")
     p.add_argument(
         "--browser",
@@ -165,6 +171,7 @@ def _on_account(args, deadline, call) -> api.Result:
 def _login(args, deadline) -> api.Result:
     return login.run(
         headed=args.headed,
+        assist=args.assist,
         force=args.force,
         browser=args.browser,
         debug=args.debug,
@@ -223,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as stop:  # --help (0) or a usage error (2)
         return int(stop.code or 0)
 
+    if args.command == "login" and args.assist:
+        args.headed = True
     if args.command == "login" and args.timeout is None:
         args.timeout = config.LOGIN_DEADLINE_HEADED if args.headed else config.LOGIN_DEADLINE
     watchdog = _watchdog(args)

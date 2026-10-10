@@ -1,4 +1,4 @@
-"""Automatic E*TRADE login: renew first, then a browser flow with no typed input.
+"""Automatic E*TRADE login: renew first, then a browser flow (typed, or assist: typed by a human).
 
 This module holds the flow logic and the selector table. It never imports a
 browser. The flow talks to a small page driver (see `PageDriver`). Production
@@ -103,6 +103,9 @@ LOGOUT_URLS = [
 # ---- flow constants --------------------------------------------------------
 
 VERIFIER_FORMAT = re.compile(r"^[A-Za-z0-9]{4,8}$")
+# Assist, human-clicked Accept: the strict format. The E*TRADE verifier has 5 characters.
+# A 2FA code (6 digits) or a lower case word is not taken.
+HAND_VERIFIER_FORMAT = re.compile(r"^[A-Z0-9]{5}$")
 POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
 MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
@@ -112,6 +115,15 @@ FORM_STILL_SHOWN = (
     "(rejected or page changed)"
 )
 TWOFA_HINT = "2FA needed: approve the E*TRADE login on your phone or in the browser window"
+ASSIST_HINT = "assist: log on by hand in the browser window; do not close it"
+ASSIST_CLOSED = "assist: the browser window was closed"
+VERIFIER_POLLS = 4  # human-clicked Accept: the same verifier on this many polls in a row (2 s)
+# Assist trace: the selector keys whose candidates are counted (visible matches, numbers only).
+COUNT_KEYS = ("username", "password", "submit", "login_error", "twofa", "accept", "logout")
+
+
+def assist_timeout_reason(timeout: float) -> str:
+    return f"assist: no verifier before the timeout of {timeout:g} s"
 
 # page states
 LOGIN = "login"  # a log on form is shown
@@ -153,10 +165,24 @@ class PageDriver(Protocol):
         """End the E*TRADE web session. Raise if it cannot."""
 
     def save_debug(self, folder: Path, trace: "Trace") -> None:
-        """Save the debug note. Save a screenshot only while `accept_clicked` is False."""
+        """Save the debug note. Save a screenshot only while `accept_clicked` is False
+        and never in assist mode (`trace.assist`)."""
 
     def close(self) -> None:
         """Close the browser and every process it started. Must not raise."""
+
+
+class AssistDriver(PageDriver, Protocol):
+    """What the assist flow needs on top of `PageDriver`. It never types or submits."""
+
+    def window_closed(self) -> bool:
+        """True if the human closed the browser window."""
+
+    def where(self) -> str:
+        """The URL host and path of the page. Never the query string, never a fragment."""
+
+    def count_matches(self) -> dict[str, list[int]]:
+        """For each key in COUNT_KEYS: the number of visible matches of each table candidate."""
 
 
 DriverFactory = Callable[[str, bool, Path, float], PageDriver]
@@ -166,10 +192,15 @@ class Trace:
     """Facts about a run: the steps that ran and the last page states. No page text."""
 
     MAX_STATES = 10
+    MAX_CHANGES = 30
 
-    def __init__(self) -> None:
+    def __init__(self, assist: bool = False) -> None:
+        self.assist = assist
         self.steps: list[str] = []
         self.states: list[str] = []
+        self.changes: list[tuple[str, str]] = []  # assist: (state, host + path) per change
+        self.dropped = 0  # changes that fell off the front of `changes`
+        self.counts: dict[str, dict[str, list[int]]] = {}  # assist: "login" / "accept" -> counts
 
     def step(self, name: str) -> None:
         if name not in self.steps:
@@ -180,20 +211,54 @@ class Trace:
             self.states.append(state)
             del self.states[: -self.MAX_STATES]
 
+    def moved(self, state: str, where: str) -> None:
+        """Assist: record a change of state or of page (host and path only)."""
+        entry = (state, where)
+        if not self.changes or self.changes[-1] != entry:
+            self.changes.append(entry)
+            if len(self.changes) > self.MAX_CHANGES:
+                del self.changes[0]
+                self.dropped += 1
+
 
 def debug_note(
     host: str, title: str, trace: Trace, matched: dict[str, tuple[str, str]], screenshot: str
 ) -> str:
-    """The text of the debug note. Facts only: `matched` holds table entries, never page text."""
-    lines = [
-        f"host: {host}",
-        f"title: {secrets.scrub(' '.join(title.split()))}",
+    """The text of the debug note. Facts only: `matched` holds table entries, never page text.
+
+    In assist mode the human types in the window, so the title is left out too.
+    """
+    lines = [f"host: {host}"]
+    if not trace.assist:
+        lines.append(f"title: {secrets.scrub(' '.join(title.split()))}")
+    lines += [
         f"screenshot: {screenshot}",
         f"states: {', '.join(trace.states) or '-'}",
         f"steps: {', '.join(trace.steps) or '-'}",
     ]
     lines += [f"matched {key}: {kind} {value}" for key, (kind, value) in matched.items()]
+    if trace.assist:
+        lines += _assist_lines(trace)
     return "\n".join(lines) + "\n"
+
+
+def _assist_lines(trace: Trace) -> list[str]:
+    """Assist facts: state changes with host and path, and candidate match counts (numbers only)."""
+    lines = []
+    if trace.dropped:
+        lines.append(f"changes dropped: {trace.dropped}")
+    for number, (state, where) in enumerate(trace.changes, 1):
+        lines.append(f"change {number}: {state} {secrets.scrub(where)}")
+    for moment in ("login", "accept"):
+        counts = trace.counts.get(moment)
+        if counts is None:
+            continue
+        for key in COUNT_KEYS:
+            table = SELECTORS[key]
+            numbers = counts.get(key, [])
+            pairs = [f"{kind} {value}={n}" for (kind, value), n in zip(table, numbers)]
+            lines.append(f"count at {moment} {key}: {' | '.join(pairs) or '-'}")
+    return lines
 
 
 # ---- the flow --------------------------------------------------------------
@@ -303,6 +368,99 @@ def run_flow(
             raise _fail_on_deadline(timeout, waiting_2fa) from None
 
 
+def _assist_look(driver: AssistDriver, trace: Trace) -> tuple[str, str]:
+    """One poll: the state and the page place. A closed window ends the run, with no hang."""
+    if driver.window_closed():
+        raise LoginFailed(ASSIST_CLOSED)
+    try:
+        state = driver.state()
+        where = driver.where()
+        _count_once(driver, trace, state)
+    except ETradeError:
+        raise
+    except Exception:
+        if driver.window_closed():  # the window went away during the poll
+            raise LoginFailed(ASSIST_CLOSED) from None
+        raise
+    return state, where
+
+
+def _count_once(driver: AssistDriver, trace: Trace, state: str) -> None:
+    """Count the visible matches of each candidate the first time the page is LOGIN and ACCEPT."""
+    moment = "login" if state in (LOGIN, BAD_LOGIN) else "accept" if state == ACCEPT else None
+    if moment is not None and moment not in trace.counts:
+        try:
+            trace.counts[moment] = driver.count_matches()
+        except Exception:
+            pass  # a page that is moving: try again on the next poll
+
+
+def run_assist_flow(
+    driver: AssistDriver,
+    authorize_url: str,
+    *,
+    deadline: Deadline,
+    trace: Trace | None = None,
+) -> str:
+    """Open the authorize page and let the human log on. Return the verifier.
+
+    The flow never types and never submits. LOGIN, BAD_LOGIN, TWOFA and UNKNOWN mean
+    "wait for the human". Only the deadline and a closed window fail the run.
+    The tool clicks Accept when a button shows. If the human clicks Accept, the flow
+    sees that the Accept page came and the log on form went: it then watches for a
+    verifier and takes it only when the same value, in the strict `HAND_VERIFIER_FORMAT`,
+    shows on `VERIFIER_POLLS` polls in a row. The driver checks TWOFA before VERIFIER
+    so a code typed in a 2FA step is never read as a verifier.
+    """
+    trace = trace if trace is not None else Trace(assist=True)
+    timeout = deadline.seconds
+    accepted = by_hand = accept_seen = False
+    last_value: str | None = None
+    streak = 0
+    driver.open(authorize_url)
+    trace.step("opened")
+    sys.stderr.write(ASSIST_HINT + "\n")
+    sys.stderr.flush()
+    while True:
+        try:
+            deadline.check()
+        except DeadlineExceeded:
+            raise LoginFailed(assist_timeout_reason(timeout)) from None
+        state, where = _assist_look(driver, trace)
+        if state == VERIFIER and not (accepted or by_hand):
+            state = UNKNOWN  # a text field on an earlier page can look like a verifier
+        trace.seen(state)
+        trace.moved(state, where)
+        if state != VERIFIER:
+            last_value, streak = None, 0
+        if state == VERIFIER:
+            value = (driver.read_verifier() or "").strip()
+            if accepted:
+                return valid_verifier(value)
+            streak = streak + 1 if value == last_value else 1
+            last_value = value
+            if HAND_VERIFIER_FORMAT.fullmatch(value) and streak >= VERIFIER_POLLS:
+                return value
+        elif state in (LOGIN, BAD_LOGIN):
+            if by_hand:  # the form came back: Accept was not done
+                by_hand = accept_seen = driver.accept_clicked = False
+        else:
+            if state == ACCEPT:
+                accept_seen = True
+                if not accepted and driver.click_accept():
+                    accepted = True
+                    by_hand = False
+                    driver.accept_clicked = True
+                    trace.step("accept_clicked")
+            if accept_seen and not accepted and not by_hand:
+                by_hand = driver.accept_clicked = True  # the human may click Accept
+                trace.step("verifier_watch")
+        try:
+            deadline.sleep(POLL_SECONDS)
+        except DeadlineExceeded:
+            raise LoginFailed(assist_timeout_reason(timeout)) from None
+
+
 # ---- the command -----------------------------------------------------------
 
 
@@ -351,11 +509,12 @@ def run(
     debug: bool,
     deadline: Deadline,
     driver_factory: DriverFactory,
+    assist: bool = False,
 ) -> api.Result:
     """The `login` command. Returns the envelope data; raises ETradeError on failure."""
-    trace = Trace()
+    trace = Trace(assist=assist)
     try:
-        return _run(headed, force, browser, debug, deadline, driver_factory, trace)
+        return _run(headed, force, browser, debug, deadline, driver_factory, trace, assist)
     except DeadlineExceeded:
         failure = LoginFailed(f"timeout after {deadline.seconds:g} s")
     except LoginFailed as error:
@@ -364,12 +523,13 @@ def run(
     raise failure from None
 
 
-def _run(headed, force, browser, debug, deadline, driver_factory, trace) -> api.Result:
+def _run(headed, force, browser, debug, deadline, driver_factory, trace, assist) -> api.Result:
     if not force:
         renewed = _renew_first(deadline)
         if renewed is not None:
             return _result("renew", renewed, [])
-    username, password = web_credential()
+    # Assist: the human types the credential. The tool never reads it.
+    username, password = (None, None) if assist else web_credential()
     request_token, request_secret, url = oauth.get_request_token(deadline)
     secrets.register(url)
 
@@ -384,9 +544,14 @@ def _run(headed, force, browser, debug, deadline, driver_factory, trace) -> api.
         except Exception:
             raise LoginFailed(f"browser could not start ({browser})") from None
         try:
-            verifier = run_flow(
-                driver, url, username, password, headed=headed, deadline=deadline, trace=trace
-            )
+            if assist:
+                verifier = run_assist_flow(driver, url, deadline=deadline, trace=trace)
+                if debug:
+                    _save_debug(driver, trace)  # assist keeps a note on success too
+            else:
+                verifier = run_flow(
+                    driver, url, username, password, headed=headed, deadline=deadline, trace=trace
+                )
         except ETradeError:
             if debug:
                 _save_debug(driver, trace)
@@ -403,7 +568,7 @@ def _run(headed, force, browser, debug, deadline, driver_factory, trace) -> api.
     finally:
         warnings = _cleanup(driver)
     # The token is stored. A web logout failure is only a warning.
-    return _result("browser", token, warnings)
+    return _result("assist" if assist else "browser", token, warnings)
 
 
 def _save_debug(driver: PageDriver, trace: Trace) -> None:
