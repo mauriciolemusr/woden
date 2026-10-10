@@ -1,0 +1,217 @@
+"""Playwright page driver for the login flow (see login.py for the flow).
+
+One persistent browser context with a dedicated profile folder, so the E*TRADE
+"trusted device" cookie survives between runs. The default browser is the
+installed Microsoft Edge; no bundled browser is downloaded. Text goes in with
+real key events only: E*TRADE rejects input set by script (note 22, 3.2).
+
+`close()` never raises and leaves no process behind: it closes the context,
+stops Playwright, then kills any child process that is still alive.
+"""
+
+import re
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import procs, secrets
+from .errors import LoginFailed
+from .login import (
+    ACCEPT,
+    AUTHORIZE_PATH,
+    BAD_LOGIN,
+    LOGIN,
+    LOGOUT_URLS,
+    SELECTORS,
+    TWOFA,
+    UNKNOWN,
+    VERIFIER,
+    VERIFIER_FORMAT,
+)
+
+ACTION_TIMEOUT_MS = 10_000  # one click, type or navigation
+LOGOUT_TIMEOUT_MS = 8_000
+TYPE_DELAY_MS = 40  # between key presses
+LOAD_WAIT_MS = 6_000
+# Extra text candidates for the verifier when it is not in an <input>.
+VERIFIER_TEXT = ("css", "[id*='verif' i], [class*='verif' i]")
+
+
+class PlaywrightDriver:
+    def __init__(self, browser: str, headed: bool, profile: Path, timeout: float):
+        self._pw = None
+        self._context = None
+        self._page = None
+        try:
+            from playwright.sync_api import sync_playwright
+
+            profile.mkdir(parents=True, exist_ok=True)
+            self._pw = sync_playwright().start()
+            options = {
+                "user_data_dir": str(profile),
+                "headless": not headed,
+                "timeout": max(5_000, min(30_000, int(timeout * 1000))),
+                "args": ["--no-first-run", "--no-default-browser-check"],
+            }
+            if browser != "chromium":  # "msedge" or "chrome": the installed browser
+                options["channel"] = browser
+            self._context = self._pw.chromium.launch_persistent_context(**options)
+            self._context.set_default_timeout(ACTION_TIMEOUT_MS)
+            pages = self._context.pages
+            self._page = pages[0] if pages else self._context.new_page()
+        except Exception:
+            self.close()
+            raise LoginFailed(
+                f"browser could not start ({browser}); check that it is installed"
+            ) from None
+
+    # ---- finding things ----------------------------------------------------
+
+    def _roots(self):
+        """The page and its frames. The log on form may sit in a frame."""
+        page = self._page
+        return [page] + [f for f in page.frames if f != page.main_frame]
+
+    @staticmethod
+    def _locator(root, kind: str, value: str):
+        if kind == "css":
+            return root.locator(value)
+        pattern = re.compile(value, re.IGNORECASE)
+        if kind == "label":
+            return root.get_by_label(pattern)
+        if kind == "text":
+            return root.get_by_text(pattern)
+        if kind.startswith("role:"):
+            return root.get_by_role(kind[5:], name=pattern)
+        raise ValueError(f"unknown selector kind {kind}")
+
+    def _visible(self, key: str):
+        """The first visible element of the first candidate that has one. No waiting."""
+        for kind, value in SELECTORS[key]:
+            for root in self._roots():
+                try:
+                    element = self._locator(root, kind, value).first
+                    if element.is_visible():
+                        return element
+                except Exception:
+                    continue
+        return None
+
+    def _verifier_values(self) -> list[str]:
+        values: list[str] = []
+        for kind, value in SELECTORS["verifier"] + [VERIFIER_TEXT]:
+            for root in self._roots():
+                try:
+                    for element in self._locator(root, kind, value).all()[:10]:
+                        if not element.is_visible():
+                            continue
+                        try:
+                            text = element.input_value(timeout=500)
+                        except Exception:
+                            text = element.inner_text(timeout=500)
+                        text = (text or "").strip()
+                        if VERIFIER_FORMAT.fullmatch(text):
+                            values.append(text)
+                except Exception:
+                    continue
+        return values
+
+    # ---- the PageDriver interface -----------------------------------------
+
+    def open(self, url: str) -> None:
+        self._page.goto(url, wait_until="domcontentloaded", timeout=ACTION_TIMEOUT_MS)
+
+    def state(self) -> str:
+        if self._visible("password"):
+            return BAD_LOGIN if self._visible("login_error") else LOGIN
+        if self._visible("accept"):
+            return ACCEPT
+        if self._visible("twofa"):
+            return TWOFA
+        if self._verifier_values():
+            return VERIFIER
+        if AUTHORIZE_PATH.search(urlsplit(self._page.url).path):
+            return ACCEPT  # the authorize page without a known Accept button
+        return UNKNOWN
+
+    def sign_in(self, username: str, password: str) -> None:
+        user, secret = self._visible("username"), self._visible("password")
+        if user is None or secret is None:
+            raise LoginFailed("login form not found (page changed?)")
+        for field, text in ((user, username), (secret, password)):
+            field.click()
+            field.press("Control+A")
+            field.press("Delete")
+            field.press_sequentially(text, delay=TYPE_DELAY_MS)  # real key events
+        submit = self._visible("submit")
+        if submit is not None:
+            submit.click()
+        else:
+            secret.press("Enter")
+        self._wait_load()
+
+    def click_accept(self) -> bool:
+        button = self._visible("accept")
+        if button is None:
+            return False
+        button.click()
+        self._wait_load()
+        return True
+
+    def read_verifier(self) -> str | None:
+        values = self._verifier_values()
+        return values[0] if values else None
+
+    def log_out(self) -> None:
+        if self._page is None or self._page.is_closed():
+            raise RuntimeError("no page")
+        link = self._visible("logout")
+        if link is not None:
+            link.click(timeout=LOGOUT_TIMEOUT_MS)
+            self._wait_load()
+            return
+        for url in LOGOUT_URLS:
+            reply = self._page.goto(url, wait_until="domcontentloaded", timeout=LOGOUT_TIMEOUT_MS)
+            if reply is not None and reply.ok:
+                return
+        raise RuntimeError("no logout link or URL worked")
+
+    def save_debug(self, folder: Path) -> None:
+        """Screenshot plus page host and title. Never on the verifier page, never HTML."""
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        on_verifier = bool(self._verifier_values())
+        host = urlsplit(self._page.url).hostname or "?"
+        title = secrets.scrub(self._page.title())
+        note = f"host: {host}\ntitle: {title}\nscreenshot: {'skipped (verifier page)' if on_verifier else 'saved'}\n"
+        (folder / f"{stamp}.txt").write_text(note, encoding="utf-8")
+        if not on_verifier:
+            self._page.screenshot(path=str(folder / f"{stamp}.png"))
+
+    def close(self) -> None:
+        for step in (
+            getattr(self._context, "close", None),
+            getattr(self._pw, "stop", None),
+        ):
+            if step is not None:
+                try:
+                    step()
+                except Exception:
+                    pass
+        self._context = self._pw = self._page = None
+        try:
+            procs.kill_descendants()  # a browser helper that survived the close
+        except Exception:
+            pass
+
+    # ---- helpers -----------------------------------------------------------
+
+    def _wait_load(self) -> None:
+        try:
+            self._page.wait_for_load_state("domcontentloaded", timeout=LOAD_WAIT_MS)
+        except Exception:
+            pass
+
+
+def make_driver(browser: str, headed: bool, profile: Path, timeout: float) -> PlaywrightDriver:
+    return PlaywrightDriver(browser, headed, profile, timeout)

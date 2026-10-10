@@ -8,6 +8,7 @@ dependencies = [
     "requests-oauthlib",
     "keyring",
     "tzdata",
+    "playwright>=1.63.0",
 ]
 
 [project.scripts]
