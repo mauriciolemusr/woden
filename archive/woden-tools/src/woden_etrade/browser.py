@@ -10,6 +10,7 @@ stops Playwright, then kills any child process that is still alive.
 """
 
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -53,6 +54,19 @@ LAUNCH_ARGS = [
     "--disable-blink-features=AutomationControlled",
 ]
 HEADED_ARGS = ["--window-position=80,80", "--window-size=1280,900"]
+# Hidden mode: a normal headed window, off every monitor, then hidden with win32. The extra
+# switches keep a hidden window working like a shown one (no occlusion or background throttling).
+HIDDEN_ARGS = [
+    "--window-position=-32000,-32000",
+    "--window-size=1280,900",
+    "--disable-features=CalculateNativeWinOcclusion",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
+]
+HIDE_POLL_SECONDS = 0.02  # while the browser starts: how often a new window is hidden
+HEADED, HEADLESS, HIDDEN = "headed", "headless", "hidden"
+HEADLESS_MARK = "HeadlessChrome"
 IGNORED_DEFAULT_ARGS = ["--enable-automation"]
 # Tier b of the verifier: a visible element with no child element, outside links, buttons and
 # page chrome. Its own text must be the strict token. `all_inner_texts` reads them in one call.
@@ -68,13 +82,30 @@ STRUCTURE_TAGS = (
 MAX_STRUCTURE = 60
 
 
-def launch_options(browser: str, headed: bool, profile: Path, timeout: float) -> dict:
-    """The options for `launch_persistent_context`. Pure: no browser starts here."""
+def clean_user_agent(user_agent: str) -> str:
+    """The user agent of a headed browser: the same string with no "Headless" mark."""
+    return user_agent.replace(HEADLESS_MARK, "Chrome")
+
+
+def launch_options(
+    browser: str, mode: str, profile: Path, timeout: float, user_agent: str | None = None
+) -> dict:
+    """The options for `launch_persistent_context`. Pure: no browser starts here.
+
+    `mode` is "headed", "headless" or "hidden" (a headed window, off screen and hidden). Headless
+    gets `user_agent` (see `clean_user_agent`) so it does not announce itself.
+    """
+    if mode == HEADED:
+        extra = HEADED_ARGS
+    elif mode == HIDDEN:
+        extra = HIDDEN_ARGS
+    else:
+        extra = [f"--user-agent={user_agent}"] if user_agent else []
     options = {
         "user_data_dir": str(profile),
-        "headless": not headed,
+        "headless": mode == HEADLESS,
         "timeout": max(5_000, min(30_000, int(timeout * 1000))),
-        "args": LAUNCH_ARGS + (HEADED_ARGS if headed else []),
+        "args": LAUNCH_ARGS + extra,
         "ignore_default_args": list(IGNORED_DEFAULT_ARGS),
     }
     if browser != "chromium":  # "msedge" or "chrome": the installed browser
@@ -82,12 +113,60 @@ def launch_options(browser: str, headed: bool, profile: Path, timeout: float) ->
     return options
 
 
+def installed_user_agent(pw, browser: str) -> str | None:
+    """The user agent this PC's browser sends when it is headed. One short headless start reads
+    the real value (so no version is hard-coded) and the "Headless" mark is replaced. None if the
+    start fails: the run then goes on with the default user agent."""
+    options: dict = {"headless": True, "args": list(LAUNCH_ARGS), "timeout": 20_000}
+    if browser != "chromium":
+        options["channel"] = browser
+    try:
+        probe = pw.chromium.launch(**options)
+        try:
+            session = probe.new_browser_cdp_session()
+            return clean_user_agent(session.send("Browser.getVersion")["userAgent"])
+        finally:
+            probe.close()
+    except Exception:
+        return None
+
+
+class _HideWatcher:
+    """While the hidden browser starts: hide each new window of our process tree at once, so no
+    window shows on the desktop and no taskbar button stays. Best effort; never raises."""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                winwin.hide({pid for pid, _name in procs.descendants()})
+            except Exception:
+                pass
+            self._stop.wait(HIDE_POLL_SECONDS)
+
+    def __enter__(self):
+        if winwin.available():
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=2)
+
+
 class PlaywrightDriver:
-    def __init__(self, browser: str, headed: bool, profile: Path, timeout: float):
+    mode = HEADLESS
+
+    def __init__(self, browser: str, mode: str, profile: Path, timeout: float):
         self._pw = None
         self._context = None
         self._page = None
-        self._headed = headed
+        self.mode = mode
+        self._headed = mode == HEADED
         self._stamp: str | None = None  # one name stem for the files of this run
         self.accept_clicked = False  # set by the flow; the verifier is only read after it
         self._found: str | None = None  # the verifier `state()` found on its last poll
@@ -97,8 +176,14 @@ class PlaywrightDriver:
 
             profile.mkdir(parents=True, exist_ok=True)
             self._pw = sync_playwright().start()
-            options = launch_options(browser, headed, profile, timeout)
-            self._context = self._pw.chromium.launch_persistent_context(**options)
+            agent = installed_user_agent(self._pw, browser) if mode == HEADLESS else None
+            options = launch_options(browser, mode, profile, timeout, agent)
+            if mode == HIDDEN:
+                with _HideWatcher():
+                    self._context = self._pw.chromium.launch_persistent_context(**options)
+                    self._hide_windows()
+            else:
+                self._context = self._pw.chromium.launch_persistent_context(**options)
             self._context.set_default_timeout(ACTION_TIMEOUT_MS)
             pages = self._context.pages
             self._page = pages[0] if pages else self._context.new_page()
@@ -230,10 +315,22 @@ class PlaywrightDriver:
 
     # ---- the PageDriver interface -----------------------------------------
 
+    def _hide_windows(self) -> None:
+        """Hidden mode: hide every browser window of this run. A new window (a popup) is hidden
+        at the next call. Never raises. Never raises a window or takes the focus."""
+        if self.mode != HIDDEN:
+            return
+        try:
+            winwin.hide({pid for pid, _name in procs.descendants()})
+        except Exception:
+            pass
+
     def open(self, url: str) -> None:
+        self._hide_windows()
         self._page.goto(url, wait_until="domcontentloaded", timeout=ACTION_TIMEOUT_MS)
 
     def state(self) -> str:
+        self._hide_windows()
         if self._visible("password"):  # a form wins over anything else on the page
             return BAD_LOGIN if self._visible("login_error") else LOGIN
         if self._visible("accept"):
@@ -398,7 +495,8 @@ class PlaywrightDriver:
 
     def _run_stamp(self) -> str:
         if getattr(self, "_stamp", None) is None:
-            self._stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            mode = getattr(self, "mode", "")  # a second try (the fallback) must not reuse the name
+            self._stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{mode}" if mode else "")
         return self._stamp
 
     def save_progress(self, folder: Path, seconds: int) -> None:
@@ -423,7 +521,8 @@ class PlaywrightDriver:
                 trace.structure = self._structure()
             except Exception:
                 trace.structure = []
-        title = "" if trace.assist else self._page.title()  # no page text in assist mode
+        # No page text in assist mode, and none if the page never opened (an error page).
+        title = "" if trace.assist or "opened" not in trace.steps else self._page.title()
         note = debug_note(host, title, trace, self.matched, shot)
         (folder / f"{stamp}.txt").write_text(note, encoding="utf-8")
         if shot == "saved":
@@ -454,5 +553,5 @@ class PlaywrightDriver:
             pass
 
 
-def make_driver(browser: str, headed: bool, profile: Path, timeout: float) -> PlaywrightDriver:
-    return PlaywrightDriver(browser, headed, profile, timeout)
+def make_driver(browser: str, mode: str, profile: Path, timeout: float) -> PlaywrightDriver:
+    return PlaywrightDriver(browser, mode, profile, timeout)

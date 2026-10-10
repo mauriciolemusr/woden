@@ -104,6 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="show the window and type nothing: you log on by hand, the tool does the rest "
         "(implies --headed)",
     )
+    p.add_argument(
+        "--mode",
+        choices=login.MODE_CHOICES,
+        default=login.AUTO,
+        help="how the browser runs when it is not --headed: headless (no window), hidden (a window "
+        "nobody can see, no focus) or auto = headless, then one try in hidden mode if the first "
+        "page does not load (default %(default)s)",
+    )
     p.add_argument("--force", action="store_true", help="skip the renew step; always log in")
     p.add_argument(
         "--browser",
@@ -170,7 +178,7 @@ def _on_account(args, deadline, call) -> api.Result:
 
 def _login(args, deadline) -> api.Result:
     return login.run(
-        headed=args.headed,
+        mode=login.HEADED if args.headed else args.mode,
         assist=args.assist,
         force=args.force,
         browser=args.browser,
@@ -219,6 +227,8 @@ HANDLERS = {
 
 
 def _validate(args) -> None:
+    if args.command == "login" and args.headed and args.mode != login.AUTO:
+        raise UsageError("--mode is for an unattended run: do not use it with --headed or --assist")
     if args.command == "transactions" and args.start and args.end and args.start > args.end:
         raise UsageError("--start is after --end")
 

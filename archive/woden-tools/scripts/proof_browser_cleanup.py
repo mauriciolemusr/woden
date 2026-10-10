@@ -50,7 +50,7 @@ def show(title, items):
 
 def child(case: str, browser: str, profile: str) -> int:
     """Runs inside the child process: start the driver, then close or hit the watchdog."""
-    driver = PlaywrightDriver(browser, False, Path(profile), 30.0)
+    driver = PlaywrightDriver(browser, "headless", Path(profile), 30.0)
     driver.open("about:blank")
     tree = procs.descendants()
     print(json.dumps({"pid": os.getpid(), "tree": tree}), flush=True)

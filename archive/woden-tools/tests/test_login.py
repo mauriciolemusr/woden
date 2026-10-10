@@ -47,6 +47,7 @@ class FakeDriver:
         window=True,
         send_code=True,
         code_field=False,
+        open_error=None,
     ):
         self.states = list(states)
         self.verifiers = list(verifiers) if verifiers is not None else None
@@ -63,6 +64,7 @@ class FakeDriver:
         self.verifier, self.accept = verifier, accept
         self.logout_error, self.state_error = logout_error, state_error
         self.type_error = type_error
+        self.open_error = open_error  # the first navigation raises this
         self.events: list[str] = []
         self.signed_in: tuple[str, str] | None = None
         self.opened_url: str | None = None
@@ -78,6 +80,8 @@ class FakeDriver:
     def open(self, url):
         self.events.append("open")
         self.opened_url = url
+        if self.open_error:
+            raise self.open_error
 
     def state(self):
         if self.state_error:
@@ -172,11 +176,11 @@ def use(monkeypatch):
     calls: list[tuple] = []
 
     def install(driver):
-        def factory(browser_name, headed, profile, timeout):
-            calls.append((browser_name, headed, profile, timeout))
+        def factory(browser_name, mode, profile, timeout):
+            calls.append((browser_name, mode, profile, timeout))
             if isinstance(driver, Exception):
                 raise driver
-            return driver
+            return driver.pop(0) if isinstance(driver, list) else driver  # a list: one per start
 
         monkeypatch.setattr(browser, "make_driver", factory)
 
@@ -266,8 +270,9 @@ def test_happy_path_stores_token_logs_out_and_closes(login_run, oauth_routes, st
     verifier_call = oauth_routes.calls[-1]
     assert f'oauth_verifier="{FAKE_VERIFIER}"' in verifier_call["headers"]["Authorization"]
     assert "ACCTOK_FAKE_0002" in stored_token_json(store)
-    browser_name, headed, profile, timeout = use.calls[0]
-    assert (browser_name, headed) == ("msedge", False) and 179 < timeout <= 180
+    browser_name, mode, profile, timeout = use.calls[0]
+    assert (browser_name, mode) == ("msedge", "headless") and 179 < timeout <= 180
+    assert out["mode"] == "headless" and out["data"]["mode"] == "headless"
     assert profile.parts[-2:] == ("var", "browser-profile")
 
 
@@ -283,7 +288,8 @@ def test_2fa_in_headless_is_exit_8(login_run, use):
         "ok": False,
         "error": "login_failed",
         "reason": "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window",
-        "steps": ["opened", "typed", "submitted", "twofa_seen"],
+        "steps": ["browser_started", "opened", "typed", "submitted", "twofa_seen"],
+        "modes": ["headless"],
     }
     assert driver.events[-2:] == ["logout", "close"]
     assert "send_code" not in driver.events  # no SMS when nobody can type it
@@ -294,7 +300,7 @@ def test_2fa_in_headed_waits_then_continues(login_run, use, fake_clock):
     use(driver)
     code, out, lines = login_run("--headed")
     assert code == 0 and out["method"] == "browser"
-    assert use.calls[0][1] is True and 299 < use.calls[0][3] <= 300  # headed deadline: 300 s
+    assert use.calls[0][1] == "headed" and 299 < use.calls[0][3] <= 300  # headed deadline: 300 s
     assert lines == [login.TWOFA_HINT_SENT]  # one short line, once
     assert lines[0] == (
         "2FA: E*TRADE sent an SMS code to your phone. Type the 6-digit code in the browser window, "
@@ -442,7 +448,7 @@ def test_error_text_before_submit_cannot_trigger_the_fast_rejection(login_run, u
     use(driver)
     code, _, lines = login_run()
     assert code == 8 and last_error(lines)["reason"] == login.FORM_STILL_SHOWN
-    assert last_error(lines)["steps"] == ["opened", "error_text_before_submit", "typed", "submitted"]
+    assert last_error(lines)["steps"] == ["browser_started", "opened", "error_text_before_submit", "typed", "submitted"]
     assert driver.events.count("type") == 1
     # the page moves on after 2 s: no failure
     use(FakeDriver([BAD_LOGIN] * 5 + [ACCEPT, VERIFIER]))
@@ -463,14 +469,14 @@ def test_failure_before_the_submit_never_says_rejected(login_run, use):
     use(FakeDriver([UNKNOWN]))
     _, _, lines = login_run()
     assert last_error(lines)["reason"] == "login form not found (page changed?)"
-    assert last_error(lines)["steps"] == ["opened"]
+    assert last_error(lines)["steps"] == ["browser_started", "opened"]
     # an error text on a page with no fields to type into
     missing = LoginFailed("login form not found (page changed?)")
     driver = FakeDriver([BAD_LOGIN], type_error=missing)
     use(driver)
     _, _, lines = login_run()
     assert last_error(lines)["reason"] == "login form not found (page changed?)"
-    assert last_error(lines)["steps"] == ["opened", "error_text_before_submit"]
+    assert last_error(lines)["steps"] == ["browser_started", "opened", "error_text_before_submit"]
     assert "submit" not in driver.events
 
 
@@ -510,10 +516,11 @@ def test_steps_and_debug_note_hold_facts_and_no_secret(login_run, use):
     driver = FakeDriver([LOGIN, BAD_LOGIN])
     use(driver)
     _, _, lines = login_run("--debug")
-    assert last_error(lines)["steps"] == ["opened", "typed", "submitted"]
+    assert last_error(lines)["steps"] == ["browser_started", "opened", "typed", "submitted"]
     (note,) = driver.debug_notes
     assert "host: us.etrade.com" in note and "title: Log on to E*TRADE" in note
-    assert "states: login, bad_login" in note and "steps: opened, typed, submitted" in note
+    assert "states: login, bad_login" in note and "steps: browser_started, opened, typed, submitted" in note
+    assert "mode: headless" in note
     assert "matched password: css input[name='PASSWORD']" in note
     for secret in WEB_SECRETS:
         assert secret not in note
@@ -521,7 +528,7 @@ def test_steps_and_debug_note_hold_facts_and_no_secret(login_run, use):
     # without --debug there is no note, but `steps` stays
     use(FakeDriver([LOGIN, ACCEPT], accept=False))
     _, _, lines = login_run()
-    assert last_error(lines)["steps"] == ["opened", "typed", "submitted"]
+    assert last_error(lines)["steps"] == ["browser_started", "opened", "typed", "submitted"]
 
 
 # ---- busy page after the submit, debug screenshots, window, launch ----------
@@ -539,7 +546,7 @@ def test_busy_page_waits_past_15_s_and_the_credential_goes_in_once(login_run, us
     use(FakeDriver([LOGIN], busy=[True] * 20 + [False]))
     code, _, lines = login_run("--force")
     assert code == 8 and last_error(lines)["reason"] == login.FORM_STILL_SHOWN
-    assert last_error(lines)["steps"] == ["opened", "typed", "submitted", "busy_seen"]
+    assert last_error(lines)["steps"] == ["browser_started", "opened", "typed", "submitted", "busy_seen"]
 
 
 def test_busy_longer_than_90_s_fails_with_the_busy_reason_after_one_submit(login_run, use, fake_clock):
@@ -552,7 +559,7 @@ def test_busy_longer_than_90_s_fails_with_the_busy_reason_after_one_submit(login
     assert error["reason"] == "login still processing 90 s after submit (E*TRADE did not answer; bot check?)"
     assert 90 <= sum(fake_clock.sleeps) < 92
     assert driver.events.count("type") == 1 and driver.events.count("submit") == 1
-    assert error["steps"] == ["opened", "typed", "submitted", "busy_seen"]
+    assert error["steps"] == ["browser_started", "opened", "typed", "submitted", "busy_seen"]
     assert driver.events[-2:] == ["logout", "close"]
 
 
@@ -597,13 +604,13 @@ def test_headed_run_with_no_visible_window_stops_before_the_page_opens(login_run
     error = last_error(lines)
     assert error["reason"] == login.WINDOW_HIDDEN
     assert error["reason"].endswith("(start the command from your own PowerShell)")
-    assert error["steps"] == []
+    assert error["steps"] == ["browser_started"]  # the browser started, the page never opened
     assert driver.events == ["logout", "close"]  # nothing opened, nothing typed
     assert driver.window_calls == 1
     # a visible window adds the step before `opened`; a headless run never asks
     use(FakeDriver([LOGIN, BAD_LOGIN, BAD_LOGIN]))
     _, _, lines = login_run("--headed", "--force")
-    assert last_error(lines)["steps"][:2] == ["window_visible", "opened"]
+    assert last_error(lines)["steps"][:3] == ["browser_started", "window_visible", "opened"]
     driver = FakeDriver(window=False)
     use(driver)
     code, _, _ = login_run("--force")
@@ -615,16 +622,16 @@ def test_headed_run_with_no_visible_window_stops_before_the_page_opens(login_run
 
 
 def test_launch_options_hold_the_two_argument_changes(tmp_path):
-    options = browser.launch_options("msedge", False, tmp_path, 120)
+    options = browser.launch_options("msedge", "headless", tmp_path, 120)
     assert "--disable-blink-features=AutomationControlled" in options["args"]
     assert options["ignore_default_args"] == ["--enable-automation"]
     assert options["channel"] == "msedge" and options["headless"] is True
     assert options["user_data_dir"] == str(tmp_path)
     assert not any(a.startswith(("--window-", "--user-agent")) for a in options["args"])
-    headed = browser.launch_options("msedge", True, tmp_path, 300)
+    headed = browser.launch_options("msedge", "headed", tmp_path, 300)
     assert headed["headless"] is False and "--window-position=80,80" in headed["args"]
     assert "--disable-blink-features=AutomationControlled" in headed["args"]
-    assert "channel" not in browser.launch_options("chromium", True, tmp_path, 300)
+    assert "channel" not in browser.launch_options("chromium", "headed", tmp_path, 300)
 
 
 def test_typing_delays_come_from_the_replaceable_clock(monkeypatch, fake_clock):
@@ -714,10 +721,10 @@ def test_browser_close_runs_on_every_failure(login_run, use):
     use(RuntimeError("never"))  # the browser does not start: nothing to close
     code, _, lines = login_run()
     assert code == 8 and last_error(lines)["reason"] == "browser could not start (msedge)"
-    # a driver error shows its class, never its text
-    use(FakeDriver(state_error=RuntimeError("boom: secret text must not show")))
+    # a driver error shows its class and a safe text (see test_browser_error_text_*)
+    use(FakeDriver(state_error=RuntimeError("boom: text of the error")))
     _, _, lines = login_run()
-    assert last_error(lines)["reason"] == "browser error (RuntimeError)"
+    assert last_error(lines)["reason"] == "browser error (RuntimeError: boom: text of the error)"
 
 
 def test_logout_failure_is_a_warning_when_the_token_is_stored(login_run, use, store):
@@ -766,7 +773,7 @@ def test_assist_types_nothing_reads_no_credential_and_sets_the_method(assist_run
     assert lines == [login.ASSIST_HINT]  # one short line: no URL, no secret
     assert driver.events == ["open", "accept", "logout", "close"]  # never type, never submit
     assert driver.signed_in is None
-    assert use.calls[0][1] is True and 299 < use.calls[0][3] <= 300  # implies headed, 300 s
+    assert use.calls[0][1] == "headed" and 299 < use.calls[0][3] <= 300  # implies headed, 300 s
     assert "ACCTOK_FAKE_0002" in stored_token_json(store)
 
 
@@ -825,7 +832,7 @@ def test_assist_deadline_and_closed_window_reasons(assist_run, use):
     assert (code, out) == (8, None)
     error = last_error(lines)
     assert error["reason"] == "assist: no verifier before the timeout of 3 s"
-    assert error["steps"] == ["window_visible", "opened"]  # `steps` stays
+    assert error["steps"] == ["browser_started", "window_visible", "opened"]  # `steps` stays
     assert driver.events[-2:] == ["logout", "close"] and "type" not in driver.events
     # the human closes the window: exit 8 at once, no hang
     driver = FakeDriver([LOGIN], closed_after=4)
@@ -1080,7 +1087,133 @@ def test_failed_run_after_accept_with_debug_keeps_the_verifier_and_the_screensho
     driver = FakeDriver([LOGIN, ACCEPT, UNKNOWN])
     use(driver)
     code, _, lines = login_run("--debug")
-    assert code == 8 and last_error(lines)["steps"] == ["opened", "typed", "submitted", "accept_clicked"]
+    assert code == 8 and last_error(lines)["steps"] == ["browser_started", "opened", "typed", "submitted", "accept_clicked"]
     (note,) = driver.debug_notes
     assert driver.screenshots == [False] and "screenshot: skipped (after Accept)" in note
     assert FAKE_VERIFIER not in note and FAKE_VERIFIER not in "\n".join(lines)
+
+
+# ---- unattended modes: error text, fallback, hidden (lane headless) ----------------------------
+
+NAV_ERROR = "Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at {url}\nCall log:\n  - navigating to {url}"
+AUTHORIZE_LIKE = "https://us.etrade.com/e/t/etws/authorize?key=KEYVAL_FAKE_77&token=TOKVAL_FAKE_88#frag_FAKE_99"
+
+
+def test_safe_error_text_cuts_urls_scrubs_secrets_and_the_length():
+    from woden_etrade import secrets
+
+    error = RuntimeError(NAV_ERROR.format(url=AUTHORIZE_LIKE))
+    text = login.safe_error_text(error)
+    assert text == "RuntimeError: Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://us.etrade.com/e/t/etws/authorize"
+    for value in ("KEYVAL_FAKE_77", "TOKVAL_FAKE_88", "frag_FAKE_99", "key=", "token=", "Call log"):
+        assert value not in text  # the query, the fragment and the 2nd line are gone
+    secrets.register("hunter2_FAKE")
+    assert login.safe_error_text(ValueError("bad  hunter2_FAKE\t value")) == "ValueError: bad *** value"
+    long = login.safe_error_text(ValueError("x" * 500))
+    assert len(long) == len("ValueError: ") + login.MAX_ERROR_TEXT
+    assert login.safe_error_text(ValueError("")) == "ValueError"
+
+
+def test_browser_error_reason_has_class_and_text_and_steps_are_not_empty(login_run, use):
+    use(FakeDriver(open_error=RuntimeError(NAV_ERROR.format(url="https://us.etrade.com/x?a=1"))))
+    code, _, lines = login_run("--mode", "headless", "--debug")
+    error = last_error(lines)
+    assert code == 8 and error["reason"] == (
+        "browser error (RuntimeError: Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://us.etrade.com/x)"
+    )
+    assert error["steps"] == ["browser_started"] and error["modes"] == ["headless"]  # never empty
+
+
+def test_auto_mode_tries_hidden_one_time_after_a_failed_first_navigation(login_run, use, store):
+    first = FakeDriver(open_error=RuntimeError("net::ERR_FAILED"))
+    second = FakeDriver()
+    use([first, second])
+    code, out, lines = login_run("--debug")
+    assert code == 0 and out["mode"] == "hidden" and lines == []
+    assert [call[1] for call in use.calls] == ["headless", "hidden"]  # the default mode is auto
+    assert first.events == ["open", "close"]  # nothing typed, no logout (no page ever opened)
+    assert first.signed_in is None and second.signed_in == (FAKE_USER, FAKE_PASSWORD)
+    assert second.events == ["open", "type", "submit", "accept", "logout", "close"]
+    assert second.window_calls == 0  # the window check does not run in hidden mode
+    (note,) = first.debug_notes  # a failure before `opened` writes the note: no screenshot
+    assert "mode: headless" in note and "screenshot: skipped (before the page opened)" in note
+    assert "ACCTOK_FAKE_0002" in stored_token_json(store)
+
+
+def test_auto_mode_fails_after_both_tries_and_records_both(login_run, use):
+    use([FakeDriver(open_error=RuntimeError("net::ERR_ONE")), FakeDriver(open_error=OSError("net::ERR_TWO"))])
+    code, out, lines = login_run()
+    error = last_error(lines)
+    assert (code, out) == (8, None) and len(lines) == 1
+    assert error["reason"] == "browser error (OSError: net::ERR_TWO)"
+    assert error["modes"] == ["headless", "hidden"]
+    assert error["steps"] == [
+        "browser_started", "navigation_failed", "fallback_hidden", "browser_restarted",
+    ]
+
+
+def test_no_fallback_after_the_credential_was_typed(login_run, use):
+    driver = FakeDriver(type_error=RuntimeError("net::ERR_RESET"))
+    use([driver, FakeDriver()])
+    code, _, lines = login_run()
+    assert code == 8 and len(use.calls) == 1  # one browser start: the credential is typed once
+    assert last_error(lines)["modes"] == ["headless"] and driver.events.count("type") == 1
+    assert driver.events[-2:] == ["logout", "close"]
+    # a named mode never falls back, not even on a failed first navigation
+    use([FakeDriver(open_error=RuntimeError("net::ERR_X")), FakeDriver()])
+    use.calls.clear()
+    assert login_run("--mode", "headless", "--force")[0] == 8 and len(use.calls) == 1
+
+
+@pytest.mark.parametrize("mode", ["headless", "hidden"])
+def test_2fa_in_an_unattended_mode_fails_at_once_and_sends_no_code(login_run, use, mode):
+    driver = FakeDriver([LOGIN, TWOFA], code_field=True)
+    use(driver)
+    code, out, lines = login_run("--mode", mode)
+    assert (code, out) == (8, None) and len(use.calls) == 1 and use.calls[0][1] == mode
+    assert last_error(lines)["reason"] == login.TWOFA_HEADLESS
+    assert "send_code" not in driver.events and driver.events.count("type") == 1
+    assert driver.events[-2:] == ["logout", "close"]
+
+
+def test_mode_option_parsing_and_conflicts(login_run, use):
+    parser = cli.build_parser()
+    assert parser.parse_args(["login"]).mode == "auto"
+    for value in ("headless", "hidden", "auto"):
+        assert parser.parse_args(["login", "--mode", value]).mode == value
+    for argv in (["login", "--mode", "headed"], ["login", "--mode", "x"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(argv)
+    use(FakeDriver())
+    for flags in (("--headed", "--mode", "hidden"), ("--assist", "--mode", "headless")):
+        code, out, lines = login_run(*flags)
+        assert (code, out) == (2, None) and last_error(lines)["error"] == "usage"
+    assert use.calls == []  # a usage error starts no browser
+    use(FakeDriver())
+    assert login_run("--headed", "--mode", "auto")[1]["mode"] == "headed"
+
+
+def test_launch_options_per_mode(tmp_path):
+    agent = "Mozilla/5.0 (X) Chrome/9.0.0.0 Safari/537.36 Edg/9.0.0.0"
+    headless = browser.launch_options("msedge", "headless", tmp_path, 120, agent)
+    assert headless["headless"] is True and f"--user-agent={agent}" in headless["args"]
+    assert not any(a.startswith("--window-") for a in headless["args"])
+    assert not any(a.startswith("--user-agent") for a in browser.launch_options("msedge", "headless", tmp_path, 1)["args"])
+    hidden = browser.launch_options("msedge", "hidden", tmp_path, 120, agent)
+    assert hidden["headless"] is False and "--window-position=-32000,-32000" in hidden["args"]
+    assert not any(a.startswith("--user-agent") for a in hidden["args"])  # a real headed browser
+    headed = browser.launch_options("msedge", "headed", tmp_path, 120, agent)
+    assert headed["headless"] is False and "--window-position=80,80" in headed["args"]
+    for options in (headless, hidden, headed):
+        assert "--disable-blink-features=AutomationControlled" in options["args"]
+    assert browser.clean_user_agent("A HeadlessChrome/155.0.0.0 B") == "A Chrome/155.0.0.0 B"
+    assert browser.clean_user_agent("A Chrome/155.0.0.0 B") == "A Chrome/155.0.0.0 B"
+
+
+def test_hidden_mode_envelope_and_no_window_check(login_run, use):
+    driver = FakeDriver()
+    use(driver)
+    code, out, lines = login_run("--mode", "hidden")
+    assert code == 0 and lines == [] and out["method"] == "browser" and out["mode"] == "hidden"
+    assert use.calls[0][1] == "hidden" and driver.window_calls == 0
+    assert driver.events == ["open", "type", "submit", "accept", "logout", "close"]

@@ -84,7 +84,7 @@ def main() -> int:
     tree: set[int] = set()
     with tempfile.TemporaryDirectory(prefix="woden-window-") as profile:
         try:
-            driver = PlaywrightDriver(args.browser, True, Path(profile), 30.0)
+            driver = PlaywrightDriver(args.browser, "headed", Path(profile), 30.0)
             driver.open("about:blank")
             time.sleep(args.hold)
             tree = {os.getpid(), *(pid for pid, _name in procs.descendants())}
