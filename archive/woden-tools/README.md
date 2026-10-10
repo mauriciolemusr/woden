@@ -6,7 +6,7 @@ Read-only tools for the Woden bot. First tool: `woden-etrade`, a read-only E*TRA
 - It has no code, path or payload for any write call. The HTTP client sends GET only, to a fixed allowlist.
 - Every command starts, does its job and exits. There is no daemon, no database and no background process.
 - No GitHub remote and no push without Mauricio's yes.
-- The browser auto-login is a separate lane. This lane gives it three functions (see "Login hook").
+- `login` gets a new access token with a Playwright browser flow and no typed input (see "Login").
 
 ## Install
 
@@ -16,7 +16,9 @@ uv run woden-etrade --help
 uv run pytest
 ```
 
-Python 3.12 or newer. Runtime dependencies: `requests`, `requests-oauthlib`, `keyring`, `tzdata`. Dev: `pytest`.
+Python 3.12 or newer. Runtime dependencies: `requests`, `requests-oauthlib`, `keyring`, `tzdata`, `playwright`. Dev: `pytest`.
+
+`login` uses the installed Microsoft Edge. Do not run `playwright install`: the default path needs no downloaded browser.
 
 ## Secrets
 
@@ -27,6 +29,12 @@ All secrets live in the Windows Credential Manager, read through `keyring`, serv
 | `ETRADE_CONSUMER_KEY` | production consumer key |
 | `ETRADE_CONSUMER_SECRET` | production consumer secret |
 | `ETRADE_ACCESS_TOKEN` | one JSON value: `oauth_token`, `oauth_token_secret`, `obtained_at`, `expires_at`, `last_renew_at` (timezone-aware ISO strings) |
+
+The web login for `login` is a Windows generic credential, not a keyring password entry:
+
+| Target | Content |
+|---|---|
+| `woden-etrade-web` | user name = E*TRADE web user name, password = E*TRADE web password. Mauricio adds it. The tool reads it with `keyring.get_credential("woden-etrade-web", None)` |
 
 - There is no file or environment fallback. If keyring fails, the tool exits with code 9.
 - The tool never prints or logs a key, token, secret, verifier, `Authorization` header or signed URL.
@@ -46,6 +54,7 @@ Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` 
 | `chains SYM --expiry YYYY-MM-DD [--strike-near N] [--strikes N] [--type CALL\|PUT\|CALLPUT]` | `/v1/market/optionchains` | always `priceType=ALL`, `includeWeekly=true`, `skipAdjusted=true`; output has `pairsReturned` |
 | `transactions --account LAST4 [--start D] [--end D] [--max N]` | `/v1/accounts/{key}/transactions` | 50 per page, follows `marker`; `--max` cuts the output and sets `truncated` |
 | `renew` | `/oauth/renew_access_token` | resets the 2-hour idle timer |
+| `login [--headed] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
 | `status` | none | token state; no network call |
 
 `--account` takes the last 4 digits of the account number. The tool resolves the account key itself. No match, or more than one match, is a usage error (exit 2).
@@ -94,7 +103,7 @@ Defined once, in `src/woden_etrade/config.py`.
 | 5 | E*TRADE not available (HTTP 500 with code 100, or code 670 maintenance) |
 | 6 | other API error |
 | 7 | network error or timeout (including the command deadline) |
-| 8 | login failure (reserved for the browser login lane) |
+| 8 | login failure (`login` only; the reason says what failed) |
 | 9 | config or secret missing, or keyring failure |
 | 10 | partial data (`quotes` only) |
 
@@ -137,28 +146,112 @@ schtasks /Create /TN "woden-etrade-renew" /SC MINUTE /MO 75 /ST 07:30 /ET 15:30 
 ```
 
 - Exit 0: the token is alive. Do nothing.
-- Exit 3: the token is dead or rejected. The login lane must run a browser login.
+- Exit 3: the token is dead or rejected. Run `login`.
 - Exit 5, 7: E*TRADE or the network is down. Try again at the next slot.
 - Do not run `renew` against a dead token on purpose: `renew` exits 3 at once, with no network call, from 23:55 New York time.
 
-## Login hook (for the browser login lane)
+## Login
 
-`woden_etrade.oauth` exposes three functions. There is no `login` command in this lane.
+`woden-etrade login [--headed] [--force] [--timeout N] [--browser msedge|chrome|chromium] [--debug]`
+
+Steps:
+
+1. **Renew first.** If a stored token is not past its expiry, `login` calls `renew`. If that works, it prints the envelope with `"method": "renew"` and exits 0. No browser starts. `--force` skips this step. If E*TRADE refuses the renew (login needed), the browser step runs. Other renew errors (maintenance, network) end the command with their own exit code.
+2. **Web credential.** `login` reads `woden-etrade-web` from the Credential Manager. Missing: exit 9, reason `web credential woden-etrade-web not found`. No E*TRADE call and no browser start happen before this check.
+3. **Request token.** One call to `/oauth/request_token`. The authorize URL holds the consumer key and the request token. It is never printed.
+4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge, headless. `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
+5. **Log on.** The tool types the user name and password with real key events (`press_sequentially`). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button.
+6. **Second factor.** Headless: exit 8, reason ``2FA needed: run `woden-etrade login --headed` one time``. Headed: one line on stderr, then the tool waits for you to approve (phone, or a code in the window) until the deadline.
+7. **Accept and verifier.** The tool clicks Accept, reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
+8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
+
+Success (stdout, exit 0). `method` is `browser` or `renew`. The two keys are at the top level and also in `data`:
+
+```
+{"ok": true, "command": "login", "asOf": "...", "data": {"method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00"}, "method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00", "warnings": []}
+```
+
+The output never holds the token, the verifier, the user name, the password or the authorize URL.
+
+### First run
+
+Run this one time on the PC, at the desk, before the first scheduled run:
+
+```
+uv run woden-etrade login --headed --force
+```
+
+Approve the 2FA prompt when the window asks. The browser profile in `var/browser-profile/` keeps the "trusted device" state, so later headless runs may skip the prompt. If E*TRADE asks for 2FA every day, headless `login` exits 8 each morning with the 2FA reason. Then the daily login needs a human, or a later design change.
+
+The request token lives 5 minutes. A 2FA wait longer than that ends with `token exchange failed: E*TRADE rejected the verifier`. Run `login --headed` again.
+
+### Failure contract
+
+Any login failure: nothing on stdout, exit 8, one JSON line on stderr:
+
+```
+{"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password"}
+```
+
+| Reason | Meaning |
+|---|---|
+| `login form not found (page changed?)` | the first page has no log on form |
+| `E*TRADE rejected the username or password` | an error on the form, or the form stays after submit |
+| ``2FA needed: run `woden-etrade login --headed` one time`` | a headless run met a 2FA step |
+| `2FA not approved: timeout after N s` | a headed run waited until the deadline |
+| `Accept button not found` | the authorize page has no Accept button |
+| `verifier not found on page` | no 4 to 8 character verifier after Accept |
+| `page after login not recognised (page changed?)` | a page the table does not know |
+| `token exchange failed: ...` | E*TRADE rejected the verifier, or the reply was bad |
+| `browser could not start (msedge)` | the browser is not installed, or Playwright failed |
+| `browser error (ClassName)` | a Playwright error; the class name only, never the text |
+| `timeout after N s` | the deadline passed |
+
+The other exit codes of the core stay: 9 (secret or config), 5 (E*TRADE not available), 7 (network). A failed login never changes or deletes a stored token: the core writes the token only after E*TRADE accepts the verifier.
+
+### Selectors
+
+E*TRADE changes its pages without notice (note 22, section 6.6). All selectors and URL patterns are in one table at the top of `src/woden_etrade/login.py` (`SELECTORS`, `AUTHORIZE_PATH`, `LOGOUT_URLS`). Each step has several candidates (by name, label, role, id, button text). **No live run has happened yet. The table is a first guess.** After the first live run, fix a selector in that one place. The logout URLs are guesses; a wrong one gives the warning `web logout failed`.
+
+`--debug`: on failure only, `login` saves a screenshot and the page host and title to `var/login-debug/` (gitignored). Never the page HTML. No screenshot when the verifier shows. **The screenshot of a failed log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
+
+### Time limits and processes
+
+- Deadline: 120 s headless, 300 s headed. `--timeout N` changes it. The reason is `timeout after N s`.
+- A watchdog thread ends the run 10 s after the deadline (`LOGIN_WATCHDOG_GRACE`) if the flow hangs. It kills the child process tree (Playwright driver, browser and helpers) and exits with 8 and the same reason. The 10 s leave time for the web logout and the browser close.
+- After every run (success, failure, timeout) no browser or driver process stays. Proof: `uv run python scripts/proof_browser_cleanup.py` (manual script, not part of pytest). It starts the same driver class with a temp profile, opens `about:blank`, closes, and lists the processes before and after. A second case forces the watchdog.
+
+### Schedule (Windows Task Scheduler, text only)
+
+This repo does not create a task. Times are PC local time (Central). Use "Run only when user is logged on": the Credential Manager and a headed window need the user session. A task runs only while the PC is awake.
+
+```
+:: login at 07:35 on weekdays
+schtasks /Create /TN "woden-etrade-login" /SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 07:35 ^
+  /TR "cmd /c cd /d C:\Users\you\Documents\dev\code\woden-tools && uv run woden-etrade login"
+
+:: renew every 75 minutes, 08:50 to 15:30 on weekdays
+schtasks /Create /TN "woden-etrade-renew" /SC WEEKLY /D MON,TUE,WED,THU,FRI /ST 08:50 /RI 75 /ET 15:30 ^
+  /TR "cmd /c cd /d C:\Users\you\Documents\dev\code\woden-tools && uv run woden-etrade renew --timeout 45"
+```
+
+- Login exit 0: the token is live until midnight New York time. Exit 8: send the reason to Telegram.
+- Renew exit 3: the token is dead. Run `login` (it renews first, then logs in).
+- The renew example in "Schedule `renew`" above also works. After you create a task, check it with `schtasks /Query /TN <name> /V`.
+
+### Library hook
+
+`login` is built on three core functions:
 
 ```python
 from woden_etrade import oauth
 
-request_token, request_secret, authorize_url = oauth.get_request_token()
-# ... the browser opens authorize_url, logs in, reads the verifier ...
-stored = oauth.exchange_verifier(request_token, request_secret, verifier)  # saves the token
-oauth.renew()
+request_token, request_secret, authorize_url = oauth.get_request_token(deadline)
+stored = oauth.exchange_verifier(request_token, request_secret, verifier, deadline)  # saves the token
+oauth.renew(deadline)
 ```
 
-Rules for the caller:
-
-- The authorize URL holds the consumer key and the request token. Do not log it. The request token lives 5 minutes.
-- Errors are `woden_etrade.errors.ETradeError` subclasses. Each has `.name`, `.reason` and `.exit_code`. Exit code 8 (login failure) is for the caller to use.
-- Print errors with `woden_etrade.output.write_error(error.name, error.reason)`. It scrubs known secrets.
+Errors are `woden_etrade.errors.ETradeError` subclasses with `.name`, `.reason` and `.exit_code`. Print them with `woden_etrade.output.write_error(error.name, error.reason)`; it scrubs known secrets.
 
 ## Scale check
 
@@ -176,3 +269,18 @@ Numbers use the 0.4 s round trip seen in the live probe in note 22, and the paci
 | `status` | 0 | instant | instant |
 
 A 401 adds 2 requests (renew, retry). The hourly limits (7,000 accounts, 14,000 market) are far above any one command.
+
+### Scale check for `login`
+
+Estimates use the 0.4 s E*TRADE round trip from note 22 and the limits in the code. **No live run yet:** the browser times are estimates. The first live run must confirm them.
+
+| Path | E*TRADE API requests | Browser page loads | Typical time | Worst case |
+|---|---|---|---|---|
+| `renew` succeeds | 1 | 0 | about 0.5 s | 4 attempts at 500/100: about 10 s |
+| browser login | 2 (`request_token`, `access_token`) | about 5 to 8 (authorize, log on, 2FA if any, Accept, verifier, logout) | about 20 to 40 s | see below |
+
+- Typing: 2 strings of about 15 keys at 40 ms = about 1.2 s.
+- The flow checks the deadline every 0.5 s. One browser action stops after 10 s at most. So the flow ends at most 10 s after the deadline.
+- Limits inside the flow: unknown page 10 s, log on form still shown after submit 6 s, no page change after Accept 10 s.
+- Clean up after the deadline: web logout 8 s at most, then the close. The watchdog ends the run at deadline + 10 s. So the worst case is **130 s headless and 310 s headed** (deadline 120 s or 300 s).
+- Load: 2 API requests per day for `login`, plus 1 per 75 minutes for `renew` (about 6 per day). The hourly API limits are far away.

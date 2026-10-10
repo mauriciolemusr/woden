@@ -24,6 +24,13 @@ class LoginNeeded(ETradeError):
     exit_code = config.EXIT_LOGIN_NEEDED
 
 
+class LoginFailed(ETradeError):
+    """The browser login failed. `reason` is short and safe for a Telegram message."""
+
+    name = "login_failed"
+    exit_code = config.EXIT_LOGIN_FAILURE
+
+
 class RateLimited(ETradeError):
     name = "rate_limited"
     exit_code = config.EXIT_RATE_LIMITED

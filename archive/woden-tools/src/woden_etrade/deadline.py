@@ -33,9 +33,20 @@ class Deadline:
 
 
 class Watchdog:
-    def __init__(self, seconds: float, exit_fn=os._exit):
+    def __init__(
+        self,
+        seconds: float,
+        exit_fn=os._exit,
+        *,
+        error: str = "timeout",
+        reason: str | None = None,
+        exit_code: int = config.EXIT_NETWORK,
+    ):
         self._exit = exit_fn
         self._seconds = seconds
+        self._error = error
+        self._reason = reason or f"command did not finish within {seconds:g} s; stopped"
+        self._exit_code = exit_code
         self._lock = threading.Lock()
         self._done = False
         self._stop = threading.Event()
@@ -51,10 +62,8 @@ class Watchdog:
             if self._done:
                 return
             self._done = True
-            output.write_error(
-                "timeout", f"command did not finish within {self._seconds:g} s; stopped"
-            )
-            self._exit(config.EXIT_NETWORK)
+            output.write_error(self._error, self._reason)
+            self._exit(self._exit_code)
 
     def disarm(self) -> None:
         """Call before writing stdout. After this the watchdog cannot fire."""

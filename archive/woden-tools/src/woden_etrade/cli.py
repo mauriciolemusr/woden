@@ -7,10 +7,11 @@ code. Every command ends by itself; there is no daemon.
 """
 
 import argparse
+import os
 import sys
 from datetime import date, datetime
 
-from . import api, clock, config, output, tokens
+from . import api, browser, clock, config, login, output, procs, tokens
 from .deadline import Deadline, Watchdog
 from .errors import ETradeError, PartialData, UsageError
 from .http import Client
@@ -83,6 +84,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--end", type=_date, help="YYYY-MM-DD")
     p.add_argument("--max", type=_positive_int, dest="limit", help="stop after N transactions")
     add("renew", "Reset the 2-hour idle timer of the stored token.")
+    p = sub.add_parser(
+        "login",
+        help="Get a new access token with a browser login (renew first).",
+        description="Get a new access token. Tries renew first, then a Playwright login with "
+        "the web credential. Run with --headed one time to approve the 2FA prompt.",
+    )
+    p.add_argument(
+        "--timeout",
+        type=_positive_float,
+        default=None,
+        help=f"hard deadline in seconds (default {config.LOGIN_DEADLINE:g}, "
+        f"{config.LOGIN_DEADLINE_HEADED:g} with --headed)",
+    )
+    p.add_argument("--headed", action="store_true", help="show the browser window")
+    p.add_argument("--force", action="store_true", help="skip the renew step; always log in")
+    p.add_argument(
+        "--browser",
+        choices=config.LOGIN_BROWSERS,
+        default=config.LOGIN_DEFAULT_BROWSER,
+        help="installed browser to use (default %(default)s)",
+    )
+    p.add_argument(
+        "--debug",
+        action="store_true",
+        help=f"on failure, save a screenshot and the page title to {config.LOGIN_DEBUG_DIR}/",
+    )
     add("status", "Token state. No network call.")
     return parser
 
@@ -135,7 +162,39 @@ def _on_account(args, deadline, call) -> api.Result:
     return _with_client(deadline, work)
 
 
+def _login(args, deadline) -> api.Result:
+    return login.run(
+        headed=args.headed,
+        force=args.force,
+        browser=args.browser,
+        debug=args.debug,
+        deadline=deadline,
+        driver_factory=browser.make_driver,
+    )
+
+
+def _kill_children_and_exit(code: int) -> None:
+    """Watchdog exit for `login`: end the browser processes first, then this process."""
+    try:
+        procs.kill_descendants()
+    finally:
+        os._exit(code)
+
+
+def _watchdog(args) -> Watchdog:
+    if args.command == "login":
+        return Watchdog(
+            args.timeout + config.LOGIN_WATCHDOG_GRACE,
+            exit_fn=_kill_children_and_exit,
+            error="login_failed",
+            reason=f"timeout after {args.timeout:g} s",
+            exit_code=config.EXIT_LOGIN_FAILURE,
+        )
+    return Watchdog(args.timeout + config.WATCHDOG_GRACE)
+
+
 HANDLERS = {
+    "login": _login,
     "status": _status,
     "renew": _renew,
     "accounts": lambda a, d: _with_client(d, api.accounts),
@@ -164,7 +223,9 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as stop:  # --help (0) or a usage error (2)
         return int(stop.code or 0)
 
-    watchdog = Watchdog(args.timeout + config.WATCHDOG_GRACE)
+    if args.command == "login" and args.timeout is None:
+        args.timeout = config.LOGIN_DEADLINE_HEADED if args.headed else config.LOGIN_DEADLINE
+    watchdog = _watchdog(args)
     watchdog.start()
     try:
         _validate(args)
@@ -172,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         result = HANDLERS[args.command](args, deadline)
         if result.missing:
             raise PartialData(f"no data for: {', '.join(result.missing)}")
-        body = output.envelope(args.command, result.data, result.warnings)
+        body = output.envelope(args.command, result.data, result.warnings, **result.extra)
         watchdog.disarm()
         output.write_ok(body)
         return config.EXIT_OK

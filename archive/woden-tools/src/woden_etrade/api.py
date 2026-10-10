@@ -22,6 +22,7 @@ class Result:
     data: object
     warnings: list[str] = field(default_factory=list)
     missing: list[str] | None = None
+    extra: dict = field(default_factory=dict)  # extra top-level keys of the envelope
 
 
 def dig(obj, *keys):
