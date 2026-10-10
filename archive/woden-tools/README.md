@@ -160,9 +160,9 @@ Steps:
 2. **Web credential.** `login` reads `woden-etrade-web` from the Credential Manager. Missing: exit 9, reason `web credential woden-etrade-web not found`. No E*TRADE call and no browser start happen before this check.
 3. **Request token.** One call to `/oauth/request_token`. The authorize URL holds the consumer key and the request token. It is never printed.
 4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge, headless. `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
-5. **Log on.** The tool types the user name and password with real key events (`press_sequentially`). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button.
+5. **Log on.** The tool types the user name and password with real key events (`press_sequentially`). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button. The tool types and submits the credential **at most one time** per run. A visible password field always means the log on form, even if the page also shows an error element. A login error counts only after the submit, and only when it shows on 2 polls in a row.
 6. **Second factor.** Headless: exit 8, reason ``2FA needed: run `woden-etrade login --headed` one time``. Headed: one line on stderr, then the tool waits for you to approve (phone, or a code in the window) until the deadline.
-7. **Accept and verifier.** The tool clicks Accept, reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
+7. **Accept and verifier.** The tool clicks Accept. Only after that click does it look for the verifier (the verifier selectors are wide and can match a text field on an earlier page). It reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
 8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
 
 Success (stdout, exit 0). `method` is `browser` or `renew`. The two keys are at the top level and also in `data`:
@@ -187,16 +187,18 @@ The request token lives 5 minutes. A 2FA wait longer than that ends with `token 
 
 ### Failure contract
 
-Any login failure: nothing on stdout, exit 8, one JSON line on stderr:
+Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `opened`, `typed`, `submitted`, `twofa_seen`, `accept_clicked`.
 
 ```
-{"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password"}
+{"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password", "steps": ["opened", "typed", "submitted"]}
 ```
+
+`steps` shows if the credential was typed and submitted. A reason like `login form not found (page changed?)` with `"steps": ["opened"]` means nothing was typed.
 
 | Reason | Meaning |
 |---|---|
 | `login form not found (page changed?)` | the first page has no log on form |
-| `E*TRADE rejected the username or password` | an error on the form, or the form stays after submit |
+| `E*TRADE rejected the username or password` | after the submit only: an error text on 2 polls in a row, or the form stays 6 s after submit. Never given when `steps` has no `submitted` |
 | ``2FA needed: run `woden-etrade login --headed` one time`` | a headless run met a 2FA step |
 | `2FA not approved: timeout after N s` | a headed run waited until the deadline |
 | `Accept button not found` | the authorize page has no Accept button |
@@ -213,7 +215,15 @@ The other exit codes of the core stay: 9 (secret or config), 5 (E*TRADE not avai
 
 E*TRADE changes its pages without notice (note 22, section 6.6). All selectors and URL patterns are in one table at the top of `src/woden_etrade/login.py` (`SELECTORS`, `AUTHORIZE_PATH`, `LOGOUT_URLS`). Each step has several candidates (by name, label, role, id, button text). **No live run has happened yet. The table is a first guess.** After the first live run, fix a selector in that one place. The logout URLs are guesses; a wrong one gives the warning `web logout failed`.
 
-`--debug`: on failure only, `login` saves a screenshot and the page host and title to `var/login-debug/` (gitignored). Never the page HTML. No screenshot when the verifier shows. **The screenshot of a failed log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
+`--debug`: on failure only, `login` saves a note (`.txt`) and a screenshot (`.png`) to `var/login-debug/` (gitignored). Never the page HTML. The note holds facts only, no secret:
+
+- `host`, and `title` (scrubbed);
+- `screenshot: saved` or `skipped (after Accept)`: no screenshot after the Accept click, because the verifier can be on the page;
+- `states`: the last 10 page states seen (one entry per change);
+- `steps`: the steps that ran (same names as in the stderr line);
+- `matched <key>: <kind> <value>`: for each selector key, the `SELECTORS` table entry that matched. It is a table entry, never page text and never a field value. Keys: `username`, `password` (step `typed`), `submit` (`submitted`), `twofa` (`twofa_seen`), `accept` (`accept_clicked`), `login_error`, `verifier`.
+
+**The screenshot of a failed log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
 
 ### Time limits and processes
 

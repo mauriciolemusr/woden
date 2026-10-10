@@ -12,6 +12,7 @@ class ETradeError(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+        self.extra: dict = {}  # more keys for the stderr JSON line (safe values only)
 
 
 class UsageError(ETradeError):
