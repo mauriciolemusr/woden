@@ -105,8 +105,12 @@ LOGOUT_URLS = [
 VERIFIER_FORMAT = re.compile(r"^[A-Za-z0-9]{4,8}$")
 POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
-MAX_RELOGIN_POLLS = 12  # the log on form is still there after submit: wait 6 s, then fail
+MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
 MAX_ACCEPT_POLLS = 20  # Accept was clicked but the page did not move on: wait 10 s, then fail
+FORM_STILL_SHOWN = (
+    f"login form still shown {MAX_RELOGIN_POLLS * POLL_SECONDS:g} s after submit "
+    "(rejected or page changed)"
+)
 TWOFA_HINT = "2FA needed: approve the E*TRADE login on your phone or in the browser window"
 
 # page states
@@ -221,11 +225,13 @@ def run_flow(
     """Drive the page from the authorize URL to the verifier. Return the verifier.
 
     The credential is typed and submitted at most one time. A login error counts
-    only after the submit, and only when it shows on 2 polls in a row.
+    only after the submit, and only when it shows on 2 polls in a row. If an error
+    candidate was visible before the submit (static text), it never counts that way:
+    only the slow "form still shown" path can fail.
     """
     trace = trace if trace is not None else Trace()
     timeout = deadline.seconds
-    submitted = accepted = hinted = False
+    submitted = accepted = hinted = error_before = False
     relogin = bad_polls = unknown = accept_polls = accept_missing = 0
     waiting_2fa = False
     driver.open(authorize_url)
@@ -246,6 +252,9 @@ def run_flow(
             return valid_verifier(driver.read_verifier())
         if state in (LOGIN, BAD_LOGIN):
             if not submitted:  # an error shown before the submit is not an error
+                if state == BAD_LOGIN:
+                    error_before = True  # static text: BAD_LOGIN cannot prove a rejection later
+                    trace.step("error_text_before_submit")
                 driver.type_credentials(username, password)
                 trace.step("typed")
                 driver.submit()
@@ -253,9 +262,11 @@ def run_flow(
                 trace.step("submitted")
             else:
                 relogin += 1
-                bad_polls += 1 if state == BAD_LOGIN else 0
-                if bad_polls >= 2 or relogin > MAX_RELOGIN_POLLS:
+                bad_polls += 1 if state == BAD_LOGIN and not error_before else 0
+                if bad_polls >= 2:
                     raise LoginFailed("E*TRADE rejected the username or password")
+                if relogin > MAX_RELOGIN_POLLS:
+                    raise LoginFailed(FORM_STILL_SHOWN)
         elif state == TWOFA:
             trace.step("twofa_seen")
             if not headed:

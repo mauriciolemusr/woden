@@ -187,7 +187,7 @@ The request token lives 5 minutes. A 2FA wait longer than that ends with `token 
 
 ### Failure contract
 
-Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `opened`, `typed`, `submitted`, `twofa_seen`, `accept_clicked`.
+Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `twofa_seen`, `accept_clicked`.
 
 ```
 {"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password", "steps": ["opened", "typed", "submitted"]}
@@ -198,7 +198,8 @@ Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` l
 | Reason | Meaning |
 |---|---|
 | `login form not found (page changed?)` | the first page has no log on form |
-| `E*TRADE rejected the username or password` | after the submit only: an error text on 2 polls in a row, or the form stays 6 s after submit. Never given when `steps` has no `submitted` |
+| `E*TRADE rejected the username or password` | after the submit only: an error text on 2 polls in a row. Never given when `steps` has no `submitted`, and never when `steps` has `error_text_before_submit` |
+| `login form still shown 15 s after submit (rejected or page changed)` | the log on form stays 15 s after the submit (slow path; also the only way to fail when `error_text_before_submit` is in `steps`) |
 | ``2FA needed: run `woden-etrade login --headed` one time`` | a headless run met a 2FA step |
 | `2FA not approved: timeout after N s` | a headed run waited until the deadline |
 | `Accept button not found` | the authorize page has no Accept button |
@@ -291,6 +292,6 @@ Estimates use the 0.4 s E*TRADE round trip from note 22 and the limits in the co
 
 - Typing: 2 strings of about 15 keys at 40 ms = about 1.2 s.
 - The flow checks the deadline every 0.5 s. One browser action stops after 10 s at most. So the flow ends at most 10 s after the deadline.
-- Limits inside the flow: unknown page 10 s, log on form still shown after submit 6 s, no page change after Accept 10 s.
+- Limits inside the flow: unknown page 10 s, log on form still shown after submit 15 s, no page change after Accept 10 s.
 - Clean up after the deadline: web logout 8 s at most, then the close. The watchdog ends the run at deadline + 10 s. So the worst case is **130 s headless and 310 s headed** (deadline 120 s or 300 s).
 - Load: 2 API requests per day for `login`, plus 1 per 75 minutes for `renew` (about 6 per day). The hourly API limits are far away.

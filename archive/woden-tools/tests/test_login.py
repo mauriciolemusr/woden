@@ -263,11 +263,12 @@ def test_bad_credentials_is_exit_8(login_run, use):
     code, _, lines = login_run()
     assert code == 8
     assert last_error(lines)["reason"] == "E*TRADE rejected the username or password"
-    # the form comes back after submit and stays: the same reason
+    # the form comes back after submit and stays: the slow reason
     use(FakeDriver([LOGIN]))
     code, _, lines = login_run()
     assert code == 8
-    assert last_error(lines)["reason"] == "E*TRADE rejected the username or password"
+    assert last_error(lines)["reason"] == login.FORM_STILL_SHOWN
+    assert login.FORM_STILL_SHOWN == "login form still shown 15 s after submit (rejected or page changed)"
 
 
 def test_accept_not_found_is_exit_8(login_run, use):
@@ -336,6 +337,20 @@ def test_error_before_submit_does_not_fail_and_a_blip_after_submit_is_not_an_err
     assert last_error(lines)["reason"] == "E*TRADE rejected the username or password"
 
 
+def test_error_text_before_submit_cannot_trigger_the_fast_rejection(login_run, use):
+    # static text matches the error regex on the fresh page and stays while the page works
+    driver = FakeDriver([BAD_LOGIN])
+    use(driver)
+    code, _, lines = login_run()
+    assert code == 8 and last_error(lines)["reason"] == login.FORM_STILL_SHOWN
+    assert last_error(lines)["steps"] == ["opened", "error_text_before_submit", "typed", "submitted"]
+    assert driver.events.count("type") == 1
+    # the page moves on after 2 s: no failure
+    use(FakeDriver([BAD_LOGIN] * 5 + [ACCEPT, VERIFIER]))
+    code, out, _ = login_run("--force")
+    assert code == 0 and out["method"] == "browser"
+
+
 def test_credential_is_typed_and_submitted_at_most_once(login_run, use):
     for states in ([LOGIN], [BAD_LOGIN], [LOGIN, BAD_LOGIN, LOGIN, BAD_LOGIN, LOGIN]):
         driver = FakeDriver(states)
@@ -356,7 +371,8 @@ def test_failure_before_the_submit_never_says_rejected(login_run, use):
     use(driver)
     _, _, lines = login_run()
     assert last_error(lines)["reason"] == "login form not found (page changed?)"
-    assert last_error(lines)["steps"] == ["opened"] and "submit" not in driver.events
+    assert last_error(lines)["steps"] == ["opened", "error_text_before_submit"]
+    assert "submit" not in driver.events
 
 
 def test_verifier_and_screenshot_wait_for_the_accept_click(tmp_path):
