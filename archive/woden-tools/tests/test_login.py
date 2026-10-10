@@ -45,6 +45,8 @@ class FakeDriver:
         closed_after=None,
         busy=(False,),
         window=True,
+        send_code=True,
+        code_field=False,
     ):
         self.states = list(states)
         self.verifiers = list(verifiers) if verifiers is not None else None
@@ -54,6 +56,9 @@ class FakeDriver:
         self.busy_script = list(busy)  # one value per `busy()` call; the last repeats
         self.window = window
         self.window_calls = 0
+        self.send_code = send_code  # the "Send code" button shows
+        self.code_field = code_field  # the SMS code field shows
+        self.raises: list[float] = []  # clock time of each raise_window call
         self.progress: list[tuple] = []  # (accept_clicked, seconds) per save_progress call
         self.count_calls = 0
         self.verifier, self.accept = verifier, accept
@@ -100,6 +105,16 @@ class FakeDriver:
         self.window_calls += 1
         return self.window
 
+    def raise_window(self):
+        self.raises.append(clock.monotonic())
+
+    def click_send_code(self):
+        self.events.append("send_code")
+        return self.send_code
+
+    def code_field_visible(self):
+        return self.code_field
+
     def busy(self):
         return self.busy_script.pop(0) if len(self.busy_script) > 1 else self.busy_script[0]
 
@@ -131,12 +146,8 @@ class FakeDriver:
 
     def save_debug(self, folder, trace):
         self.debug_folders.append(folder)
-        self.screenshots.append(not (self.accept_clicked or trace.assist))
-        shot = "saved"
-        if trace.assist:
-            shot = "skipped (assist)"
-        elif self.accept_clicked:
-            shot = "skipped (after Accept)"
+        shot = login.screenshot_status(trace, self.accept_clicked)
+        self.screenshots.append(shot == "saved")
         title = f"Log on to E*TRADE {FAKE_USER}"  # a page title can hold a user name
         self.debug_notes.append(login.debug_note("us.etrade.com", title, trace, MATCHED, shot))
 
@@ -275,10 +286,11 @@ def test_2fa_in_headless_is_exit_8(login_run, use):
     assert last_error(lines) == {
         "ok": False,
         "error": "login_failed",
-        "reason": "2FA needed: run `woden-etrade login --headed` one time",
+        "reason": "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window",
         "steps": ["opened", "typed", "submitted", "twofa_seen"],
     }
     assert driver.events[-2:] == ["logout", "close"]
+    assert "send_code" not in driver.events and driver.raises == []  # no SMS when nobody can type it
 
 
 def test_2fa_in_headed_waits_then_continues(login_run, use, fake_clock):
@@ -287,18 +299,77 @@ def test_2fa_in_headed_waits_then_continues(login_run, use, fake_clock):
     code, out, lines = login_run("--headed")
     assert code == 0 and out["method"] == "browser"
     assert use.calls[0][1] is True and 299 < use.calls[0][3] <= 300  # headed deadline: 300 s
-    assert lines == [login.TWOFA_HINT]  # one short line, once
+    assert lines == [login.TWOFA_HINT_SENT]  # one short line, once
+    assert lines[0] == (
+        "2FA: E*TRADE sent an SMS code to your phone. Type the 6-digit code in the browser window, "
+        "keep 'Yes, save this device', then click Submit."
+    )
+    assert driver.events.count("send_code") == 1  # one click in the run, never Resend
+    assert "accept" in driver.events and driver.events[-2:] == ["logout", "close"]
     assert sum(fake_clock.sleeps) >= 3 * login.POLL_SECONDS
-    assert driver.events[-2:] == ["logout", "close"]
 
 
-def test_2fa_in_headed_times_out_with_the_deadline(login_run, use):
-    driver = FakeDriver([TWOFA])
+def test_2fa_headed_without_send_button_hints_the_manual_text_and_times_out(login_run, use):
+    driver = FakeDriver([LOGIN, TWOFA], send_code=False)
     use(driver)
     code, _, lines = login_run("--headed", "--timeout", "3")
     assert code == 8
-    assert last_error(lines)["reason"] == "2FA not approved: timeout after 3 s"
+    assert lines[0] == (
+        "2FA: in the browser window click 'Send code', type the 6-digit SMS code, "
+        "keep 'Yes, save this device', then click Submit."
+    )
+    error = last_error(lines)
+    assert error["reason"] == "2FA: SMS code not entered in the browser window before the timeout of 3 s"
+    assert "send_code_clicked" not in error["steps"] and "twofa_seen" in error["steps"]
+    assert 1 <= driver.events.count("send_code") <= login.MAX_SEND_CODE_POLLS  # tries, finds none
+    assert "type" in driver.events and driver.events.count("submit") == 1  # never a second submit
     assert driver.events[-2:] == ["logout", "close"]
+
+
+def test_2fa_assist_never_clicks_send_code(assist_run, use):
+    driver = FakeDriver([LOGIN, TWOFA, TWOFA, TWOFA, ACCEPT, VERIFIER])
+    use(driver)
+    code, out, lines = assist_run()
+    assert code == 0 and out["method"] == "assist" and lines == [login.ASSIST_HINT]
+    assert "send_code" not in driver.events and driver.raises == []
+    assert "type" not in driver.events and "submit" not in driver.events
+
+
+def test_2fa_raises_the_window_at_first_sight_and_every_30_s(login_run, use):
+    # 90 polls = 45 s of the 2FA step: a raise at 0 s and one at 30 s
+    driver = FakeDriver([LOGIN] + [TWOFA] * 90 + [ACCEPT, VERIFIER], send_code=False)
+    use(driver)
+    code, _, _ = login_run("--headed")
+    assert code == 0 and len(driver.raises) == 2
+    assert driver.raises[1] - driver.raises[0] >= login.RAISE_EVERY_SECONDS
+    # the window check at the start is not a 2FA raise: a run with no 2FA never raises
+    driver = FakeDriver()
+    use(driver)
+    login_run("--headed", "--force")
+    assert driver.raises == []
+
+
+def test_no_screenshot_once_the_sms_code_page_shows(login_run, use):
+    # "Send code" is clicked at once: the progress shots stop and the final shot is skipped
+    driver = FakeDriver([LOGIN, TWOFA])
+    use(driver)
+    code, _, _ = login_run("--headed", "--debug", "--timeout", "25")
+    assert code == 8 and driver.progress == []
+    (note,) = driver.debug_notes
+    assert "send_code_clicked" in note and "screenshot: skipped (2FA code page)" in note
+    assert driver.screenshots == [False]
+    # a code field that shows with no click (the human clicked): the same
+    driver = FakeDriver([LOGIN, TWOFA], send_code=False, code_field=True)
+    use(driver)
+    login_run("--headed", "--debug", "--force", "--timeout", "25")
+    assert driver.progress == [] and driver.screenshots == [False]
+    assert "screenshot: skipped (2FA code page)" in driver.debug_notes[0]
+    # page A only (no click, no field): the shots go on and the final one is saved
+    driver = FakeDriver([LOGIN, TWOFA], send_code=False)
+    use(driver)
+    login_run("--headed", "--debug", "--force", "--timeout", "25")
+    assert len(driver.progress) == 2 and driver.screenshots == [True]
+    assert "screenshot: saved" in driver.debug_notes[0]
 
 
 # ---- failure reasons ------------------------------------------------------
@@ -445,6 +516,12 @@ def test_verifier_and_screenshot_wait_for_the_accept_click(tmp_path):
     shots.clear()
     driver.save_debug(tmp_path, trace)
     assert shots == [] and "skipped (after Accept)" in next(tmp_path.glob("*.txt")).read_text()
+    # the SMS code page: no screenshot, whatever else is true
+    for old in tmp_path.glob("*"):
+        old.unlink()
+    driver.accept_clicked, trace.code_page = False, True
+    driver.save_debug(tmp_path, trace)
+    assert shots == [] and "screenshot: skipped (2FA code page)" in next(tmp_path.glob("*.txt")).read_text()
 
 
 def test_steps_and_debug_note_hold_facts_and_no_secret(login_run, use):
@@ -507,7 +584,7 @@ def test_debug_screenshots_every_10_s_after_the_submit_stop_at_accept_and_are_ca
     assert all(not accepted for _, _, accepted in driver.progress)
     assert driver.progress[0][0].parts[-2:] == ("var", "login-debug")
     # a long 2FA wait in a headed run: at most 10 shots (with the note and the final one: 12 files)
-    driver = FakeDriver([LOGIN] + [TWOFA] * 400 + [ACCEPT, VERIFIER])
+    driver = FakeDriver([LOGIN] + [TWOFA] * 400 + [ACCEPT, VERIFIER], send_code=False)
     use(driver)
     code, _, _ = login_run("--force", "--headed", "--debug")
     assert code == 0 and len(driver.progress) == login.MAX_PROGRESS_SHOTS == 10
@@ -856,6 +933,11 @@ def test_selector_table_has_fallbacks_and_the_driver_types_real_keys():
     source = (SRC / "browser.py").read_text(encoding="utf-8")
     assert "press_sequentially" in source
     assert not re.search(r"\.fill\(|\.value\s*=|evaluate|dispatch_event|\.content\(\)", source)
+    for kind, value in login.SELECTORS["send_code"]:  # never "Resend code"
+        assert "has-text" not in value and not re.search("resend", value, re.IGNORECASE)
+        if kind.startswith("role:"):
+            assert value.startswith("^") and value.endswith("$") and not re.search(value, "Resend code", re.I)
+    assert "send_code" in login.COUNT_KEYS and "twofa" in login.COUNT_KEYS
     for name in re.findall(r'_visible\("(\w+)"\)', source):
         assert name in login.SELECTORS, name
 

@@ -71,6 +71,19 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("css", "input[name*='otp' i], input[name*='securityCode' i], input[name*='passcode' i]"),
         ("text", r"verification code|security id|symantec vip|one-time|text message"),
     ],
+    # The "Send code" button of the 2FA page. The anchors keep "Resend code" out on purpose:
+    # the tool never clicks Resend. It clicks this button one time in a headed run.
+    "send_code": [
+        ("role:button", r"^send code$"),
+        ("css", "button:text-is('Send code'), input[type='submit'][value='Send code' i]"),
+        ("css", "input[type='button'][value='Send code' i]"),
+    ],
+    # The field for the SMS code (page B). Used only to know that the page can show a typed code.
+    "twofa_code": [
+        ("css", "input[name*='otp' i], input[name*='securityCode' i], input[name*='passcode' i]"),
+        ("label", r"verification code"),
+        ("css", "input[placeholder*='6-digit' i]"),
+    ],
     "accept": [
         ("role:button", r"^accept$"),
         ("css", "input[type='submit'][value='Accept' i], input[type='button'][value='Accept' i]"),
@@ -133,16 +146,42 @@ FORM_STILL_SHOWN = (
     f"login form still shown {MAX_RELOGIN_POLLS * POLL_SECONDS:g} s after submit "
     "(rejected or page changed)"
 )
-TWOFA_HINT = "2FA needed: approve the E*TRADE login on your phone or in the browser window"
+TWOFA_HINT_SENT = (
+    "2FA: E*TRADE sent an SMS code to your phone. Type the 6-digit code in the browser window, "
+    "keep 'Yes, save this device', then click Submit."
+)
+TWOFA_HINT_MANUAL = (
+    "2FA: in the browser window click 'Send code', type the 6-digit SMS code, "
+    "keep 'Yes, save this device', then click Submit."
+)
+TWOFA_HEADLESS = (
+    "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window"
+)
+MAX_SEND_CODE_POLLS = 6  # the tool looks for "Send code" on this many 2FA polls (3 s), then stops
+RAISE_EVERY_SECONDS = 30.0  # headed 2FA: show the window above the others this often
+SHOT_SKIPPED_CODE = "skipped (2FA code page)"
 ASSIST_HINT = "assist: log on by hand in the browser window; do not close it"
 ASSIST_CLOSED = "assist: the browser window was closed"
 VERIFIER_POLLS = 4  # human-clicked Accept: the same verifier on this many polls in a row (2 s)
 # Assist trace: the selector keys whose candidates are counted (visible matches, numbers only).
-COUNT_KEYS = ("username", "password", "submit", "login_error", "twofa", "accept", "logout")
+COUNT_KEYS = (
+    "username",
+    "password",
+    "submit",
+    "login_error",
+    "twofa",
+    "send_code",
+    "accept",
+    "logout",
+)
 
 
 def assist_timeout_reason(timeout: float) -> str:
     return f"assist: no verifier before the timeout of {timeout:g} s"
+
+
+def twofa_timeout_reason(timeout: float) -> str:
+    return f"2FA: SMS code not entered in the browser window before the timeout of {timeout:g} s"
 
 # page states
 LOGIN = "login"  # a log on form is shown
@@ -171,6 +210,16 @@ class PageDriver(Protocol):
     def window_visible(self) -> bool:
         """Headed only: show the browser window and say if it is visible on the desktop."""
 
+    def raise_window(self) -> None:
+        """Headed only: show the window above the others again. No click, no key."""
+
+    def click_send_code(self) -> bool:
+        """Click the "Send code" button of the 2FA page. False if there is none. Never clicks
+        "Resend code". The flow calls it one time at most in a run."""
+
+    def code_field_visible(self) -> bool:
+        """True if the 2FA page shows the field for the SMS code (a typed code can show)."""
+
     def busy(self) -> bool:
         """Only after the submit: the log on form is still shown AND the submit control is
         disabled (`aria-disabled`, `aria-busy`) or a `busy` candidate is visible."""
@@ -195,8 +244,8 @@ class PageDriver(Protocol):
         after Accept. Never called in assist mode."""
 
     def save_debug(self, folder: Path, trace: "Trace") -> None:
-        """Save the debug note. Save a screenshot only while `accept_clicked` is False
-        and never in assist mode (`trace.assist`)."""
+        """Save the debug note. Save a screenshot only while `accept_clicked` is False,
+        `trace.code_page` is False and never in assist mode (`trace.assist`)."""
 
     def close(self) -> None:
         """Close the browser and every process it started. Must not raise."""
@@ -232,6 +281,7 @@ class Trace:
         self.dropped = 0  # changes that fell off the front of `changes`
         self.counts: dict[str, dict[str, list[int]]] = {}  # assist: "login" / "accept" -> counts
         self.busy_seconds = 0.0  # time the page was busy after the submit
+        self.code_page = False  # the SMS code page is (or was) shown: no screenshot of it
 
     def step(self, name: str) -> None:
         if name not in self.steps:
@@ -250,6 +300,15 @@ class Trace:
             if len(self.changes) > self.MAX_CHANGES:
                 del self.changes[0]
                 self.dropped += 1
+
+
+def screenshot_status(trace: Trace, accept_clicked: bool) -> str:
+    """The `screenshot:` value of the debug note. The drivers take a screenshot only on "saved"."""
+    if trace.assist:
+        return "skipped (assist)"
+    if trace.code_page:
+        return SHOT_SKIPPED_CODE
+    return "skipped (after Accept)" if accept_clicked else "saved"
 
 
 def debug_note(
@@ -306,7 +365,7 @@ def valid_verifier(value: str | None) -> str:
 
 def _fail_on_deadline(timeout: float, waiting_2fa: bool) -> LoginFailed:
     if waiting_2fa:
-        return LoginFailed(f"2FA not approved: timeout after {timeout:g} s")
+        return LoginFailed(twofa_timeout_reason(timeout))
     return LoginFailed(f"timeout after {timeout:g} s")
 
 
@@ -323,6 +382,8 @@ def run_flow(
 ) -> str:
     """Drive the page from the authorize URL to the verifier. Return the verifier.
 
+    The tool never types the SMS code and never clicks Submit on the code page. In a
+    headed run it clicks "Send code" one time and raises the window; the human does the rest.
     The credential is typed and submitted at most one time. A login error counts
     only after the submit, and only when it shows on 2 polls in a row. If an error
     candidate was visible before the submit (static text), it never counts that way:
@@ -337,7 +398,9 @@ def run_flow(
     timeout = deadline.seconds
     submitted = accepted = hinted = error_before = False
     relogin = bad_polls = unknown = accept_polls = accept_missing = shots = 0
-    waiting_2fa = was_busy = False
+    waiting_2fa = was_busy = send_clicked = False
+    twofa_polls = 0
+    last_raise: float | None = None
     submit_at = last_poll = 0.0
     busy_total = 0.0
     driver.open(authorize_url)
@@ -355,6 +418,10 @@ def run_flow(
         state = driver.state()
         trace.seen(state)
         waiting_2fa = state == TWOFA
+        if not waiting_2fa:
+            last_raise = None  # the next 2FA step raises the window again
+        elif not trace.code_page and driver.code_field_visible():
+            trace.code_page = True  # a typed code can show: no more screenshots
         if state == VERIFIER and not accepted:
             state = UNKNOWN  # a text field on an earlier page can look like a verifier
         if state != BAD_LOGIN:
@@ -362,7 +429,14 @@ def run_flow(
         if state == VERIFIER:
             return valid_verifier(driver.read_verifier())
         due = SHOT_EVERY_SECONDS * (shots + 1)
-        if debug_folder is not None and submitted and not accepted and shots < MAX_PROGRESS_SHOTS and now - submit_at >= due:
+        if (
+            debug_folder is not None
+            and submitted
+            and not accepted
+            and not trace.code_page
+            and shots < MAX_PROGRESS_SHOTS
+            and now - submit_at >= due
+        ):
             shots += 1
             try:
                 driver.save_progress(debug_folder, int(now - submit_at))
@@ -394,9 +468,17 @@ def run_flow(
         elif state == TWOFA:
             trace.step("twofa_seen")
             if not headed:
-                raise LoginFailed("2FA needed: run `woden-etrade login --headed` one time")
+                raise LoginFailed(TWOFA_HEADLESS)  # nobody can type the SMS code: send none
+            twofa_polls += 1
+            if last_raise is None or now - last_raise >= RAISE_EVERY_SECONDS:
+                last_raise = now
+                _raise_window(driver)
+            if not send_clicked and twofa_polls <= MAX_SEND_CODE_POLLS and not trace.code_page:
+                if driver.click_send_code():  # one time in the run; the human types the code
+                    send_clicked = trace.code_page = True
+                    trace.step("send_code_clicked")
             if not hinted:
-                sys.stderr.write(TWOFA_HINT + "\n")
+                sys.stderr.write((TWOFA_HINT_SENT if send_clicked else TWOFA_HINT_MANUAL) + "\n")
                 sys.stderr.flush()
                 hinted = True
         elif state == ACCEPT:
@@ -425,6 +507,13 @@ def run_flow(
             deadline.sleep(POLL_SECONDS)
         except DeadlineExceeded:
             raise _fail_on_deadline(timeout, waiting_2fa) from None
+
+
+def _raise_window(driver: PageDriver) -> None:
+    try:
+        driver.raise_window()
+    except Exception:
+        pass  # a window that cannot be raised must not end the run
 
 
 def _assist_look(driver: AssistDriver, trace: Trace) -> tuple[str, str]:

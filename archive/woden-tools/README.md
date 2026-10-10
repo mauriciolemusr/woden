@@ -162,7 +162,14 @@ Steps:
 4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge (`channel="msedge"`), headless. `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
 5. **Log on.** The tool types the user name and password with real key events, one key at a time, with a random delay of 60 to 160 ms per key and a pause of 0.3 to 0.8 s between the two fields and before the click (`clock.uniform`, so tests replace it). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button. The tool types and submits the credential **at most one time** per run. A visible password field always means the log on form, even if the page also shows an error element. A login error counts only after the submit, and only when it shows on 2 polls in a row.
    **Busy wait.** After the submit E*TRADE may keep processing: the form stays, the log on button is disabled (`disabled`, `aria-disabled`, `aria-busy`) or a spinner shows (`busy` candidates in `SELECTORS`). The tool then waits up to 90 s (`MAX_BUSY_SECONDS`). It never types or submits again. Busy time does not count for the 15 s "form still shown" limit; only time with the form shown and not busy counts. Step `busy_seen` marks it. Busy longer than 90 s: reason `login still processing 90 s after submit (E*TRADE did not answer; bot check?)`.
-6. **Second factor.** Headless: exit 8, reason ``2FA needed: run `woden-etrade login --headed` one time``. Headed: one line on stderr, then the tool waits for you to approve (phone, or a code in the window) until the deadline.
+6. **Second factor (SMS code).** After the log on, E*TRADE shows page A ("Help us confirm your identity", a masked phone number, a "Send code" button). Nothing is sent until "Send code" is clicked. Then page B shows the field "Verification code", a "Resend code" link, the choice "Would you like to save this device?" ("Yes, save this device." is the default) and a "Submit" button.
+   - **Headless:** the tool does not click "Send code" (nobody can type the code). Exit 8, reason ``2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window``.
+   - **Headed:** the tool clicks "Send code" **one time** per run (step `send_code_clicked`; `send_code` in `SELECTORS`). It never clicks "Resend code". Assist mode never clicks it.
+   - **The tool never types the SMS code and never clicks "Submit" on page B. It does not change the "save this device" choice. You do.**
+   - **Hint** (stderr, one line, once). Button clicked: `2FA: E*TRADE sent an SMS code to your phone. Type the 6-digit code in the browser window, keep 'Yes, save this device', then click Submit.` Button not found: `2FA: in the browser window click 'Send code', type the 6-digit SMS code, keep 'Yes, save this device', then click Submit.`
+   - **Window.** When the 2FA step is first seen, the tool raises the browser window above the other windows (the same force-show as the window check). It does it again every 30 s while the 2FA step stays. It sends no click and no key, so it does not take the typing from the code field.
+   - **Deadline.** If you do not enter the code before the timeout: reason `2FA: SMS code not entered in the browser window before the timeout of N s`.
+   - **Debug.** After "Send code" is clicked (or when the code field shows), `--debug` takes no more progress screenshots and no final screenshot, because a screenshot could show the code. The note says `screenshot: skipped (2FA code page)`. Screenshots of page A are fine.
 7. **Accept and verifier.** The tool clicks Accept. Only after that click does it look for the verifier (the verifier selectors are wide and can match a text field on an earlier page). It reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
 8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
 
@@ -190,9 +197,9 @@ Run this one time on the PC, at the desk, before the first scheduled run:
 uv run woden-etrade login --headed --force
 ```
 
-Approve the 2FA prompt when the window asks. The browser profile in `var/browser-profile/` keeps the "trusted device" state, so later headless runs may skip the prompt. If E*TRADE asks for 2FA every day, headless `login` exits 8 each morning with the 2FA reason. Then the daily login needs a human, or a later design change.
+When the window shows the 2FA step, the tool clicks "Send code". E*TRADE texts a 6-digit code to your phone. Type the code in the window, keep "Yes, save this device", and click Submit. The browser profile in `var/browser-profile/` keeps the "trusted device" state, so later headless runs may skip the prompt. If E*TRADE asks for 2FA every day, headless `login` exits 8 each morning with the 2FA reason. Then the daily login needs a human, or a later design change.
 
-The request token lives 5 minutes. A 2FA wait longer than that ends with `token exchange failed: E*TRADE rejected the verifier`. Run `login --headed` again.
+The request token lives 5 minutes. Type the SMS code fast: a 2FA wait longer than that ends with `token exchange failed: E*TRADE rejected the verifier`. Run `login --headed` again.
 
 ### Assist mode (`login --assist`)
 
@@ -215,7 +222,7 @@ What the tool does:
 What you do:
 
 1. Run the command. A browser window opens on the E*TRADE log on page.
-2. Log on by hand in that window. Approve 2FA if it asks.
+2. Log on by hand in that window. If it asks for 2FA, click "Send code" yourself, type the SMS code and click Submit. The tool does not click "Send code" in assist mode.
 3. Click Accept if the tool does not click it.
 4. Do not close the window. If you close it, the run ends with exit 8, reason `assist: the browser window was closed`.
 
@@ -227,13 +234,13 @@ With `--debug`, assist mode writes the debug note to `var/login-debug/` on succe
 
 - `host`, `screenshot: skipped (assist)`, `states` and `steps` as before, and the `matched <key>` lines (table entries only);
 - up to 30 changes of page state: `change N: <state> <host><path>`. It holds the URL host and path only. Never the query string, never a fragment. `changes dropped: N` shows if older changes fell off;
-- for the keys `username`, `password`, `submit`, `login_error`, `twofa`, `accept`, `logout`: `count at login <key>` and `count at accept <key>`. They give, for each candidate in the `SELECTORS` table, the number of visible matches on the page when the page first showed the log on form, and again when it first showed the Accept page. Numbers only.
+- for the keys `username`, `password`, `submit`, `login_error`, `twofa`, `send_code`, `accept`, `logout`: `count at login <key>` and `count at accept <key>`. They give, for each candidate in the `SELECTORS` table, the number of visible matches on the page when the page first showed the log on form, and again when it first showed the Accept page. Numbers only.
 
 The note never holds page text, field values, the verifier, cookies or HTML. Use it to fix the `SELECTORS` table for the automatic flow.
 
 ### Failure contract
 
-Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `window_visible` (headed only), `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `busy_seen`, `twofa_seen`, `accept_clicked`.
+Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `window_visible` (headed only), `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `busy_seen`, `twofa_seen`, `send_code_clicked`, `accept_clicked`.
 
 ```
 {"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password", "steps": ["opened", "typed", "submitted"]}
@@ -248,8 +255,8 @@ Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` l
 | `login form still shown 15 s after submit (rejected or page changed)` | the log on form stays 15 s after the submit, not busy (slow path; also the only way to fail when `error_text_before_submit` is in `steps`) |
 | `login still processing 90 s after submit (E*TRADE did not answer; bot check?)` | the form stayed busy (disabled button or spinner) for 90 s after the submit |
 | `browser window is not visible on the desktop (start the command from your own PowerShell)` | a headed or assist run: no browser window is visible on a monitor. Exit 8 before E*TRADE opens |
-| ``2FA needed: run `woden-etrade login --headed` one time`` | a headless run met a 2FA step |
-| `2FA not approved: timeout after N s` | a headed run waited until the deadline |
+| ``2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window`` | a headless run met the 2FA step. It sends no SMS |
+| `2FA: SMS code not entered in the browser window before the timeout of N s` | a headed run waited in the 2FA step until the deadline |
 | `Accept button not found` | the authorize page has no Accept button |
 | `verifier not found on page` | no 4 to 8 character verifier after Accept |
 | `page after login not recognised (page changed?)` | a page the table does not know |
@@ -269,13 +276,13 @@ E*TRADE changes its pages without notice (note 22, section 6.6). All selectors a
 `--debug`: on failure, `login` saves a note (`.txt`) and a screenshot (`.png`) to `var/login-debug/` (gitignored). Never the page HTML. The note holds facts only, no secret:
 
 - `host`, and `title` (scrubbed);
-- `screenshot: saved` or `skipped (after Accept)`: no screenshot after the Accept click, because the verifier can be on the page;
+- `screenshot: saved`, `skipped (after Accept)` or `skipped (2FA code page)`: no screenshot after the Accept click (the verifier can be on the page) and none once the SMS code page shows (a typed code can be on the page);
 - `states`: the last 10 page states seen (one entry per change);
 - `steps`: the steps that ran (same names as in the stderr line);
 - `busy seconds`: how long the page was busy after the submit (only if it was);
-- `matched <key>: <kind> <value>`: for each selector key, the `SELECTORS` table entry that matched. It is a table entry, never page text and never a field value. Keys: `username`, `password` (step `typed`), `submit` (`submitted`), `twofa` (`twofa_seen`), `accept` (`accept_clicked`), `login_error`, `verifier`.
+- `matched <key>: <kind> <value>`: for each selector key, the `SELECTORS` table entry that matched. It is a table entry, never page text and never a field value. Keys: `username`, `password` (step `typed`), `submit` (`submitted`), `twofa` (`twofa_seen`), `send_code` (`send_code_clicked`), `accept` (`accept_clicked`), `login_error`, `verifier`.
 
-**Progress screenshots.** With `--debug`, between the submit and the Accept click, the tool also saves a screenshot every 10 s: `<stamp>-s<NN>.png`, NN = seconds after the submit. It never saves one after Accept and never in assist mode. At most 12 files per run: 10 progress screenshots, the note and the final screenshot (the three share one `<stamp>`).
+**Progress screenshots.** With `--debug`, between the submit and the Accept click (and before the SMS code page shows), the tool also saves a screenshot every 10 s: `<stamp>-s<NN>.png`, NN = seconds after the submit. It never saves one after Accept and never in assist mode. At most 12 files per run: 10 progress screenshots, the note and the final screenshot (the three share one `<stamp>`).
 
 **The screenshots of a log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
 

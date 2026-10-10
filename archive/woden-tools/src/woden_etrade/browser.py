@@ -30,6 +30,7 @@ from .login import (
     VERIFIER_FORMAT,
     Trace,
     debug_note,
+    screenshot_status,
 )
 
 ACTION_TIMEOUT_MS = 10_000  # one click, type or navigation
@@ -178,6 +179,24 @@ class PlaywrightDriver:
             clock.sleep(WINDOW_POLL_SECONDS)
             waited += WINDOW_POLL_SECONDS
 
+    def raise_window(self) -> None:
+        """Headed: show the window above the others again. No click, no key."""
+        if not self._headed or not winwin.available():
+            return
+        winwin.force_show({pid for pid, _name in procs.descendants()})
+
+    def click_send_code(self) -> bool:
+        """Click "Send code" (never "Resend code": the table anchors the name). False if none."""
+        button = self._visible("send_code")
+        if button is None:
+            return False
+        button.click()
+        self._wait_load()
+        return True
+
+    def code_field_visible(self) -> bool:
+        return self._visible("twofa_code") is not None
+
     def busy(self) -> bool:
         """The log on form is still shown AND (the submit control is disabled or busy, or a
         spinner candidate is visible)."""
@@ -311,19 +330,17 @@ class PlaywrightDriver:
         self._page.screenshot(path=str(folder / f"{self._run_stamp()}-s{seconds:02d}.png"))
 
     def save_debug(self, folder: Path, trace: Trace) -> None:
-        """Debug note plus a screenshot. No screenshot after Accept (the verifier may show)
-        and none in assist mode (the human types the credential in the window). Never HTML."""
+        """Debug note plus a screenshot. No screenshot after Accept (the verifier may show),
+        none on the SMS code page (a typed code may show) and none in assist mode (the human
+        types the credential in the window). Never HTML."""
         folder.mkdir(parents=True, exist_ok=True)
         stamp = self._run_stamp()
         host = urlsplit(self._page.url).hostname or "?"
-        if trace.assist:
-            shot, title = "skipped (assist)", ""  # no page text in assist mode
-        else:
-            shot = "skipped (after Accept)" if self.accept_clicked else "saved"
-            title = self._page.title()
+        shot = screenshot_status(trace, self.accept_clicked)
+        title = "" if trace.assist else self._page.title()  # no page text in assist mode
         note = debug_note(host, title, trace, self.matched, shot)
         (folder / f"{stamp}.txt").write_text(note, encoding="utf-8")
-        if not trace.assist and not self.accept_clicked:
+        if shot == "saved":
             self._page.screenshot(path=str(folder / f"{stamp}.png"))
 
     def close(self) -> None:
