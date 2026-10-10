@@ -6,6 +6,22 @@ The header carries the signature, so it is a secret: never log or print it.
 from oauthlib.oauth1 import SIGNATURE_HMAC_SHA1, SIGNATURE_TYPE_AUTH_HEADER, Client
 
 
+class _Client(Client):
+    """oauthlib client that can leave out oauth_version.
+
+    E*TRADE's published test vector has no oauth_version. Real calls send
+    oauth_version="1.0", the normal form.
+    """
+
+    include_version = True
+
+    def get_oauth_params(self, request):
+        params = super().get_oauth_params(request)
+        if not self.include_version:
+            params = [p for p in params if p[0] != "oauth_version"]
+        return params
+
+
 def sign_headers(
     url: str,
     *,
@@ -18,8 +34,9 @@ def sign_headers(
     nonce: str | None = None,
     timestamp: str | None = None,
     accept: str = "application/json",
+    include_version: bool = True,
 ) -> dict[str, str]:
-    client = Client(
+    client = _Client(
         consumer_key,
         client_secret=consumer_secret,
         resource_owner_key=token or None,
@@ -31,5 +48,6 @@ def sign_headers(
         nonce=nonce,
         timestamp=timestamp,
     )
+    client.include_version = include_version
     _, headers, _ = client.sign(url, http_method="GET", headers={"Accept": accept})
     return dict(headers)

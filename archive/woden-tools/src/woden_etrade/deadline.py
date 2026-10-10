@@ -1,9 +1,9 @@
 """Hard total deadline for one command, plus a watchdog backstop.
 
 The soft deadline is checked before each request and before each sleep. The
-watchdog is one short-lived timer thread. It ends the process with the timeout
+watchdog is one short-lived helper thread. It ends the process with the timeout
 exit code if the soft deadline fails to stop a slow call. The main code always
-cancels and joins it before exit, so no thread stays behind.
+stops and joins it before exit, so no thread stays behind.
 """
 
 import os
@@ -35,16 +35,18 @@ class Deadline:
 class Watchdog:
     def __init__(self, seconds: float, exit_fn=os._exit):
         self._exit = exit_fn
+        self._seconds = seconds
         self._lock = threading.Lock()
         self._done = False
-        self._seconds = seconds
-        self._timer = threading.Timer(seconds, self._fire)
-        self._timer.daemon = True
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="watchdog", daemon=True)
 
     def start(self) -> None:
-        self._timer.start()
+        self._thread.start()
 
-    def _fire(self) -> None:
+    def _run(self) -> None:
+        if self._stop.wait(self._seconds):
+            return  # the command ended in time
         with self._lock:
             if self._done:
                 return
@@ -61,6 +63,6 @@ class Watchdog:
 
     def stop(self) -> None:
         self.disarm()
-        self._timer.cancel()
-        if self._timer.is_alive() and self._timer is not threading.current_thread():
-            self._timer.join()
+        self._stop.set()
+        if self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join()
