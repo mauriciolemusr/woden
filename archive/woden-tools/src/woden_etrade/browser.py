@@ -28,8 +28,14 @@ from .login import (
     UNKNOWN,
     VERIFIER,
     VERIFIER_FORMAT,
+    VERIFIER_STRICT,
     Trace,
     debug_note,
+    pick_one,
+    screenshot_status,
+    shape_of,
+    structure_line,
+    tokens_in_text,
 )
 
 ACTION_TIMEOUT_MS = 10_000  # one click, type or navigation
@@ -48,8 +54,18 @@ LAUNCH_ARGS = [
 ]
 HEADED_ARGS = ["--window-position=80,80", "--window-size=1280,900"]
 IGNORED_DEFAULT_ARGS = ["--enable-automation"]
-# Extra text candidates for the verifier when it is not in an <input>.
-VERIFIER_TEXT = ("css", "[id*='verif' i], [class*='verif' i]")
+# Tier b of the verifier: a visible element with no child element, outside links, buttons and
+# page chrome. Its own text must be the strict token. `all_inner_texts` reads them in one call.
+LEAF_TEXT = (
+    "body *:visible:not(:has(*)):not(a, button, nav, header, footer, select, label, option, script, style,"
+    " a *, button *, nav *, header *, footer *, select *, label *)"
+)
+# Debug structure dump (after a failed run past Accept): tags to look at. No text is saved.
+STRUCTURE_TAGS = (
+    "div", "span", "p", "td", "th", "li", "dt", "dd", "h1", "h2", "h3", "h4", "h5", "h6",
+    "strong", "b", "em", "i", "code", "pre", "small", "font", "input", "textarea",
+)
+MAX_STRUCTURE = 60
 
 
 def launch_options(browser: str, headed: bool, profile: Path, timeout: float) -> dict:
@@ -74,6 +90,7 @@ class PlaywrightDriver:
         self._headed = headed
         self._stamp: str | None = None  # one name stem for the files of this run
         self.accept_clicked = False  # set by the flow; the verifier is only read after it
+        self._found: str | None = None  # the verifier `state()` found on its last poll
         self.matched: dict[str, tuple[str, str]] = {}  # selector key -> table entry that matched
         try:
             from playwright.sync_api import sync_playwright
@@ -124,25 +141,92 @@ class PlaywrightDriver:
                     continue
         return None
 
-    def _verifier_values(self) -> list[str]:
+    def _input_values(self, key: str, pattern) -> list[str]:
+        """Values of the visible <input> and <textarea> elements of a table key that fit `pattern`."""
         values: list[str] = []
-        for kind, value in SELECTORS["verifier"] + [VERIFIER_TEXT]:
+        for kind, value in SELECTORS[key]:
             for root in self._roots():
                 try:
                     for element in self._locator(root, kind, value).all()[:10]:
                         if not element.is_visible():
                             continue
-                        try:
-                            text = element.input_value(timeout=500)
-                        except Exception:
-                            text = element.inner_text(timeout=500)
-                        text = (text or "").strip()
-                        if VERIFIER_FORMAT.fullmatch(text):
+                        text = (element.input_value(timeout=500) or "").strip()
+                        if pattern.fullmatch(text):
                             values.append(text)
                             self.matched["verifier"] = (kind, value)
                 except Exception:
                     continue
         return values
+
+    def _tier_input(self) -> list[str]:
+        """Tier a: the narrow name and id candidates (wide format), then any text field (strict)."""
+        narrow = self._input_values("verifier", VERIFIER_FORMAT)
+        return narrow if pick_one(narrow) else self._input_values("verifier_input", VERIFIER_STRICT)
+
+    def _tier_leaf(self) -> list[str]:
+        """Tier b: a visible leaf element whose own text is exactly a strict token."""
+        values: list[str] = []
+        for root in self._roots():
+            try:
+                for text in self._locator(root, "css", LEAF_TEXT).all_inner_texts()[:500]:
+                    if VERIFIER_STRICT.fullmatch(text.strip()):
+                        values.append(text.strip())
+                        self.matched["verifier"] = ("tier", "leaf text")
+            except Exception:
+                continue
+        return values
+
+    def _tier_text(self) -> list[str]:
+        """Tier c: a strict token after a word like code or verifier in the visible body text."""
+        values: list[str] = []
+        for root in self._roots():
+            try:
+                values += tokens_in_text(root.locator("body").inner_text(timeout=1_000))
+            except Exception:
+                continue
+        if values:
+            self.matched["verifier"] = ("tier", "body text")
+        return values
+
+    def _find_verifier(self) -> str | None:
+        """The first tier with exactly one distinct value. None if no tier has one."""
+        for tier in (self._tier_input, self._tier_leaf, self._tier_text):
+            value = pick_one(tier())
+            if value is not None:
+                return value
+        return None
+
+    def _structure(self) -> list[str]:
+        """Debug: what the page is made of after Accept. Tag, id, name, class, the LENGTH of the
+        text or value and its shape (A letter, 9 digit, - other). Never a text, never a value."""
+        lines: list[str] = []
+        for tag in STRUCTURE_TAGS:
+            field = tag in ("input", "textarea")
+            selector = f"{tag}:visible" if field else f"{tag}:visible:not(:has(*))"
+            for root in self._roots():
+                try:
+                    found = self._locator(root, "css", selector).all()
+                except Exception:
+                    continue
+                for element in found:
+                    if len(lines) >= MAX_STRUCTURE:
+                        return lines
+                    try:
+                        text = element.input_value(timeout=500) if field else element.inner_text(timeout=500)
+                        text = (text or "").strip()
+                        lines.append(
+                            structure_line(
+                                tag,
+                                element.get_attribute("id", timeout=500) or "",
+                                element.get_attribute("name", timeout=500) or "",
+                                element.get_attribute("class", timeout=500) or "",
+                                len(text),
+                                shape_of(text),
+                            )
+                        )
+                    except Exception:
+                        continue
+        return lines
 
     # ---- the PageDriver interface -----------------------------------------
 
@@ -154,11 +238,15 @@ class PlaywrightDriver:
             return BAD_LOGIN if self._visible("login_error") else LOGIN
         if self._visible("accept"):
             return ACCEPT
+        if self.accept_clicked:
+            # After Accept the verifier page can match the 2FA text, so the verifier wins. Only a
+            # code field makes it a 2FA page. Anything else is a page we wait on.
+            self._found = self._find_verifier()
+            if self._found:
+                return VERIFIER
+            return TWOFA if self._visible("twofa_code") else UNKNOWN
         if self._visible("twofa"):
             return TWOFA
-        # The verifier candidates are wide (any text field). Look only after Accept.
-        if self.accept_clicked and self._verifier_values():
-            return VERIFIER
         if AUTHORIZE_PATH.search(urlsplit(self._page.url).path):
             return ACCEPT  # the authorize page without a known Accept button
         return UNKNOWN
@@ -177,6 +265,18 @@ class PlaywrightDriver:
                 return False
             clock.sleep(WINDOW_POLL_SECONDS)
             waited += WINDOW_POLL_SECONDS
+
+    def click_send_code(self) -> bool:
+        """Click "Send code" (never "Resend code": the table anchors the name). False if none."""
+        button = self._visible("send_code")
+        if button is None:
+            return False
+        button.click()
+        self._wait_load()
+        return True
+
+    def code_field_visible(self) -> bool:
+        return self._visible("twofa_code") is not None
 
     def busy(self) -> bool:
         """The log on form is still shown AND (the submit control is disabled or busy, or a
@@ -241,8 +341,7 @@ class PlaywrightDriver:
         return True
 
     def read_verifier(self) -> str | None:
-        values = self._verifier_values()
-        return values[0] if values else None
+        return getattr(self, "_found", None) or self._find_verifier()
 
     # ---- assist mode (the human types; none of these types or submits) -------
 
@@ -311,19 +410,23 @@ class PlaywrightDriver:
         self._page.screenshot(path=str(folder / f"{self._run_stamp()}-s{seconds:02d}.png"))
 
     def save_debug(self, folder: Path, trace: Trace) -> None:
-        """Debug note plus a screenshot. No screenshot after Accept (the verifier may show)
-        and none in assist mode (the human types the credential in the window). Never HTML."""
+        """Debug note plus a screenshot. No screenshot after Accept (the verifier may show),
+        none on the SMS code page (a typed code may show) and none in assist mode (the human
+        types the credential in the window). Never HTML. A failed run past Accept adds the page
+        structure to the note: names and lengths, no text and no value."""
         folder.mkdir(parents=True, exist_ok=True)
         stamp = self._run_stamp()
         host = urlsplit(self._page.url).hostname or "?"
-        if trace.assist:
-            shot, title = "skipped (assist)", ""  # no page text in assist mode
-        else:
-            shot = "skipped (after Accept)" if self.accept_clicked else "saved"
-            title = self._page.title()
+        shot = screenshot_status(trace, self.accept_clicked)
+        if self.accept_clicked and trace.failed:
+            try:
+                trace.structure = self._structure()
+            except Exception:
+                trace.structure = []
+        title = "" if trace.assist else self._page.title()  # no page text in assist mode
         note = debug_note(host, title, trace, self.matched, shot)
         (folder / f"{stamp}.txt").write_text(note, encoding="utf-8")
-        if not trace.assist and not self.accept_clicked:
+        if shot == "saved":
             self._page.screenshot(path=str(folder / f"{stamp}.png"))
 
     def close(self) -> None:

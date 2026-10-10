@@ -88,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
         "login",
         help="Get a new access token with a browser login (renew first).",
         description="Get a new access token. Tries renew first, then a Playwright login with "
-        "the web credential. Run with --headed one time to approve the 2FA prompt.",
+        "the web credential. Run with --headed one time and type the SMS code in the window.",
     )
     p.add_argument(
         "--timeout",
