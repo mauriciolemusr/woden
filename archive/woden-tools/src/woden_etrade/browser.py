@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import procs
+from . import clock, procs, winwin
 from .errors import LoginFailed
 from .login import (
     ACCEPT,
@@ -34,10 +34,36 @@ from .login import (
 
 ACTION_TIMEOUT_MS = 10_000  # one click, type or navigation
 LOGOUT_TIMEOUT_MS = 8_000
-TYPE_DELAY_MS = 40  # between key presses
 LOAD_WAIT_MS = 6_000
+# Human-like typing: a random delay per key and a short pause between steps (seconds).
+KEY_DELAY_RANGE = (0.060, 0.160)
+STEP_PAUSE_RANGE = (0.3, 0.8)  # between the two fields and before the submit click
+WINDOW_WAIT_SECONDS = 5.0  # headed: how long to wait for the browser window to show
+WINDOW_POLL_SECONDS = 0.25
+# The browser looks like a normal installed browser: no automation switch.
+LAUNCH_ARGS = [
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-blink-features=AutomationControlled",
+]
+HEADED_ARGS = ["--window-position=80,80", "--window-size=1280,900"]
+IGNORED_DEFAULT_ARGS = ["--enable-automation"]
 # Extra text candidates for the verifier when it is not in an <input>.
 VERIFIER_TEXT = ("css", "[id*='verif' i], [class*='verif' i]")
+
+
+def launch_options(browser: str, headed: bool, profile: Path, timeout: float) -> dict:
+    """The options for `launch_persistent_context`. Pure: no browser starts here."""
+    options = {
+        "user_data_dir": str(profile),
+        "headless": not headed,
+        "timeout": max(5_000, min(30_000, int(timeout * 1000))),
+        "args": LAUNCH_ARGS + (HEADED_ARGS if headed else []),
+        "ignore_default_args": list(IGNORED_DEFAULT_ARGS),
+    }
+    if browser != "chromium":  # "msedge" or "chrome": the installed browser
+        options["channel"] = browser
+    return options
 
 
 class PlaywrightDriver:
@@ -45,6 +71,8 @@ class PlaywrightDriver:
         self._pw = None
         self._context = None
         self._page = None
+        self._headed = headed
+        self._stamp: str | None = None  # one name stem for the files of this run
         self.accept_clicked = False  # set by the flow; the verifier is only read after it
         self.matched: dict[str, tuple[str, str]] = {}  # selector key -> table entry that matched
         try:
@@ -52,14 +80,7 @@ class PlaywrightDriver:
 
             profile.mkdir(parents=True, exist_ok=True)
             self._pw = sync_playwright().start()
-            options = {
-                "user_data_dir": str(profile),
-                "headless": not headed,
-                "timeout": max(5_000, min(30_000, int(timeout * 1000))),
-                "args": ["--no-first-run", "--no-default-browser-check"],
-            }
-            if browser != "chromium":  # "msedge" or "chrome": the installed browser
-                options["channel"] = browser
+            options = launch_options(browser, headed, profile, timeout)
             self._context = self._pw.chromium.launch_persistent_context(**options)
             self._context.set_default_timeout(ACTION_TIMEOUT_MS)
             pages = self._context.pages
@@ -142,17 +163,65 @@ class PlaywrightDriver:
             return ACCEPT  # the authorize page without a known Accept button
         return UNKNOWN
 
+    def window_visible(self) -> bool:
+        """Headed: force the window to show, then check it. Not Windows or headless: True."""
+        if not self._headed or not winwin.available():
+            return True
+        waited = 0.0
+        while True:
+            pids = {pid for pid, _name in procs.descendants()}
+            winwin.force_show(pids)
+            if winwin.any_shown(pids):
+                return True
+            if waited >= WINDOW_WAIT_SECONDS:
+                return False
+            clock.sleep(WINDOW_POLL_SECONDS)
+            waited += WINDOW_POLL_SECONDS
+
+    def busy(self) -> bool:
+        """The log on form is still shown AND (the submit control is disabled or busy, or a
+        spinner candidate is visible)."""
+        if self._visible("password") is None:
+            return False
+        button = self._visible("submit")
+        if button is not None:
+            try:
+                if button.is_disabled():
+                    return True
+                if "true" in (
+                    (button.get_attribute("aria-disabled", timeout=500) or "").lower(),
+                    (button.get_attribute("aria-busy", timeout=500) or "").lower(),
+                ):
+                    return True
+            except Exception:
+                pass
+        return self._visible("busy") is not None
+
+    @staticmethod
+    def _pause() -> None:
+        clock.sleep(clock.uniform(*STEP_PAUSE_RANGE))
+
+    @staticmethod
+    def _type_text(field, text: str) -> None:
+        """Real key events, one key at a time, with a random delay after each key."""
+        for key in text:
+            field.press_sequentially(key, delay=0)
+            clock.sleep(clock.uniform(*KEY_DELAY_RANGE))
+
     def type_credentials(self, username: str, password: str) -> None:
         user, secret = self._visible("username"), self._visible("password")
         if user is None or secret is None:
             raise LoginFailed("login form not found (page changed?)")
-        for field, text in ((user, username), (secret, password)):
+        for number, (field, text) in enumerate(((user, username), (secret, password))):
+            if number:
+                self._pause()  # between the two fields
             field.click()
             field.press("Control+A")
             field.press("Delete")
-            field.press_sequentially(text, delay=TYPE_DELAY_MS)  # real key events
+            self._type_text(field, text)
 
     def submit(self) -> None:
+        self._pause()  # a short pause before the click
         button = self._visible("submit")
         if button is not None:
             button.click()
@@ -228,11 +297,24 @@ class PlaywrightDriver:
                 return
         raise RuntimeError("no logout link or URL worked")
 
+    def _run_stamp(self) -> str:
+        if getattr(self, "_stamp", None) is None:
+            self._stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return self._stamp
+
+    def save_progress(self, folder: Path, seconds: int) -> None:
+        """A screenshot `<stamp>-s<NN>.png`, NN = seconds after the submit. None after Accept
+        (the verifier may show). The page can show the typed user name."""
+        if self.accept_clicked or self._page is None:
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        self._page.screenshot(path=str(folder / f"{self._run_stamp()}-s{seconds:02d}.png"))
+
     def save_debug(self, folder: Path, trace: Trace) -> None:
         """Debug note plus a screenshot. No screenshot after Accept (the verifier may show)
         and none in assist mode (the human types the credential in the window). Never HTML."""
         folder.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = self._run_stamp()
         host = urlsplit(self._page.url).hostname or "?"
         if trace.assist:
             shot, title = "skipped (assist)", ""  # no page text in assist mode

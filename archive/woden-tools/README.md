@@ -159,8 +159,9 @@ Steps:
 1. **Renew first.** If a stored token is not past its expiry, `login` calls `renew`. If that works, it prints the envelope with `"method": "renew"` and exits 0. No browser starts. `--force` skips this step. If E*TRADE refuses the renew (login needed), the browser step runs. Other renew errors (maintenance, network) end the command with their own exit code.
 2. **Web credential.** `login` reads `woden-etrade-web` from the Credential Manager. Missing: exit 9, reason `web credential woden-etrade-web not found`. No E*TRADE call and no browser start happen before this check.
 3. **Request token.** One call to `/oauth/request_token`. The authorize URL holds the consumer key and the request token. It is never printed.
-4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge, headless. `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
-5. **Log on.** The tool types the user name and password with real key events (`press_sequentially`). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button. The tool types and submits the credential **at most one time** per run. A visible password field always means the log on form, even if the page also shows an error element. A login error counts only after the submit, and only when it shows on 2 polls in a row.
+4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge (`channel="msedge"`), headless. `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
+5. **Log on.** The tool types the user name and password with real key events, one key at a time, with a random delay of 60 to 160 ms per key and a pause of 0.3 to 0.8 s between the two fields and before the click (`clock.uniform`, so tests replace it). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button. The tool types and submits the credential **at most one time** per run. A visible password field always means the log on form, even if the page also shows an error element. A login error counts only after the submit, and only when it shows on 2 polls in a row.
+   **Busy wait.** After the submit E*TRADE may keep processing: the form stays, the log on button is disabled (`disabled`, `aria-disabled`, `aria-busy`) or a spinner shows (`busy` candidates in `SELECTORS`). The tool then waits up to 90 s (`MAX_BUSY_SECONDS`). It never types or submits again. Busy time does not count for the 15 s "form still shown" limit; only time with the form shown and not busy counts. Step `busy_seen` marks it. Busy longer than 90 s: reason `login still processing 90 s after submit (E*TRADE did not answer; bot check?)`.
 6. **Second factor.** Headless: exit 8, reason ``2FA needed: run `woden-etrade login --headed` one time``. Headed: one line on stderr, then the tool waits for you to approve (phone, or a code in the window) until the deadline.
 7. **Accept and verifier.** The tool clicks Accept. Only after that click does it look for the verifier (the verifier selectors are wide and can match a text field on an earlier page). It reads the verifier (4 to 8 letters or digits) from the page, and calls `/oauth/access_token`. The core stores the token.
 8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
@@ -172,6 +173,14 @@ Success (stdout, exit 0). `method` is `browser`, `assist` or `renew`. The two ke
 ```
 
 The output never holds the token, the verifier, the user name, the password or the authorize URL.
+
+### Browser launch and window
+
+- Launch: `launch_persistent_context` with the installed Edge and the dedicated profile `var/browser-profile/`. Arguments: `--no-first-run`, `--no-default-browser-check`, `--disable-blink-features=AutomationControlled`. Playwright's default `--enable-automation` is dropped (`ignore_default_args`). Headed adds `--window-position=80,80` and `--window-size=1280,900`. No other stealth code, no script injection, no user-agent change.
+- **Window check (headed and assist).** Before the tool opens E*TRADE, it forces the browser windows to show (restore, move to the primary monitor, bring to the top, foreground on a best-effort basis) and checks them with win32: visible, not minimized, on a monitor. Step `window_visible` in `steps`. If no window passes, exit 8, reason `browser window is not visible on the desktop (start the command from your own PowerShell)`. Nothing was opened and nothing was typed.
+- A window can be visible and still behind other windows. The tool raises it to the top, but Windows may refuse the keyboard focus for a process that a background agent started.
+- Proof: `uv run python scripts/proof_window_visible.py` prints the session id, window station and desktop, STARTUPINFO flags, job membership and each browser window. It exits 0 only if a window is visible, not minimized and on a monitor.
+- **If the window does not show when an agent starts the command, run it yourself:** `powershell -File scripts/run3.ps1`. It changes to the repo root, runs `uv run woden-etrade login --headed --debug`, and prints the exit code and the last stderr line only.
 
 ### First run
 
@@ -224,7 +233,7 @@ The note never holds page text, field values, the verifier, cookies or HTML. Use
 
 ### Failure contract
 
-Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `twofa_seen`, `accept_clicked`.
+Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `window_visible` (headed only), `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `busy_seen`, `twofa_seen`, `accept_clicked`.
 
 ```
 {"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password", "steps": ["opened", "typed", "submitted"]}
@@ -236,7 +245,9 @@ Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` l
 |---|---|
 | `login form not found (page changed?)` | the first page has no log on form |
 | `E*TRADE rejected the username or password` | after the submit only: an error text on 2 polls in a row. Never given when `steps` has no `submitted`, and never when `steps` has `error_text_before_submit` |
-| `login form still shown 15 s after submit (rejected or page changed)` | the log on form stays 15 s after the submit (slow path; also the only way to fail when `error_text_before_submit` is in `steps`) |
+| `login form still shown 15 s after submit (rejected or page changed)` | the log on form stays 15 s after the submit, not busy (slow path; also the only way to fail when `error_text_before_submit` is in `steps`) |
+| `login still processing 90 s after submit (E*TRADE did not answer; bot check?)` | the form stayed busy (disabled button or spinner) for 90 s after the submit |
+| `browser window is not visible on the desktop (start the command from your own PowerShell)` | a headed or assist run: no browser window is visible on a monitor. Exit 8 before E*TRADE opens |
 | ``2FA needed: run `woden-etrade login --headed` one time`` | a headless run met a 2FA step |
 | `2FA not approved: timeout after N s` | a headed run waited until the deadline |
 | `Accept button not found` | the authorize page has no Accept button |
@@ -255,19 +266,22 @@ The other exit codes of the core stay: 9 (secret or config), 5 (E*TRADE not avai
 
 E*TRADE changes its pages without notice (note 22, section 6.6). All selectors and URL patterns are in one table at the top of `src/woden_etrade/login.py` (`SELECTORS`, `AUTHORIZE_PATH`, `LOGOUT_URLS`). Each step has several candidates (by name, label, role, id, button text). **No live run has happened yet. The table is a first guess.** After the first live run, fix a selector in that one place. The logout URLs are guesses; a wrong one gives the warning `web logout failed`.
 
-`--debug`: on failure only, `login` saves a note (`.txt`) and a screenshot (`.png`) to `var/login-debug/` (gitignored). Never the page HTML. The note holds facts only, no secret:
+`--debug`: on failure, `login` saves a note (`.txt`) and a screenshot (`.png`) to `var/login-debug/` (gitignored). Never the page HTML. The note holds facts only, no secret:
 
 - `host`, and `title` (scrubbed);
 - `screenshot: saved` or `skipped (after Accept)`: no screenshot after the Accept click, because the verifier can be on the page;
 - `states`: the last 10 page states seen (one entry per change);
 - `steps`: the steps that ran (same names as in the stderr line);
+- `busy seconds`: how long the page was busy after the submit (only if it was);
 - `matched <key>: <kind> <value>`: for each selector key, the `SELECTORS` table entry that matched. It is a table entry, never page text and never a field value. Keys: `username`, `password` (step `typed`), `submit` (`submitted`), `twofa` (`twofa_seen`), `accept` (`accept_clicked`), `login_error`, `verifier`.
 
-**The screenshot of a failed log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
+**Progress screenshots.** With `--debug`, between the submit and the Accept click, the tool also saves a screenshot every 10 s: `<stamp>-s<NN>.png`, NN = seconds after the submit. It never saves one after Accept and never in assist mode. At most 12 files per run: 10 progress screenshots, the note and the final screenshot (the three share one `<stamp>`).
+
+**The screenshots of a log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
 
 ### Time limits and processes
 
-- Deadline: 120 s headless, 300 s headed. `--timeout N` changes it. The reason is `timeout after N s`.
+- Deadline: 180 s headless, 300 s headed. `--timeout N` changes it. The reason is `timeout after N s`.
 - A watchdog thread ends the run 10 s after the deadline (`LOGIN_WATCHDOG_GRACE`) if the flow hangs. It kills the child process tree (Playwright driver, browser and helpers) and exits with 8 and the same reason. The 10 s leave time for the web logout and the browser close.
 - After every run (success, failure, timeout) no browser or driver process stays. Proof: `uv run python scripts/proof_browser_cleanup.py` (manual script, not part of pytest). It starts the same driver class with a temp profile, opens `about:blank`, closes, and lists the processes before and after. A second case forces the watchdog.
 
@@ -332,5 +346,5 @@ Estimates use the 0.4 s E*TRADE round trip from note 22 and the limits in the co
 - Typing: 2 strings of about 15 keys at 40 ms = about 1.2 s.
 - The flow checks the deadline every 0.5 s. One browser action stops after 10 s at most. So the flow ends at most 10 s after the deadline.
 - Limits inside the flow: unknown page 10 s, log on form still shown after submit 15 s, no page change after Accept 10 s.
-- Clean up after the deadline: web logout 8 s at most, then the close. The watchdog ends the run at deadline + 10 s. So the worst case is **130 s headless and 310 s headed** (deadline 120 s or 300 s).
+- Clean up after the deadline: web logout 8 s at most, then the close. The watchdog ends the run at deadline + 10 s. So the worst case is **190 s headless and 310 s headed** (deadline 180 s or 300 s).
 - Load: 2 API requests per day for `login`, plus 1 per 75 minutes for `renew` (about 6 per day). The hourly API limits are far away.
