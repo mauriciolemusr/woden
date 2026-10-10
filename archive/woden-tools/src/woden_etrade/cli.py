@@ -1,0 +1,206 @@
+"""Command line: `woden-etrade <command>`.
+
+Success: one JSON object on stdout, exit 0. Failure: nothing on stdout, one
+JSON line on stderr, a non-zero exit code. The one exception is `quotes` with
+missing symbols: it prints the envelope on stdout and exits with the partial
+code. Every command ends by itself; there is no daemon.
+"""
+
+import argparse
+import sys
+from datetime import date, datetime
+
+from . import api, clock, config, output, tokens
+from .deadline import Deadline, Watchdog
+from .errors import ETradeError, PartialData, UsageError
+from .http import Client
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):  # JSON on stderr, usage exit code
+        output.write_error("usage", message)
+        raise SystemExit(config.EXIT_USAGE)
+
+
+def _date(text: str) -> date:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        raise argparse.ArgumentTypeError("use the date form YYYY-MM-DD") from None
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a whole number") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("use a number above 0")
+    return value
+
+
+def _positive_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a number") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("use a number above 0")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = Parser(prog="woden-etrade", description="Read-only E*TRADE tool. JSON output.")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+
+    def add(name: str, help_text: str, account: bool = False) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_text, description=help_text)
+        p.add_argument(
+            "--timeout",
+            type=_positive_float,
+            default=config.DEFAULT_DEADLINE,
+            help="hard deadline for the whole command, in seconds (default %(default)s)",
+        )
+        if account:
+            p.add_argument("--account", required=True, help="last 4 digits of the account number")
+        return p
+
+    add("accounts", "List accounts.")
+    add("balance", "Account balance, buying power and option level.", account=True)
+    add("portfolio", "Positions with greeks and IV (all pages).", account=True)
+    p = add("quotes", "Quotes for one or more symbols (25 per call).")
+    p.add_argument("symbols", nargs="+", metavar="SYM")
+    p = add("expirations", "Option expiration dates, weeklies included.")
+    p.add_argument("symbol", metavar="SYM")
+    p = add("chains", "Option chain for one expiry.")
+    p.add_argument("symbol", metavar="SYM")
+    p.add_argument("--expiry", type=_date, required=True, help="YYYY-MM-DD")
+    p.add_argument("--strike-near", type=_positive_float, help="centre the strikes on this price")
+    p.add_argument("--strikes", type=_positive_int, help="number of strikes to return")
+    p.add_argument("--type", choices=["CALL", "PUT", "CALLPUT"], default="CALLPUT")
+    p = add("transactions", "Transaction history (all pages).", account=True)
+    p.add_argument("--start", type=_date, help="YYYY-MM-DD")
+    p.add_argument("--end", type=_date, help="YYYY-MM-DD")
+    p.add_argument("--max", type=_positive_int, dest="limit", help="stop after N transactions")
+    add("renew", "Reset the 2-hour idle timer of the stored token.")
+    add("status", "Token state. No network call.")
+    return parser
+
+
+# ---- handlers: (args, deadline) -> api.Result --------------------------
+
+
+def _with_client(deadline: Deadline, work):
+    with Client(deadline) as client:
+        return work(client)
+
+
+def _status(args, deadline) -> api.Result:
+    token = tokens.load()
+    state = tokens.state_of(token)
+    data: dict = {"tokenPresent": token is not None, "state": state}
+    if token is not None:
+        moment = clock.now()
+        guard = config.DEAD_GUARD_MINUTES * 60
+        to_expiry = int((token.expires_at - moment).total_seconds())
+        data.update(
+            obtainedAt=token.obtained_at.astimezone(tokens.NY).isoformat(timespec="seconds"),
+            expiresAt=token.expires_at.astimezone(tokens.NY).isoformat(timespec="seconds"),
+            lastRenewAt=token.last_renew_at.astimezone(tokens.NY).isoformat(timespec="seconds"),
+            secondsToHardExpiry=max(0, to_expiry),
+            secondsToDeadGuard=max(0, to_expiry - guard),
+            minutesSinceRenew=int((moment - token.last_renew_at).total_seconds() // 60),
+        )
+    return api.Result(data)
+
+
+def _renew(args, deadline) -> api.Result:
+    def work(client):
+        token = client.renew()
+        return api.Result(
+            {
+                "renewed": True,
+                "lastRenewAt": token.last_renew_at.isoformat(timespec="seconds"),
+                "expiresAt": token.expires_at.isoformat(timespec="seconds"),
+            }
+        )
+
+    return _with_client(deadline, work)
+
+
+def _on_account(args, deadline, call) -> api.Result:
+    def work(client):
+        return call(client, api.resolve_account(client, args.account))
+
+    return _with_client(deadline, work)
+
+
+HANDLERS = {
+    "status": _status,
+    "renew": _renew,
+    "accounts": lambda a, d: _with_client(d, api.accounts),
+    "balance": lambda a, d: _on_account(a, d, api.balance),
+    "portfolio": lambda a, d: _on_account(a, d, api.portfolio),
+    "quotes": lambda a, d: _with_client(d, lambda c: api.quotes(c, a.symbols)),
+    "expirations": lambda a, d: _with_client(d, lambda c: api.expirations(c, a.symbol)),
+    "chains": lambda a, d: _with_client(
+        d, lambda c: api.chains(c, a.symbol, a.expiry, a.strike_near, a.strikes, a.type)
+    ),
+    "transactions": lambda a, d: _on_account(
+        a, d, lambda c, acct: api.transactions(c, acct, a.start, a.end, a.limit)
+    ),
+}
+
+
+def _validate(args) -> None:
+    if args.command == "transactions" and args.start and args.end and args.start > args.end:
+        raise UsageError("--start is after --end")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:  # --help (0) or a usage error (2)
+        return int(stop.code or 0)
+
+    watchdog = Watchdog(args.timeout + config.WATCHDOG_GRACE)
+    watchdog.start()
+    try:
+        _validate(args)
+        deadline = Deadline(args.timeout)
+        result = HANDLERS[args.command](args, deadline)
+        if result.missing:
+            raise PartialData(f"no data for: {', '.join(result.missing)}")
+        body = output.envelope(args.command, result.data, result.warnings)
+        watchdog.disarm()
+        output.write_ok(body)
+        return config.EXIT_OK
+    except PartialData as partial:
+        body = output.envelope(
+            args.command,
+            result.data,
+            result.warnings,
+            complete=False,
+            missing=result.missing,
+            error=partial.name,
+            reason=partial.reason,
+        )
+        body["ok"] = False
+        watchdog.disarm()
+        output.write_ok(body)
+        return partial.exit_code
+    except ETradeError as error:
+        watchdog.disarm()
+        output.write_error(error.name, error.reason)
+        return error.exit_code
+    except Exception as error:  # never print the message: it may hold a secret
+        watchdog.disarm()
+        output.write_error("internal_error", f"unexpected {type(error).__name__}")
+        return config.EXIT_API_ERROR
+    finally:
+        watchdog.stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

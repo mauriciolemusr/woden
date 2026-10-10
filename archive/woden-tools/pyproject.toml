@@ -1,0 +1,25 @@
+[project]
+name = "woden-etrade"
+version = "0.1.0"
+description = "Read-only E*TRADE command-line tool for the Woden bot"
+requires-python = ">=3.12"
+dependencies = [
+    "requests",
+    "requests-oauthlib",
+    "keyring",
+    "tzdata",
+]
+
+[project.scripts]
+woden-etrade = "woden_etrade.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
