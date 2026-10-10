@@ -1,6 +1,6 @@
 """Manual proof that the headed browser window is visible on the desktop. Not part of pytest.
 
-Run:  uv run python scripts/proof_window_visible.py [--browser msedge] [--hold 2]
+Run:  uv run python scripts/proof_window_visible.py [--browser msedge] [--hold 2] [--mode headed|hidden]
 
 It starts the same `PlaywrightDriver` as `login --headed` (a temp profile), opens
 about:blank only, and prints the facts that decide if a window shows:
@@ -14,7 +14,12 @@ about:blank only, and prints the facts that decide if a window shows:
     rectangle, on a monitor
 
 Then it closes the browser and shows that no process stays.
-Exit 0 only if at least one browser window is visible, not minimized, and on a monitor.
+Exit 0 (headed) only if at least one browser window is visible, not minimized, and on a monitor.
+
+With `--mode hidden` it starts the driver in hidden mode instead (a real headed window, off
+screen and hidden with ShowWindow(SW_HIDE)). Exit 0 only if NO browser window is visible
+(IsWindowVisible false), none is on a monitor, the foreground window did not move to the
+browser, and no process stays. It prints the foreground window before and after the start.
 
 No E*TRADE URL is opened. No secret is read. A window can show for a few seconds.
 """
@@ -70,15 +75,61 @@ def watched(rows):
     return {pid: name for pid, _parent, name in rows if any(w in name.lower() for w in WATCH_NAMES)}
 
 
+def prove_hidden(args) -> int:
+    """Hidden mode: no browser window of the run may be visible or on a monitor."""
+    ok = False
+    tree: set[int] = set()
+    with tempfile.TemporaryDirectory(prefix="woden-hidden-") as profile:
+        before = winwin.foreground_pid()
+        print(f"foreground window belongs to pid {before} before the start")
+        driver = None
+        try:
+            driver = PlaywrightDriver(args.browser, "hidden", Path(profile), 30.0)
+            after_start = winwin.foreground_pid()
+            driver.open("about:blank")
+            time.sleep(args.hold)
+            tree = {os.getpid(), *(pid for pid, _name in procs.descendants())}
+            windows = print_windows("windows of the hidden run", tree)
+            print(f"driver.window_visible() -> {driver.window_visible()} (not asked in hidden mode)")
+            print(f"visibilityState of the page: {driver._page.evaluate('document.visibilityState')}")
+            after = winwin.foreground_pid()
+            browser_pids = tree - {os.getpid()}
+            print(
+                f"foreground pid after start={after_start}, after open={after}, "
+                f"in the browser tree={after in browser_pids or after_start in browser_pids}"
+            )
+            none_visible = not any(w.visible for w in windows)
+            none_on_monitor = not any(w.on_monitor and w.visible for w in windows)
+            print(f"browser windows found={len(windows)} none visible={none_visible} none on a monitor={none_on_monitor}")
+            ok = bool(windows) and none_visible and none_on_monitor and not (
+                after in browser_pids or after_start in browser_pids
+            )
+        finally:
+            if driver is not None:
+                driver.close()
+        time.sleep(2)
+        left = {pid: n for pid, n in watched(procs.snapshot()).items() if pid in tree and pid != os.getpid()}
+        print(f"processes of the browser tree left after close: {len(left)}")
+        for pid, name in sorted(left.items()):
+            print(f"  pid={pid} {name}")
+        if left:
+            ok = False
+    print(f"RESULT: {'no browser window is visible (hidden mode)' if ok else 'HIDDEN MODE FAILED'}")
+    return 0 if ok else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--browser", default="msedge")
     ap.add_argument("--hold", type=float, default=2.0, help="seconds to wait for the window to settle")
+    ap.add_argument("--mode", choices=("headed", "hidden"), default="headed")
     args = ap.parse_args()
     if not winwin.available():
         print("not Windows: nothing to prove")
         return 1
     print_process_facts()
+    if args.mode == "hidden":
+        return prove_hidden(args)
     ok = False
     driver = None
     tree: set[int] = set()

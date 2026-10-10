@@ -54,7 +54,7 @@ Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` 
 | `chains SYM --expiry YYYY-MM-DD [--strike-near N] [--strikes N] [--type CALL\|PUT\|CALLPUT]` | `/v1/market/optionchains` | always `priceType=ALL`, `includeWeekly=true`, `skipAdjusted=true`; output has `pairsReturned` |
 | `transactions --account LAST4 [--start D] [--end D] [--max N]` | `/v1/accounts/{key}/transactions` | 50 per page, follows `marker`; `--max` cuts the output and sets `truncated` |
 | `renew` | `/oauth/renew_access_token` | resets the 2-hour idle timer |
-| `login [--headed] [--assist] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
+| `login [--headed] [--assist] [--mode headless\|hidden\|auto] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
 | `status` | none | token state; no network call |
 
 `--account` takes the last 4 digits of the account number. The tool resolves the account key itself. No match, or more than one match, is a usage error (exit 2).
@@ -152,18 +152,18 @@ schtasks /Create /TN "woden-etrade-renew" /SC MINUTE /MO 75 /ST 07:30 /ET 15:30 
 
 ## Login
 
-`woden-etrade login [--headed] [--assist] [--force] [--timeout N] [--browser msedge|chrome|chromium] [--debug]`
+`woden-etrade login [--headed] [--assist] [--mode headless|hidden|auto] [--force] [--timeout N] [--browser msedge|chrome|chromium] [--debug]`
 
 Steps:
 
 1. **Renew first.** If a stored token is not past its expiry, `login` calls `renew`. If that works, it prints the envelope with `"method": "renew"` and exits 0. No browser starts. `--force` skips this step. If E*TRADE refuses the renew (login needed), the browser step runs. Other renew errors (maintenance, network) end the command with their own exit code.
 2. **Web credential.** `login` reads `woden-etrade-web` from the Credential Manager. Missing: exit 9, reason `web credential woden-etrade-web not found`. No E*TRADE call and no browser start happen before this check.
 3. **Request token.** One call to `/oauth/request_token`. The authorize URL holds the consumer key and the request token. It is never printed.
-4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge (`channel="msedge"`), headless. `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
+4. **Browser.** Playwright `launch_persistent_context` with the profile folder `var/browser-profile/` (gitignored), the installed Edge (`channel="msedge"`). Without `--headed` the run is unattended: see "Modes". `--headed` shows the window. `--browser` picks `msedge`, `chrome` or `chromium` (`chromium` needs `playwright install chromium`; the other two use the installed browser).
 5. **Log on.** The tool types the user name and password with real key events, one key at a time, with a random delay of 60 to 160 ms per key and a pause of 0.3 to 0.8 s between the two fields and before the click (`clock.uniform`, so tests replace it). It never sets a field value by script: E*TRADE rejects untrusted input (note 22, section 3.2). It clicks the log on button. The tool types and submits the credential **at most one time** per run. A visible password field always means the log on form, even if the page also shows an error element. A login error counts only after the submit, and only when it shows on 2 polls in a row.
    **Busy wait.** After the submit E*TRADE may keep processing: the form stays, the log on button is disabled (`disabled`, `aria-disabled`, `aria-busy`) or a spinner shows (`busy` candidates in `SELECTORS`). The tool then waits up to 90 s (`MAX_BUSY_SECONDS`). It never types or submits again. Busy time does not count for the 15 s "form still shown" limit; only time with the form shown and not busy counts. Step `busy_seen` marks it. Busy longer than 90 s: reason `login still processing 90 s after submit (E*TRADE did not answer; bot check?)`.
 6. **Second factor (SMS code).** After the log on, E*TRADE shows page A ("Help us confirm your identity", a masked phone number, a "Send code" button). Nothing is sent until "Send code" is clicked. Then page B shows the field "Verification code", a "Resend code" link, the choice "Would you like to save this device?" ("Yes, save this device." is the default) and a "Submit" button.
-   - **Headless:** the tool does not click "Send code" (nobody can type the code). Exit 8, reason ``2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window``.
+   - **Headless and hidden:** the tool does not click "Send code" (nobody can type the code). Exit 8 at once, reason ``2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window``.
    - **Headed:** the tool clicks "Send code" **one time** per run (step `send_code_clicked`; `send_code` in `SELECTORS`). It never clicks "Resend code". Assist mode never clicks it.
    - **The tool never types the SMS code and never clicks "Submit" on page B. It does not change the "save this device" choice. You do.**
    - **Hint** (stderr, one line, once). Button clicked: `2FA: E*TRADE sent an SMS code to your phone. Type the 6-digit code in the browser window, keep 'Yes, save this device', then click Submit.` Button not found: `2FA: in the browser window click 'Send code', type the 6-digit SMS code, keep 'Yes, save this device', then click Submit.`
@@ -179,17 +179,33 @@ Steps:
    Then it calls `/oauth/access_token`. The core stores the token.
 8. **Log out and close.** In `finally`, on success and on failure: web logout, then close the context and stop Playwright, then kill any child process that is still alive. A failed web logout after a stored token is a warning, not a failure.
 
-Success (stdout, exit 0). `method` is `browser`, `assist` or `renew`. The two keys are at the top level and also in `data`:
+Success (stdout, exit 0). `method` is `browser`, `assist` or `renew`. A browser or assist login adds `mode` (`headless`, `hidden` or `headed`: the mode of the run that logged in). The keys are at the top level and also in `data`:
 
 ```
-{"ok": true, "command": "login", "asOf": "...", "data": {"method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00"}, "method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00", "warnings": []}
+{"ok": true, "command": "login", "asOf": "...", "data": {"method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00", "mode": "headless"}, "method": "browser", "expiresAt": "2026-10-13T00:00:00-04:00", "mode": "headless", "warnings": []}
 ```
 
 The output never holds the token, the verifier, the user name, the password or the authorize URL.
 
+### Modes (unattended login)
+
+| Mode | What it is |
+|---|---|
+| `headed` | `--headed` or `--assist`. A visible window. The only mode that clicks "Send code". |
+| `headless` | No window. The user agent has no "Headless" mark (see below). |
+| `hidden` | A normal headed Edge window that nobody sees and that takes no focus. It starts off screen (`--window-position=-32000,-32000`) and the tool hides every window of the run with win32 `ShowWindow(SW_HIDE)`. A watcher thread hides each new window while the browser starts, so no window shows and no taskbar button stays. The tool never raises the window and never calls `SetForegroundWindow`. The window check (`window_visible`) does not run. Extra switches keep the hidden page live (`--disable-features=CalculateNativeWinOcclusion`, `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`, `--disable-background-timer-throttling`). |
+
+`--mode headless|hidden|auto` picks the unattended mode (default `auto`). `--mode` with `--headed` or `--assist` is a usage error (exit 2).
+
+- **`auto` = fallback rule.** Try headless. If the **first navigation** fails with a browser or network error, **before anything was typed**, the tool closes that browser and tries **one time** more in `hidden` mode in the same command (new browser start, same request token). Nothing is typed twice: the credential is typed at most one time per command. After the credential was typed, a browser error never starts a second try. `--mode headless` and `--mode hidden` never fall back.
+- **Trace.** `steps` shows both tries: `browser_started`, `navigation_failed`, `fallback_hidden`, `browser_restarted`. A failure also holds `"modes": ["headless", "hidden"]` (one entry per browser start). The debug note has `mode: headless, hidden`.
+- **2FA in an unattended mode** fails at once with the 2FA reason (exit 8). The tool never clicks "Send code" there and nobody is prompted.
+- **User agent in headless.** Headless Edge sends `HeadlessChrome/<ver>` in `User-Agent` and `navigator.userAgent`. Some edge networks drop such a request. The tool reads the real user agent of the installed browser with one short headless start (`Browser.getVersion`; no version is hard-coded), replaces `HeadlessChrome` with `Chrome`, and starts the browser with `--user-agent=<that>`. `Sec-CH-UA` already holds the same brands as the headed browser. `navigator.webdriver` is `false` in every mode. No other fingerprint change and no script injection. If the read fails, the run goes on with the default user agent.
+- **Proof.** `uv run python scripts/proof_window_visible.py --mode hidden` starts the real driver in hidden mode on `about:blank` and prints the win32 facts (visible false, rectangle off every monitor, foreground window not moved, no process left). `uv run python scripts/proof_fake_flow.py --mode headless|hidden` runs the real flow against a local fake page (login, Accept, verifier). `scripts/proof_browser_cleanup.py --mode hidden` proves the close and the watchdog path.
+
 ### Browser launch and window
 
-- Launch: `launch_persistent_context` with the installed Edge and the dedicated profile `var/browser-profile/`. Arguments: `--no-first-run`, `--no-default-browser-check`, `--disable-blink-features=AutomationControlled`. Playwright's default `--enable-automation` is dropped (`ignore_default_args`). Headed adds `--window-position=80,80` and `--window-size=1280,900`. No other stealth code, no script injection, no user-agent change.
+- Launch: `launch_persistent_context` with the installed Edge and the dedicated profile `var/browser-profile/`. Arguments: `--no-first-run`, `--no-default-browser-check`, `--disable-blink-features=AutomationControlled`. Playwright's default `--enable-automation` is dropped (`ignore_default_args`). Headed adds `--window-position=80,80` and `--window-size=1280,900`. Headless adds `--user-agent` (the installed browser's own, with no "Headless" mark); hidden adds the arguments of "Modes". No other stealth code, no script injection.
 - **Window check (headed and assist).** Before the tool opens E*TRADE, it forces the browser windows to show (restore, move to the primary monitor, bring to the top, foreground on a best-effort basis) and checks them with win32: visible, not minimized, on a monitor. Step `window_visible` in `steps`. If no window passes, exit 8, reason `browser window is not visible on the desktop (start the command from your own PowerShell)`. Nothing was opened and nothing was typed.
 - A window can be visible and still behind other windows. The tool raises it to the top one time, at the start, but Windows may refuse the keyboard focus for a process that a background agent started.
 - Proof: `uv run python scripts/proof_window_visible.py` prints the session id, window station and desktop, STARTUPINFO flags, job membership and each browser window. It exits 0 only if a window is visible, not minimized and on a monitor.
@@ -246,7 +262,7 @@ The note never holds page text, field values, the verifier, cookies or HTML. Use
 
 ### Failure contract
 
-Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `window_visible` (headed only), `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `busy_seen`, `twofa_seen`, `send_code_clicked`, `accept_clicked`.
+Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` lists how far the flow went. It holds names only, never page text. Names, in order: `browser_started` (the browser started; `browser_restarted` for the second try of `auto`), `navigation_failed` and `fallback_hidden` (`auto` only), `window_visible` (headed only), `opened`, `error_text_before_submit` (an error candidate was visible before anything was typed: static text, so a later error text cannot prove a rejection), `typed`, `submitted`, `busy_seen`, `twofa_seen`, `send_code_clicked`, `accept_clicked`.
 
 ```
 {"ok": false, "error": "login_failed", "reason": "E*TRADE rejected the username or password", "steps": ["opened", "typed", "submitted"]}
@@ -268,7 +284,7 @@ Any login failure: nothing on stdout, exit 8, one JSON line on stderr. `steps` l
 | `page after login not recognised (page changed?)` | a page the table does not know |
 | `token exchange failed: ...` | E*TRADE rejected the verifier, or the reply was bad |
 | `browser could not start (msedge)` | the browser is not installed, or Playwright failed |
-| `browser error (ClassName)` | a Playwright error; the class name only, never the text |
+| `browser error (ClassName: message)` | a browser or driver error. The message is the first line only, with every URL cut to scheme, host and path (no query, no fragment), every registered secret scrubbed, white space collapsed, at most 160 characters. Example: `browser error (Error: Page.goto: net::ERR_HTTP2_PROTOCOL_ERROR at https://us.etrade.com/e/t/etws/authorize)` |
 | `timeout after N s` | the deadline passed |
 | `assist: no verifier before the timeout of N s` | an assist run got no verifier before the deadline |
 | `assist: the browser window was closed` | you closed the assist window |
@@ -296,7 +312,7 @@ E*TRADE changes its pages without notice (note 22, section 6.6). All selectors a
 
 ### Time limits and processes
 
-- Deadline: 180 s headless, 300 s headed. `--timeout N` changes it. The reason is `timeout after N s`.
+- Deadline: 180 s unattended (headless, hidden, auto; both tries share it), 300 s headed. `--timeout N` changes it. The reason is `timeout after N s`.
 - A watchdog thread ends the run 10 s after the deadline (`LOGIN_WATCHDOG_GRACE`) if the flow hangs. It kills the child process tree (Playwright driver, browser and helpers) and exits with 8 and the same reason. The 10 s leave time for the web logout and the browser close.
 - After every run (success, failure, timeout) no browser or driver process stays. Proof: `uv run python scripts/proof_browser_cleanup.py` (manual script, not part of pytest). It starts the same driver class with a temp profile, opens `about:blank`, closes, and lists the processes before and after. A second case forces the watchdog.
 
