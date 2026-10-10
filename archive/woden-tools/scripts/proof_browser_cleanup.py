@@ -1,6 +1,6 @@
 """Manual proof that `login` leaves no process behind. Not part of pytest.
 
-Run:  uv run python scripts/proof_browser_cleanup.py [--browser msedge]
+Run:  uv run python scripts/proof_browser_cleanup.py [--browser msedge] [--mode headless|hidden]
 
 It starts the Playwright driver the same way `login` does (same class, a temp
 profile), opens about:blank headless, and shows the process list before and
@@ -48,9 +48,9 @@ def show(title, items):
         print(f"    pid={pid:<7} ppid={parent:<7} {name}")
 
 
-def child(case: str, browser: str, profile: str) -> int:
+def child(case: str, browser: str, profile: str, mode: str) -> int:
     """Runs inside the child process: start the driver, then close or hit the watchdog."""
-    driver = PlaywrightDriver(browser, False, Path(profile), 30.0)
+    driver = PlaywrightDriver(browser, mode, Path(profile), 30.0)
     driver.open("about:blank")
     tree = procs.descendants()
     print(json.dumps({"pid": os.getpid(), "tree": tree}), flush=True)
@@ -70,13 +70,13 @@ def child(case: str, browser: str, profile: str) -> int:
     return 1
 
 
-def parent(case: str, browser: str) -> bool:
+def parent(case: str, browser: str, mode: str) -> bool:
     print(f"\n=== case: {case} ===")
     with tempfile.TemporaryDirectory(prefix="woden-proof-") as profile:
         before = watched(procs.snapshot())
         show("before (all python/uv/node/browser processes)", before)
         run = subprocess.Popen(
-            [sys.executable, __file__, "--child", case, "--browser", browser, "--profile", profile],
+            [sys.executable, __file__, "--child", case, "--browser", browser, "--profile", profile, "--mode", mode],
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -106,12 +106,13 @@ def parent(case: str, browser: str) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--browser", default="msedge")
+    ap.add_argument("--mode", choices=("headless", "hidden"), default="headless")
     ap.add_argument("--child")
     ap.add_argument("--profile")
     args = ap.parse_args()
     if args.child:
-        return child(args.child, args.browser, args.profile)
-    results = {case: parent(case, args.browser) for case in ("normal", "watchdog")}
+        return child(args.child, args.browser, args.profile, args.mode)
+    results = {case: parent(case, args.browser, args.mode) for case in ("normal", "watchdog")}
     print("\nRESULT:", ", ".join(f"{k}: {'clean' if v else 'PROCESS LEFT'}" for k, v in results.items()))
     return 0 if all(results.values()) else 1
 

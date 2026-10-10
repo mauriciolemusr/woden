@@ -14,6 +14,7 @@ first guess from notes 14 and 22. If a live run fails, fix the table here.
 
 import re
 import sys
+from urllib.parse import urlsplit
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -271,7 +272,48 @@ class AssistDriver(PageDriver, Protocol):
         """For each key in COUNT_KEYS: the number of visible matches of each table candidate."""
 
 
-DriverFactory = Callable[[str, bool, Path, float], PageDriver]
+DriverFactory = Callable[[str, str, Path, float], PageDriver]  # (browser, mode, profile, timeout)
+
+# Modes of a browser run. "auto" is not a run mode: it means headless, then hidden (see `_plan`).
+HEADED, HEADLESS, HIDDEN, AUTO = "headed", "headless", "hidden", "auto"
+MODE_CHOICES = (HEADLESS, HIDDEN, AUTO)
+MAX_ERROR_TEXT = 160
+URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>)\]]+")
+
+
+def _cut_url(match: re.Match) -> str:
+    """A URL in an error text: scheme, host and path only. No user info, query or fragment."""
+    parts = urlsplit(match.group(0))
+    return f"{parts.scheme}://{parts.hostname or ''}{f':{parts.port}' if parts.port else ''}{parts.path}"
+
+
+def safe_error_text(error: BaseException) -> str:
+    """`Class: message` for a browser error. Safe to print: the first line of the message only,
+    every URL cut to scheme, host and path, every registered secret scrubbed, white space
+    collapsed, at most MAX_ERROR_TEXT characters of message."""
+    lines = str(error).splitlines()
+    text = URL_IN_TEXT.sub(_cut_url, lines[0] if lines else "")
+    text = " ".join(secrets.scrub(text).split())[:MAX_ERROR_TEXT].rstrip()
+    return f"{type(error).__name__}: {text}" if text else type(error).__name__
+
+
+class NavigationFailed(Exception):
+    """The first navigation of a run raised a browser or network error. Nothing was typed.
+    `error` is the original exception. The `login` command may try one more mode."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(type(error).__name__)
+        self.error = error
+
+
+def _first_open(driver: PageDriver, url: str, trace: "Trace") -> None:
+    try:
+        driver.open(url)
+    except ETradeError:
+        raise
+    except Exception as error:
+        raise NavigationFailed(error) from None
+    trace.step("opened")
 
 
 class Trace:
@@ -282,6 +324,7 @@ class Trace:
 
     def __init__(self, assist: bool = False) -> None:
         self.assist = assist
+        self.modes: list[str] = []  # the mode of each browser start, first to last
         self.steps: list[str] = []
         self.states: list[str] = []
         self.changes: list[tuple[str, str]] = []  # assist: (state, host + path) per change
@@ -295,6 +338,11 @@ class Trace:
     def step(self, name: str) -> None:
         if name not in self.steps:
             self.steps.append(name)
+
+    def started(self, mode: str) -> None:
+        """A browser started in `mode`. A second start (the fallback) is a new step name."""
+        self.modes.append(mode)
+        self.step("browser_started" if len(self.modes) == 1 else "browser_restarted")
 
     def seen(self, state: str) -> None:
         if not self.states or self.states[-1] != state:  # one entry per change
@@ -317,7 +365,9 @@ def screenshot_status(trace: Trace, accept_clicked: bool) -> str:
         return "skipped (assist)"
     if trace.code_page:
         return SHOT_SKIPPED_CODE
-    return "skipped (after Accept)" if accept_clicked else "saved"
+    if accept_clicked:
+        return "skipped (after Accept)"
+    return "saved" if "opened" in trace.steps else "skipped (before the page opened)"
 
 
 def debug_note(
@@ -327,7 +377,7 @@ def debug_note(
 
     In assist mode the human types in the window, so the title is left out too.
     """
-    lines = [f"host: {host}"]
+    lines = [f"host: {host}", f"mode: {', '.join(trace.modes) or '-'}"]
     if not trace.assist:
         lines.append(f"title: {secrets.scrub(' '.join(title.split()))}")
     lines += [
@@ -443,8 +493,7 @@ def run_flow(
     twofa_polls = 0
     submit_at = last_poll = 0.0
     busy_total = 0.0
-    driver.open(authorize_url)
-    trace.step("opened")
+    _first_open(driver, authorize_url, trace)
     while True:
         try:
             deadline.check()
@@ -593,8 +642,7 @@ def run_assist_flow(
     accepted = by_hand = accept_seen = False
     last_value: str | None = None
     streak = 0
-    driver.open(authorize_url)
-    trace.step("opened")
+    _first_open(driver, authorize_url, trace)
     sys.stderr.write(ASSIST_HINT + "\n")
     sys.stderr.flush()
     while True:
@@ -664,22 +712,28 @@ def _renew_first(deadline: Deadline) -> tokens.StoredToken | None:
         return None  # E*TRADE refused the renew: a full login is the way back
 
 
-def _result(method: str, token: tokens.StoredToken, warnings: list[str]) -> api.Result:
+def _result(
+    method: str, token: tokens.StoredToken, warnings: list[str], mode: str | None = None
+) -> api.Result:
     expires = token.expires_at.astimezone(tokens.NY).isoformat(timespec="seconds")
-    return api.Result(
-        {"method": method, "expiresAt": expires},
-        warnings,
-        extra={"method": method, "expiresAt": expires},
-    )
+    data = {"method": method, "expiresAt": expires}
+    if mode is not None:
+        data["mode"] = mode  # the browser mode of the run that logged in
+    return api.Result(data, warnings, extra=dict(data))
 
 
 def _debug_folder() -> Path:
     return config.ROOT / config.LOGIN_DEBUG_DIR
 
 
+def _plan(mode: str) -> list[str]:
+    """The browser modes to try, first to last. Only `auto` has a second try: hidden, after headless."""
+    return [HEADLESS, HIDDEN] if mode == AUTO else [mode]
+
+
 def run(
     *,
-    headed: bool,
+    mode: str,
     force: bool,
     browser: str,
     debug: bool,
@@ -687,19 +741,25 @@ def run(
     driver_factory: DriverFactory,
     assist: bool = False,
 ) -> api.Result:
-    """The `login` command. Returns the envelope data; raises ETradeError on failure."""
+    """The `login` command. Returns the envelope data; raises ETradeError on failure.
+
+    `mode` is "headed" (also for assist), "headless", "hidden" or "auto" (headless, then one
+    try in hidden mode if the first navigation fails).
+    """
     trace = Trace(assist=assist)
     try:
-        return _run(headed, force, browser, debug, deadline, driver_factory, trace, assist)
+        return _run(mode, force, browser, debug, deadline, driver_factory, trace, assist)
     except DeadlineExceeded:
         failure = LoginFailed(f"timeout after {deadline.seconds:g} s")
     except LoginFailed as error:
         failure = error
     failure.extra["steps"] = list(trace.steps)  # a failure without --debug still says how far it went
+    if trace.modes:
+        failure.extra["modes"] = list(trace.modes)  # one entry per browser start
     raise failure from None
 
 
-def _run(headed, force, browser, debug, deadline, driver_factory, trace, assist) -> api.Result:
+def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist) -> api.Result:
     if not force:
         renewed = _renew_first(deadline)
         if renewed is not None:
@@ -711,51 +771,82 @@ def _run(headed, force, browser, debug, deadline, driver_factory, trace, assist)
 
     driver: PageDriver | None = None
     warnings: list[str] = []
+    logout = True
     try:
-        profile = config.ROOT / config.LOGIN_PROFILE_DIR
-        try:
-            driver = driver_factory(browser, headed, profile, deadline.remaining())
-        except ETradeError:
-            raise
-        except Exception:
-            raise LoginFailed(f"browser could not start ({browser})") from None
-        try:
-            if headed:
-                _require_window(driver, trace)
-            if assist:
-                verifier = run_assist_flow(driver, url, deadline=deadline, trace=trace)
-                if debug:
-                    _save_debug(driver, trace)  # assist keeps a note on success too
-            else:
-                verifier = run_flow(
-                    driver,
-                    url,
-                    username,
-                    password,
-                    headed=headed,
-                    deadline=deadline,
-                    trace=trace,
-                    debug_folder=_debug_folder() if debug else None,
-                )
-        except ETradeError:
-            trace.failed = True
-            if debug:
-                _save_debug(driver, trace)
-            raise
-        except Exception as error:  # a driver or browser error: say the class, never the text
-            trace.failed = True
-            if debug:
-                _save_debug(driver, trace)
-            raise LoginFailed(f"browser error ({type(error).__name__})") from None
+        modes = _plan(mode)
+        for index, run_mode in enumerate(modes):
+            driver = _start(driver_factory, browser, run_mode, deadline, trace)
+            try:
+                verifier = _drive(driver, run_mode, url, username, password, debug, deadline, trace, assist)
+                break
+            except NavigationFailed as failed:
+                logout = False  # the page never opened: no web session to end
+                if index + 1 >= len(modes):
+                    raise LoginFailed(f"browser error ({safe_error_text(failed.error)})") from None
+                # Nothing was typed in this try. Close it and try the next mode one time.
+                trace.step("navigation_failed")
+                trace.step(f"fallback_{modes[index + 1]}")
+                _cleanup(driver, logout=False)
+                driver, logout = None, True
         secrets.register(verifier)
         try:
             token = oauth.exchange_verifier(request_token, request_secret, verifier, deadline)
         except (ApiError, UsageError) as error:
             raise LoginFailed(f"token exchange failed: {error.reason}") from None
     finally:
-        warnings = _cleanup(driver)
+        warnings = _cleanup(driver, logout=logout)
     # The token is stored. A web logout failure is only a warning.
-    return _result("assist" if assist else "browser", token, warnings)
+    return _result("assist" if assist else "browser", token, warnings, trace.modes[-1])
+
+
+def _start(driver_factory, browser: str, run_mode: str, deadline: Deadline, trace: Trace) -> PageDriver:
+    profile = config.ROOT / config.LOGIN_PROFILE_DIR
+    try:
+        driver = driver_factory(browser, run_mode, profile, deadline.remaining())
+    except ETradeError:
+        raise
+    except Exception:
+        raise LoginFailed(f"browser could not start ({browser})") from None
+    trace.started(run_mode)  # `steps` is never empty after this point
+    return driver
+
+
+def _drive(driver, run_mode, url, username, password, debug, deadline, trace, assist) -> str:
+    """One browser try: the window check (headed), then the flow. Return the verifier."""
+    headed = run_mode == HEADED
+    try:
+        if headed:
+            _require_window(driver, trace)
+        if assist:
+            verifier = run_assist_flow(driver, url, deadline=deadline, trace=trace)
+            if debug:
+                _save_debug(driver, trace)  # assist keeps a note on success too
+            return verifier
+        return run_flow(
+            driver,
+            url,
+            username,
+            password,
+            headed=headed,
+            deadline=deadline,
+            trace=trace,
+            debug_folder=_debug_folder() if debug else None,
+        )
+    except ETradeError:
+        trace.failed = True
+        if debug:
+            _save_debug(driver, trace)
+        raise
+    except NavigationFailed:
+        trace.failed = True
+        if debug:
+            _save_debug(driver, trace)  # a note, no screenshot: the page never opened
+        raise
+    except Exception as error:  # a driver or browser error: class and a safe text, never a URL query
+        trace.failed = True
+        if debug:
+            _save_debug(driver, trace)
+        raise LoginFailed(f"browser error ({safe_error_text(error)})") from None
 
 
 def _require_window(driver: PageDriver, trace: Trace) -> None:
@@ -772,15 +863,17 @@ def _save_debug(driver: PageDriver, trace: Trace) -> None:
         pass  # a debug file must never change the result
 
 
-def _cleanup(driver: PageDriver | None) -> list[str]:
-    """Log out of the web session, then close the browser. Always runs."""
+def _cleanup(driver: PageDriver | None, logout: bool = True) -> list[str]:
+    """Log out of the web session, then close the browser. Always runs. `logout` is False only
+    when the first page never opened (no session can exist)."""
     warnings: list[str] = []
     if driver is None:
         return warnings
-    try:
-        driver.log_out()
-    except Exception:
-        warnings.append("web logout failed: the E*TRADE web session may stay open")
+    if logout:
+        try:
+            driver.log_out()
+        except Exception:
+            warnings.append("web logout failed: the E*TRADE web session may stay open")
     try:
         driver.close()
     except Exception:

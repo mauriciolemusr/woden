@@ -265,6 +265,27 @@ def any_shown(pids: set[int]) -> bool:
     return any(window.shown for window in browser_windows(pids))
 
 
+def hide(pids: set[int]) -> int:
+    """Hide every visible browser window of `pids` (`ShowWindow(SW_HIDE)`). Returns how many.
+
+    The hidden mode of the login uses this. It never raises a window and never asks for the focus.
+    """
+    if not available() or not pids:
+        return 0
+    _ctypes, _wintypes, user, _kernel = _libs()
+    hidden = 0
+    for window in browser_windows(pids):
+        if window.visible:
+            user.ShowWindow(window.hwnd, SW_HIDE)
+            hidden += 1
+    return hidden
+
+
+def any_visible(pids: set[int]) -> bool:
+    """True if one browser window of `pids` is visible on a monitor, whatever its size."""
+    return any(window.visible and window.on_monitor for window in browser_windows(pids))
+
+
 def force_show(pids: set[int], left: int = 80, top: int = 80, width: int = 1280, height: int = 900) -> int:
     """Show every big browser window of `pids` on the primary monitor. Returns how many it moved.
 
