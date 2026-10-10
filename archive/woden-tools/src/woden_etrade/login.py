@@ -103,6 +103,9 @@ LOGOUT_URLS = [
 # ---- flow constants --------------------------------------------------------
 
 VERIFIER_FORMAT = re.compile(r"^[A-Za-z0-9]{4,8}$")
+# Assist, human-clicked Accept: the strict format. The E*TRADE verifier has 5 characters.
+# A 2FA code (6 digits) or a lower case word is not taken.
+HAND_VERIFIER_FORMAT = re.compile(r"^[A-Z0-9]{5}$")
 POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
 MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
@@ -114,7 +117,7 @@ FORM_STILL_SHOWN = (
 TWOFA_HINT = "2FA needed: approve the E*TRADE login on your phone or in the browser window"
 ASSIST_HINT = "assist: log on by hand in the browser window; do not close it"
 ASSIST_CLOSED = "assist: the browser window was closed"
-VERIFIER_POLLS = 2  # human-clicked Accept: the same verifier on this many polls in a row
+VERIFIER_POLLS = 4  # human-clicked Accept: the same verifier on this many polls in a row (2 s)
 # Assist trace: the selector keys whose candidates are counted (visible matches, numbers only).
 COUNT_KEYS = ("username", "password", "submit", "login_error", "twofa", "accept", "logout")
 
@@ -405,12 +408,15 @@ def run_assist_flow(
     "wait for the human". Only the deadline and a closed window fail the run.
     The tool clicks Accept when a button shows. If the human clicks Accept, the flow
     sees that the Accept page came and the log on form went: it then watches for a
-    verifier and takes it only when the same value shows on `VERIFIER_POLLS` polls in a row.
+    verifier and takes it only when the same value, in the strict `HAND_VERIFIER_FORMAT`,
+    shows on `VERIFIER_POLLS` polls in a row. The driver checks TWOFA before VERIFIER
+    so a code typed in a 2FA step is never read as a verifier.
     """
     trace = trace if trace is not None else Trace(assist=True)
     timeout = deadline.seconds
     accepted = by_hand = accept_seen = False
     last_value: str | None = None
+    streak = 0
     driver.open(authorize_url)
     trace.step("opened")
     sys.stderr.write(ASSIST_HINT + "\n")
@@ -426,12 +432,15 @@ def run_assist_flow(
         trace.seen(state)
         trace.moved(state, where)
         if state != VERIFIER:
-            last_value = None
+            last_value, streak = None, 0
         if state == VERIFIER:
-            value = driver.read_verifier()
-            if accepted or (value and value == last_value):
+            value = (driver.read_verifier() or "").strip()
+            if accepted:
                 return valid_verifier(value)
+            streak = streak + 1 if value == last_value else 1
             last_value = value
+            if HAND_VERIFIER_FORMAT.fullmatch(value) and streak >= VERIFIER_POLLS:
+                return value
         elif state in (LOGIN, BAD_LOGIN):
             if by_hand:  # the form came back: Accept was not done
                 by_hand = accept_seen = driver.accept_clicked = False

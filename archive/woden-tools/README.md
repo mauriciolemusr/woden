@@ -200,7 +200,7 @@ What the tool does:
 - It **types nothing and submits nothing**. It does not read the web credential from the Credential Manager (the credential does not need to exist).
 - It waits while the page is the log on form, a log on error, a 2FA step or a page it does not know. Only the deadline ends the wait.
 - When an Accept button shows, the tool clicks it. If the page has no Accept button the tool can click, you click Accept yourself.
-- After the Accept click it reads the verifier. If you clicked Accept, the tool takes a verifier only when the same value shows on 2 polls in a row.
+- After the Accept click it reads the verifier. If you clicked Accept, the tool takes a verifier only when it has exactly 5 characters (capital letters or digits) and the same value shows on 4 polls in a row (2 s). A 6-digit 2FA code is never taken.
 - It exchanges the verifier, stores the token, logs out of the web session and closes the browser. The envelope has `"method": "assist"`.
 
 What you do:

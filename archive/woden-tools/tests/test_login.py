@@ -551,17 +551,17 @@ def test_assist_waits_for_the_human_through_long_login_2fa_and_unknown(assist_ru
     assert lines == [login.ASSIST_HINT]
 
 
-def test_assist_human_accept_takes_a_verifier_only_after_two_equal_polls(assist_run, use):
+def test_assist_human_accept_takes_a_verifier_only_after_four_equal_polls(assist_run, use):
     # no Accept button the tool can click: the human clicks it and the page moves on
     states = [LOGIN, ACCEPT, UNKNOWN, VERIFIER, VERIFIER, VERIFIER]
-    driver = FakeDriver(states, accept=False, gate_verifier=True, verifiers=["aaa11", "bbb22", "bbb22"])
+    driver = FakeDriver(states, accept=False, gate_verifier=True, verifiers=["AAA11", "BBB22", "BBB22", "BBB22", "BBB22"])
     use(driver)
     code, out, _ = assist_run()
     assert code == 0 and out["method"] == "assist"
-    assert driver.verifiers == ["bbb22"]  # aaa11 showed 1 poll only; bbb22 showed 2 in a row
+    assert driver.verifiers == ["BBB22"]  # AAA11 showed 1 poll only; BBB22 showed 4 in a row
     assert "type" not in driver.events and "submit" not in driver.events
     # a value that never repeats is never taken: the run ends at the deadline
-    changing = ["a1b2c", "d3e4f", "g5h6i", "j7k8l"] * 20
+    changing = ["A1B2C", "D3E4F", "G5H6I", "J7K8L"] * 20
     use(FakeDriver([ACCEPT, UNKNOWN, VERIFIER], accept=False, gate_verifier=True, verifiers=changing))
     code, _, lines = assist_run("--force", "--timeout", "5")
     assert code == 8 and last_error(lines)["reason"] == "assist: no verifier before the timeout of 5 s"
@@ -569,6 +569,23 @@ def test_assist_human_accept_takes_a_verifier_only_after_two_equal_polls(assist_
     use(FakeDriver([LOGIN, VERIFIER], gate_verifier=True))
     code, _, lines = assist_run("--force", "--timeout", "5")
     assert code == 8 and "no verifier" in last_error(lines)["reason"]
+
+
+def test_assist_human_path_never_takes_a_2fa_code_or_a_loose_value(assist_run, use):
+    # a fallback ACCEPT page (no Accept button, no 2FA selector): the human types a 6-digit
+    # code and stops; the value stays the same on many polls, but it is not 5 capitals/digits
+    for value in ("123456", "ab12C", "1234"):
+        driver = FakeDriver([ACCEPT, VERIFIER], accept=False, gate_verifier=True, verifiers=[value])
+        use(driver)
+        code, out, lines = assist_run("--force", "--timeout", "10")
+        assert (code, out) == (8, None), value
+        assert last_error(lines)["reason"] == "assist: no verifier before the timeout of 10 s"
+        assert "type" not in driver.events and "submit" not in driver.events
+    # TWOFA wins over VERIFIER: the driver never says VERIFIER in a 2FA step
+    driver = FakeDriver([ACCEPT, TWOFA], accept=False, gate_verifier=True, verifiers=["AB123"])
+    use(driver)
+    code, _, _ = assist_run("--force", "--timeout", "10")
+    assert code == 8
 
 
 def test_assist_deadline_and_closed_window_reasons(assist_run, use):
