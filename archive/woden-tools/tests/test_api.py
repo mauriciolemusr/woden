@@ -7,7 +7,7 @@ import re
 from woden_etrade import api, cli, output
 from woden_etrade.http import as_list
 
-from conftest import R, err_json, html, ok
+from conftest import NO_CONTENT, R, err_json, html, ok
 
 SRC = pathlib.Path(__file__).parents[1] / "src"
 BALANCE = r"/v1/accounts/FAKEKEY_ONE/balance$"
@@ -177,6 +177,16 @@ def test_transactions_failed_page_prints_no_data(run, live):
     live.add(TRANSACTIONS, ok("transactions_p1.json"), html(400, "oauth_callback_rejected.html"))
     code, out, err = run("transactions", "--account", "6789")
     assert code == 6 and out is None and err["ok"] is False
+
+
+def test_transactions_204_is_empty_on_page_1_but_a_failure_later(run, live):
+    live.add(TRANSACTIONS, NO_CONTENT)
+    code, out, _ = run("transactions", "--account", "6789")
+    assert code == 0 and out["data"]["transactionCount"] == 0 and out["warnings"] == []
+    live.routes.pop()
+    live.add(TRANSACTIONS, ok("transactions_p1.json"), NO_CONTENT)
+    code, out, err = run("transactions", "--account", "6789")
+    assert (code, out, err["error"]) == (6, None, "api_error")
 
 
 def test_transactions_max_stops_early(run, live):

@@ -361,8 +361,8 @@ def transactions(
         pages += 1
         if data is None:
             if pages > 1:
-                warnings.append(f"page {pages} returned no content; treated as the end")
-            break
+                raise ApiError(f"transactions page {pages} returned no content")
+            break  # 204 on page 1: a complete, empty result
         reply = dig(data, "TransactionListResponse")
         if not isinstance(reply, dict):
             raise ApiError("transactions reply has no TransactionListResponse")
