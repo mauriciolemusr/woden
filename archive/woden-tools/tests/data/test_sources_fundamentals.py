@@ -125,3 +125,34 @@ def test_a_changed_facts_shape_is_exit_6(web, run, sec_contact):
     code, out, err = run("fundamentals", "ACME")
     assert code == 6 and out is None and "different shape" in err["reason"]
     assert js("sec_facts_acme.json")["facts"]  # the fixture itself keeps the real shape
+
+
+def test_the_current_concept_wins_over_a_stale_one_for_cash_and_revenue():
+    def point(end, val):
+        return {"start": None, "end": end, "val": val, "accn": "a", "form": "10-Q", "filed": end}
+
+    def year(start, end, val):
+        return {"start": start, "end": end, "val": val, "accn": "a", "form": "10-K", "filed": end}
+
+    cash_old, cash_new = sec.CASH
+    gaap = {
+        cash_old: [point("2022-12-31", 1)],  # first in the list, but years old
+        cash_new: [point("2026-06-30", 2)],
+        "RevenueFromContractWithCustomerExcludingAssessedTax": [year("2021-01-01", "2021-12-31", 10)],
+        "Revenues": [year("2025-01-01", "2025-12-31", 20)],
+        "SalesRevenueNet": [year("2025-01-01", "2025-12-31", 30)],  # same end as Revenues: the earlier name wins
+    }
+    warnings: list[str] = []
+    assert sec.pick_cash(gaap, warnings)["concept"] == f"us-gaap:{cash_new}"
+    revenue = sec.build_revenue(gaap, warnings)
+    assert (revenue["concept"], revenue["value"]) == ("us-gaap:Revenues", 20)
+    gaap[cash_new] = [point("2022-12-31", 2)]  # equal period end: the earlier name in CASH wins
+    assert sec.pick_cash(gaap, warnings)["concept"] == f"us-gaap:{cash_old}"
+
+
+def test_debt_without_any_part_for_the_anchor_is_null_with_a_warning(monkeypatch):
+    entry = {"start": None, "end": "2026-06-30", "val": 5, "accn": "a", "form": "10-Q", "filed": "2026-08-05"}
+    monkeypatch.setattr(sec, "_at", lambda entries, end: None)
+    warnings: list[str] = []
+    assert sec.build_debt({"LongTermDebt": [entry]}, warnings) is None
+    assert any("no concept has a value" in w for w in warnings)

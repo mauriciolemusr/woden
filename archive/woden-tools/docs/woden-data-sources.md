@@ -33,10 +33,10 @@ Rules that hold for all five:
 - A contact is required: `WODEN_DATA_SEC_CONTACT` or `var/woden-data.json`. No contact is exit 9, before any request. The client builds the SEC user agent and keeps under 10 requests per second.
 - The cache keeps only the concepts this tool reads, not the whole facts file (it can be several MB).
 - Each value: `{value, unit, periodEnd, filed, form, accession, concept, source: "sec_companyfacts"}`.
-  - `cash`: latest `CashAndCashEquivalentsAtCarryingValue`, else `CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents`.
+  - `cash`: `CashAndCashEquivalentsAtCarryingValue` or `CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents`: the concept whose latest value has the newest period end (a tie takes the first name). A stale concept does not win over a current one.
   - `debt`: from the latest period end of `LongTermDebt`, or of `LongTermDebtNoncurrent` + `LongTermDebtCurrent` (the later period end wins; a tie takes `LongTermDebt`). `ShortTermBorrowings` and `CommercialPaper` are added only when they have a value for the same period end (else a warning). `parts` lists each concept used. No concept at all: `null` plus a warning.
   - `sharesOutstanding`: `dei:EntityCommonStockSharesOutstanding`, latest.
-  - `revenueTtm`: first concept of `RevenueFromContractWithCustomerExcludingAssessedTax`, `Revenues`, `SalesRevenueNet` that has a full fiscal year (10-K, 350 to 380 days). `basis: "TTM"` = last fiscal year + year-to-date of the newest 10-Q (starts the day after the year end) - the same year-to-date one year earlier (dates within 7 days). `periods` shows the three periods used. If the year-ago value is missing: the fiscal year, `basis: "FY"`, plus a warning. If no 10-Q is newer than the 10-K: the fiscal year, `basis: "FY"` (it is the trailing twelve months).
+  - `revenueTtm`: built for each of `RevenueFromContractWithCustomerExcludingAssessedTax`, `Revenues`, `SalesRevenueNet` that has a full fiscal year (10-K, 350 to 380 days); the result with the newest period end wins (a tie takes the first name). `basis: "TTM"` = last fiscal year + year-to-date of the newest 10-Q (starts the day after the year end) - the same year-to-date one year earlier (dates within 7 days). `periods` shows the three periods used. If the year-ago value is missing: the fiscal year, `basis: "FY"`, plus a warning. If no 10-Q is newer than the 10-K: the fiscal year, `basis: "FY"` (it is the trailing twelve months).
 - "Latest" is by period end, then filed date. Only `USD` and `shares` units. A warning appears when the filing is older than 200 days.
 - No CIK, no company facts (HTTP 404, as for a fund) or no `us-gaap` block: exit 0, `applicable: false`, a `reason`, all values `null`.
 - Data keys: `symbol, cik, entityName, source, asOf` (newest `filed`), `applicable, reason, cash, debt, sharesOutstanding, revenueTtm, cache` (`tickers` and `facts`).
@@ -75,10 +75,11 @@ Three separate blocks. There is no blended score. Each block has its own `source
 
 ## Known gaps
 
-- **`macro` needs a core change for VIX.** `cdn.cboe.com` answers with HTTP 307 to `cdn-api.cboe.com`. That host is not in `http.HOSTS`, so the client refuses the redirect. Until one row is added (`"cdn-api.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5)`), `vix` and `vix3m` go to `missing` and `macro` exits 10 (Treasury still works).
+- `cdn.cboe.com` redirects to `cdn-api.cboe.com`; both hosts are in the core table (`http.HOSTS`). If CBOE changes the redirect target, `vix` and `vix3m` go to `missing` and `macro` exits 10.
 - `fundamentals` was not run live here (no SEC contact was set). The tests use fictional companies.
 - ApeWisdom `upvotes` can be 0 for a name that has mentions; the source says so, the tool does not correct it.
 - StockTwits tags only part of the messages: `untagged` is often large. Counts are of the last 30 messages, not of a time window.
 - Reddit counts only the 25 newest posts of each feed. On a busy day that is a short time window (see `oldestPostAt`).
 - Nasdaq `time-not-supplied` becomes `unknown`. EPS estimates are `null` for names without analysts.
+- `debt` counts only the concepts listed above. Convertible notes and finance leases that a company reports under other concepts are not in the total, so the value can be understated. `parts` shows what was used.
 - Facts from SEC are as filed: a company that changes its XBRL concept can show an old value. The 200 day warning catches the worst cases.

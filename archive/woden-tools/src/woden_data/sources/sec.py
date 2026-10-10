@@ -144,11 +144,14 @@ def _stale(field: str, item: dict, today: date, warnings: list[str]) -> None:
 
 
 def pick_cash(gaap: dict, warnings: list[str]) -> dict | None:
-    for name in CASH:
-        if name in gaap:
-            return _item(latest(gaap[name])["val"], "USD", f"us-gaap:{name}", latest(gaap[name]))
-    warnings.append("cash: no cash concept in the SEC facts; set to null")
-    return None
+    present = [n for n in CASH if n in gaap]
+    if not present:
+        warnings.append("cash: no cash concept in the SEC facts; set to null")
+        return None
+    # The concept with the newest period end wins; a tie goes to the earlier name in CASH.
+    name = max(present, key=lambda n: (latest(gaap[n])["end"], -CASH.index(n)))
+    entry = latest(gaap[name])
+    return _item(entry["val"], "USD", f"us-gaap:{name}", entry)
 
 
 def _at(entries: list[dict] | None, end: str) -> dict | None:
@@ -183,6 +186,9 @@ def build_debt(gaap: dict, warnings: list[str]) -> dict | None:
             warnings.append(f"debt: {name} latest value is for {latest(gaap[name])['end']}, not {anchor}; not added")
             continue
         parts.append((name, entry))
+    if not parts:
+        warnings.append("debt: no concept has a value for the latest period end; set to null (not 0)")
+        return None
     total = sum(entry["val"] for _, entry in parts)
     newest = max((e for _, e in parts), key=lambda e: e["filed"])
     return _item(
@@ -244,24 +250,33 @@ def _period(entry: dict) -> dict:
     return {"start": entry["start"], "end": entry["end"], "value": entry["val"], "accession": entry["accn"]}
 
 
+def _revenue(name: str, entries: list[dict]) -> tuple[dict, list[str]] | None:
+    built = _ttm(entries)
+    if built is None:
+        return None
+    basis, parts = built
+    concept = f"us-gaap:{name}"
+    periods = {k: _period(v) for k, v in parts.items()}
+    if basis == "TTM":
+        value = parts["fy"]["val"] + parts["ytd"]["val"] - parts["priorYtd"]["val"]
+        return _item(value, "USD", concept, parts["ytd"], basis="TTM", periods=periods), []
+    warnings = []
+    if basis == "FY?":
+        warnings.append(
+            "revenueTtm: the year-ago year-to-date value is missing; showing the last fiscal year (basis FY)"
+        )
+    return _item(parts["fy"]["val"], "USD", concept, parts["fy"], basis="FY", periods=periods), warnings
+
+
 def build_revenue(gaap: dict, warnings: list[str]) -> dict | None:
-    for name in REVENUE:
-        built = _ttm(gaap.get(name, []))
-        if built is None:
-            continue
-        basis, parts = built
-        concept = f"us-gaap:{name}"
-        periods = {k: _period(v) for k, v in parts.items()}
-        if basis == "TTM":
-            value = parts["fy"]["val"] + parts["ytd"]["val"] - parts["priorYtd"]["val"]
-            return _item(value, "USD", concept, parts["ytd"], basis="TTM", periods=periods)
-        if basis == "FY?":
-            warnings.append(
-                "revenueTtm: the year-ago year-to-date value is missing; showing the last fiscal year (basis FY)"
-            )
-        return _item(parts["fy"]["val"], "USD", concept, parts["fy"], basis="FY", periods=periods)
-    warnings.append("revenueTtm: no annual revenue concept in the SEC facts; set to null")
-    return None
+    """Build the result of each revenue concept. The newest period end wins; a tie goes to the earlier name."""
+    built = [(name, got) for name in REVENUE if (got := _revenue(name, gaap.get(name, []))) is not None]
+    if not built:
+        warnings.append("revenueTtm: no annual revenue concept in the SEC facts; set to null")
+        return None
+    name, (item, found) = max(built, key=lambda b: (b[1][0]["periodEnd"], -REVENUE.index(b[0])))
+    warnings.extend(found)
+    return item
 
 
 def extract(slim: dict, today: date) -> tuple[dict, list[str]]:

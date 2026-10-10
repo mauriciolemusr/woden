@@ -61,6 +61,7 @@ HOSTS: dict[str, HostPolicy] = {
     "api.stocktwits.com": HostPolicy("browser", JSON_ACCEPT, 1.0),
     "www.reddit.com": HostPolicy("browser", FEED_ACCEPT, 65.0),
     "cdn.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),
+    "cdn-api.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),  # redirect target of cdn.cboe.com
     "home.treasury.gov": HostPolicy("browser", CSV_ACCEPT, 1.0),
 }
 
