@@ -20,7 +20,7 @@ from typing import Protocol
 
 import keyring
 
-from . import api, config, oauth, secrets, tokens
+from . import api, clock, config, oauth, secrets, tokens
 from .deadline import Deadline
 from .errors import (
     ApiError,
@@ -84,6 +84,15 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("css", "input[type='text'][readonly]"),
         ("css", "input[type='text']"),
     ],
+    # The page is busy after the submit: a spinner or a progress element. The driver counts
+    # it only with the log on form still shown. The candidates are wide on purpose.
+    "busy": [
+        ("css", "[role='progressbar']"),
+        ("css", "[aria-busy='true']"),
+        ("css", "[class*='spinner' i]"),
+        ("css", "[class*='loading' i]"),
+        ("css", "[class*='loader' i]"),
+    ],
     "logout": [
         ("role:link", r"log ?(off|out)"),
         ("css", "a[href*='logoff' i], a[href*='logout' i]"),
@@ -110,6 +119,16 @@ POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
 MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
 MAX_ACCEPT_POLLS = 20  # Accept was clicked but the page did not move on: wait 10 s, then fail
+MAX_BUSY_SECONDS = 90.0  # busy after the submit (disabled button or spinner): wait this long
+BUSY_TOO_LONG = (
+    f"login still processing {MAX_BUSY_SECONDS:g} s after submit "
+    "(E*TRADE did not answer; bot check?)"
+)
+WINDOW_HIDDEN = (
+    "browser window is not visible on the desktop (start the command from your own PowerShell)"
+)
+SHOT_EVERY_SECONDS = 10.0  # --debug: one screenshot this often after the submit
+MAX_PROGRESS_SHOTS = 10  # with the note and the final screenshot: 12 files at most per run
 FORM_STILL_SHOWN = (
     f"login form still shown {MAX_RELOGIN_POLLS * POLL_SECONDS:g} s after submit "
     "(rejected or page changed)"
@@ -149,6 +168,13 @@ class PageDriver(Protocol):
         LOGIN or BAD_LOGIN, whatever else the page shows.
         """
 
+    def window_visible(self) -> bool:
+        """Headed only: show the browser window and say if it is visible on the desktop."""
+
+    def busy(self) -> bool:
+        """Only after the submit: the log on form is still shown AND the submit control is
+        disabled (`aria-disabled`, `aria-busy`) or a `busy` candidate is visible."""
+
     def type_credentials(self, username: str, password: str) -> None:
         """Type both values with real key events. Raise LoginFailed if no form."""
 
@@ -163,6 +189,10 @@ class PageDriver(Protocol):
 
     def log_out(self) -> None:
         """End the E*TRADE web session. Raise if it cannot."""
+
+    def save_progress(self, folder: Path, seconds: int) -> None:
+        """--debug: save `<stamp>-s<NN>.png`, NN = seconds after the submit. Does nothing
+        after Accept. Never called in assist mode."""
 
     def save_debug(self, folder: Path, trace: "Trace") -> None:
         """Save the debug note. Save a screenshot only while `accept_clicked` is False
@@ -201,6 +231,7 @@ class Trace:
         self.changes: list[tuple[str, str]] = []  # assist: (state, host + path) per change
         self.dropped = 0  # changes that fell off the front of `changes`
         self.counts: dict[str, dict[str, list[int]]] = {}  # assist: "login" / "accept" -> counts
+        self.busy_seconds = 0.0  # time the page was busy after the submit
 
     def step(self, name: str) -> None:
         if name not in self.steps:
@@ -236,6 +267,8 @@ def debug_note(
         f"states: {', '.join(trace.states) or '-'}",
         f"steps: {', '.join(trace.steps) or '-'}",
     ]
+    if trace.busy_seconds:
+        lines.append(f"busy seconds: {trace.busy_seconds:.1f}")
     lines += [f"matched {key}: {kind} {value}" for key, (kind, value) in matched.items()]
     if trace.assist:
         lines += _assist_lines(trace)
@@ -286,6 +319,7 @@ def run_flow(
     headed: bool,
     deadline: Deadline,
     trace: Trace | None = None,
+    debug_folder: Path | None = None,
 ) -> str:
     """Drive the page from the authorize URL to the verifier. Return the verifier.
 
@@ -293,12 +327,19 @@ def run_flow(
     only after the submit, and only when it shows on 2 polls in a row. If an error
     candidate was visible before the submit (static text), it never counts that way:
     only the slow "form still shown" path can fail.
+
+    After the submit the page can be busy (the form is still shown, the submit control
+    is disabled or a spinner shows). Busy time waits up to MAX_BUSY_SECONDS and does not
+    count for the "form still shown" limit. With `debug_folder`, one screenshot is
+    requested each SHOT_EVERY_SECONDS between the submit and Accept.
     """
     trace = trace if trace is not None else Trace()
     timeout = deadline.seconds
     submitted = accepted = hinted = error_before = False
-    relogin = bad_polls = unknown = accept_polls = accept_missing = 0
-    waiting_2fa = False
+    relogin = bad_polls = unknown = accept_polls = accept_missing = shots = 0
+    waiting_2fa = was_busy = False
+    submit_at = last_poll = 0.0
+    busy_total = 0.0
     driver.open(authorize_url)
     trace.step("opened")
     while True:
@@ -306,6 +347,11 @@ def run_flow(
             deadline.check()
         except DeadlineExceeded:
             raise _fail_on_deadline(timeout, waiting_2fa) from None
+        now = clock.monotonic()
+        if was_busy:
+            busy_total += now - last_poll  # the page was busy since the last poll
+            trace.busy_seconds = busy_total
+        last_poll, was_busy = now, False
         state = driver.state()
         trace.seen(state)
         waiting_2fa = state == TWOFA
@@ -315,6 +361,13 @@ def run_flow(
             bad_polls = 0
         if state == VERIFIER:
             return valid_verifier(driver.read_verifier())
+        due = SHOT_EVERY_SECONDS * (shots + 1)
+        if debug_folder is not None and submitted and not accepted and shots < MAX_PROGRESS_SHOTS and now - submit_at >= due:
+            shots += 1
+            try:
+                driver.save_progress(debug_folder, int(now - submit_at))
+            except Exception:
+                pass  # a debug file must never change the result
         if state in (LOGIN, BAD_LOGIN):
             if not submitted:  # an error shown before the submit is not an error
                 if state == BAD_LOGIN:
@@ -324,8 +377,14 @@ def run_flow(
                 trace.step("typed")
                 driver.submit()
                 submitted = True
+                submit_at = clock.monotonic()
                 trace.step("submitted")
-            else:
+            elif driver.busy():  # E*TRADE is processing: wait, never submit again
+                was_busy, bad_polls = True, 0
+                trace.step("busy_seen")
+                if busy_total >= MAX_BUSY_SECONDS:
+                    raise LoginFailed(BUSY_TOO_LONG)
+            else:  # only time with the form shown and not busy counts here
                 relogin += 1
                 bad_polls += 1 if state == BAD_LOGIN and not error_before else 0
                 if bad_polls >= 2:
@@ -544,13 +603,22 @@ def _run(headed, force, browser, debug, deadline, driver_factory, trace, assist)
         except Exception:
             raise LoginFailed(f"browser could not start ({browser})") from None
         try:
+            if headed:
+                _require_window(driver, trace)
             if assist:
                 verifier = run_assist_flow(driver, url, deadline=deadline, trace=trace)
                 if debug:
                     _save_debug(driver, trace)  # assist keeps a note on success too
             else:
                 verifier = run_flow(
-                    driver, url, username, password, headed=headed, deadline=deadline, trace=trace
+                    driver,
+                    url,
+                    username,
+                    password,
+                    headed=headed,
+                    deadline=deadline,
+                    trace=trace,
+                    debug_folder=_debug_folder() if debug else None,
                 )
         except ETradeError:
             if debug:
@@ -569,6 +637,13 @@ def _run(headed, force, browser, debug, deadline, driver_factory, trace, assist)
         warnings = _cleanup(driver)
     # The token is stored. A web logout failure is only a warning.
     return _result("assist" if assist else "browser", token, warnings)
+
+
+def _require_window(driver: PageDriver, trace: Trace) -> None:
+    """Headed run: stop before E*TRADE opens if the window cannot be seen on the desktop."""
+    if not driver.window_visible():
+        raise LoginFailed(WINDOW_HIDDEN)
+    trace.step("window_visible")
 
 
 def _save_debug(driver: PageDriver, trace: Trace) -> None:

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import keyring
 import pytest
 
-from woden_etrade import browser, cli, login
+from woden_etrade import browser, cli, clock, login
 from woden_etrade.deadline import Watchdog
 from woden_etrade.errors import LoginFailed
 from woden_etrade.login import ACCEPT, BAD_LOGIN, LOGIN, TWOFA, UNKNOWN, VERIFIER
@@ -43,12 +43,18 @@ class FakeDriver:
         verifiers=None,
         gate_verifier=False,
         closed_after=None,
+        busy=(False,),
+        window=True,
     ):
         self.states = list(states)
         self.verifiers = list(verifiers) if verifiers is not None else None
         self.gate_verifier = gate_verifier  # like the real driver: no VERIFIER before accept_clicked
         self.closed_after = closed_after  # assist: the window is gone after this many looks
         self.looks = 0
+        self.busy_script = list(busy)  # one value per `busy()` call; the last repeats
+        self.window = window
+        self.window_calls = 0
+        self.progress: list[tuple] = []  # (accept_clicked, seconds) per save_progress call
         self.count_calls = 0
         self.verifier, self.accept = verifier, accept
         self.logout_error, self.state_error = logout_error, state_error
@@ -89,6 +95,16 @@ class FakeDriver:
         self.count_calls += 1  # 1st call (login): one match each; later calls: none
         one = 1 if self.count_calls == 1 else 0
         return {key: [one] * len(login.SELECTORS[key]) for key in login.COUNT_KEYS}
+
+    def window_visible(self):
+        self.window_calls += 1
+        return self.window
+
+    def busy(self):
+        return self.busy_script.pop(0) if len(self.busy_script) > 1 else self.busy_script[0]
+
+    def save_progress(self, folder, seconds):
+        self.progress.append((folder, seconds, self.accept_clicked))
 
     def type_credentials(self, username, password):
         self.events.append("type")
@@ -244,7 +260,7 @@ def test_happy_path_stores_token_logs_out_and_closes(login_run, oauth_routes, st
     assert f'oauth_verifier="{FAKE_VERIFIER}"' in verifier_call["headers"]["Authorization"]
     assert "ACCTOK_FAKE_0002" in stored_token_json(store)
     browser_name, headed, profile, timeout = use.calls[0]
-    assert (browser_name, headed) == ("msedge", False) and 119 < timeout <= 120
+    assert (browser_name, headed) == ("msedge", False) and 179 < timeout <= 180
     assert profile.parts[-2:] == ("var", "browser-profile")
 
 
@@ -449,6 +465,161 @@ def test_steps_and_debug_note_hold_facts_and_no_secret(login_run, use):
     assert last_error(lines)["steps"] == ["opened", "typed", "submitted"]
 
 
+# ---- busy page after the submit, debug screenshots, window, launch ----------
+
+
+def test_busy_page_waits_past_15_s_and_the_credential_goes_in_once(login_run, use, fake_clock):
+    # 50 polls (25 s) busy with the form shown: the 15 s form limit does not run
+    driver = FakeDriver([LOGIN] * 51 + [ACCEPT, VERIFIER], busy=[False] + [True] * 50 + [False])
+    use(driver)
+    code, out, lines = login_run()
+    assert code == 0 and out["method"] == "browser" and lines == []
+    assert driver.events.count("type") == 1 and driver.events.count("submit") == 1
+    assert sum(fake_clock.sleeps) >= 25
+    # busy time is not form-still-shown time: 10 s busy, then 15 s not busy fails
+    use(FakeDriver([LOGIN], busy=[True] * 20 + [False]))
+    code, _, lines = login_run("--force")
+    assert code == 8 and last_error(lines)["reason"] == login.FORM_STILL_SHOWN
+    assert last_error(lines)["steps"] == ["opened", "typed", "submitted", "busy_seen"]
+
+
+def test_busy_longer_than_90_s_fails_with_the_busy_reason_after_one_submit(login_run, use, fake_clock):
+    driver = FakeDriver([LOGIN], busy=[True])
+    use(driver)
+    code, out, lines = login_run()
+    assert (code, out) == (8, None)
+    error = last_error(lines)
+    assert error["reason"] == login.BUSY_TOO_LONG
+    assert error["reason"] == "login still processing 90 s after submit (E*TRADE did not answer; bot check?)"
+    assert 90 <= sum(fake_clock.sleeps) < 92
+    assert driver.events.count("type") == 1 and driver.events.count("submit") == 1
+    assert error["steps"] == ["opened", "typed", "submitted", "busy_seen"]
+    assert driver.events[-2:] == ["logout", "close"]
+
+
+def test_debug_screenshots_every_10_s_after_the_submit_stop_at_accept_and_are_capped(login_run, use):
+    # busy 36 s, then the Accept page: shots at 10, 20, 30 s; none after Accept
+    driver = FakeDriver([LOGIN] * 73 + [ACCEPT, VERIFIER], busy=[False] + [True] * 72 + [False])
+    use(driver)
+    code, _, _ = login_run("--debug")
+    assert code == 0
+    assert [seconds for _, seconds, _ in driver.progress] == [10, 20, 30]
+    assert all(not accepted for _, _, accepted in driver.progress)
+    assert driver.progress[0][0].parts[-2:] == ("var", "login-debug")
+    # a long 2FA wait in a headed run: at most 10 shots (with the note and the final one: 12 files)
+    driver = FakeDriver([LOGIN] + [TWOFA] * 400 + [ACCEPT, VERIFIER])
+    use(driver)
+    code, _, _ = login_run("--force", "--headed", "--debug")
+    assert code == 0 and len(driver.progress) == login.MAX_PROGRESS_SHOTS == 10
+    # no --debug: no screenshot; assist: no screenshot
+    driver = FakeDriver([LOGIN] + [TWOFA] * 40 + [ACCEPT, VERIFIER])
+    use(driver)
+    login_run("--force", "--headed")
+    assert driver.progress == []
+    driver = FakeDriver([LOGIN] * 60 + [ACCEPT, VERIFIER])
+    use(driver)
+    login_run("--force", "--assist", "--debug")
+    assert driver.progress == []
+
+
+def test_busy_seconds_and_step_reach_the_debug_note(login_run, use):
+    driver = FakeDriver([LOGIN] * 23 + [UNKNOWN], busy=[False] + [True] * 20 + [False])
+    use(driver)
+    login_run("--debug")
+    (note,) = driver.debug_notes
+    assert "busy_seen" in note and "busy seconds: 10.0" in note
+
+
+def test_headed_run_with_no_visible_window_stops_before_the_page_opens(login_run, use):
+    driver = FakeDriver(window=False)
+    use(driver)
+    code, out, lines = login_run("--headed")
+    assert (code, out) == (8, None)
+    error = last_error(lines)
+    assert error["reason"] == login.WINDOW_HIDDEN
+    assert error["reason"].endswith("(start the command from your own PowerShell)")
+    assert error["steps"] == []
+    assert driver.events == ["logout", "close"]  # nothing opened, nothing typed
+    assert driver.window_calls == 1
+    # a visible window adds the step before `opened`; a headless run never asks
+    use(FakeDriver([LOGIN, BAD_LOGIN, BAD_LOGIN]))
+    _, _, lines = login_run("--headed", "--force")
+    assert last_error(lines)["steps"][:2] == ["window_visible", "opened"]
+    driver = FakeDriver(window=False)
+    use(driver)
+    code, _, _ = login_run("--force")
+    assert code == 0 and driver.window_calls == 0
+    # the assist window is checked as well
+    driver = FakeDriver(window=False)
+    use(driver)
+    assert login_run("--assist", "--force")[0] == 8 and driver.events == ["logout", "close"]
+
+
+def test_launch_options_hold_the_two_argument_changes(tmp_path):
+    options = browser.launch_options("msedge", False, tmp_path, 120)
+    assert "--disable-blink-features=AutomationControlled" in options["args"]
+    assert options["ignore_default_args"] == ["--enable-automation"]
+    assert options["channel"] == "msedge" and options["headless"] is True
+    assert options["user_data_dir"] == str(tmp_path)
+    assert not any(a.startswith(("--window-", "--user-agent")) for a in options["args"])
+    headed = browser.launch_options("msedge", True, tmp_path, 300)
+    assert headed["headless"] is False and "--window-position=80,80" in headed["args"]
+    assert "--disable-blink-features=AutomationControlled" in headed["args"]
+    assert "channel" not in browser.launch_options("chromium", True, tmp_path, 300)
+
+
+def test_typing_delays_come_from_the_replaceable_clock(monkeypatch, fake_clock):
+    asked = []
+    monkeypatch.setattr(clock, "uniform", lambda low, high: asked.append((low, high)) or low)
+    keys = []
+
+    class Field:
+        def click(self):
+            pass
+
+        def press(self, key):
+            pass
+
+        def press_sequentially(self, text, delay=0):
+            keys.append((text, delay))
+
+    driver = browser.PlaywrightDriver.__new__(browser.PlaywrightDriver)
+    driver._visible = lambda key: Field() if key in ("username", "password") else None
+    driver._page = SimpleNamespace(wait_for_load_state=lambda *a, **k: None)
+    driver.type_credentials("ab", "cde")
+    assert keys == [("a", 0), ("b", 0), ("c", 0), ("d", 0), ("e", 0)]  # one real key event each
+    assert asked.count(browser.KEY_DELAY_RANGE) == 5 and asked.count(browser.STEP_PAUSE_RANGE) == 1
+    assert browser.KEY_DELAY_RANGE == (0.06, 0.16) and browser.STEP_PAUSE_RANGE == (0.3, 0.8)
+    assert len(fake_clock.sleeps) == 6 and fake_clock.sleeps[2] == 0.3  # the pause between fields
+    driver.submit()
+    assert asked.count(browser.STEP_PAUSE_RANGE) == 2  # a pause before the submit click
+
+
+def test_driver_reports_busy_from_the_submit_control_or_a_spinner():
+    def make(**seen):
+        driver = browser.PlaywrightDriver.__new__(browser.PlaywrightDriver)
+        driver._visible = lambda key: seen.get(key)
+        return driver
+
+    class Button:
+        def __init__(self, disabled=False, aria=None):
+            self.disabled, self.aria = disabled, aria
+
+        def is_disabled(self):
+            return self.disabled
+
+        def get_attribute(self, name, timeout=0):
+            return self.aria if name == "aria-busy" else None
+
+    form = object()
+    assert make(password=form, submit=Button(disabled=True)).busy() is True
+    assert make(password=form, submit=Button(aria="true")).busy() is True
+    assert make(password=form, submit=Button(), busy=object()).busy() is True  # a spinner
+    assert make(password=form, submit=Button()).busy() is False
+    assert make(submit=Button(disabled=True), busy=object()).busy() is False  # no form shown
+    assert len(login.SELECTORS["busy"]) >= 4
+
+
 # ---- exchange failure and clean up -----------------------------------------
 
 
@@ -595,7 +766,7 @@ def test_assist_deadline_and_closed_window_reasons(assist_run, use):
     assert (code, out) == (8, None)
     error = last_error(lines)
     assert error["reason"] == "assist: no verifier before the timeout of 3 s"
-    assert error["steps"] == ["opened"]  # `steps` stays
+    assert error["steps"] == ["window_visible", "opened"]  # `steps` stays
     assert driver.events[-2:] == ["logout", "close"] and "type" not in driver.events
     # the human closes the window: exit 8 at once, no hang
     driver = FakeDriver([LOGIN], closed_after=4)

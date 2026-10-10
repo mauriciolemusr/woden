@@ -31,7 +31,7 @@ BACKOFF_CAP = 20.0
 
 # Browser login (see login.py and browser.py).
 KEYRING_WEB_SERVICE = "woden-etrade-web"  # generic credential: web user name and password
-LOGIN_DEADLINE = 120.0  # headless, seconds
+LOGIN_DEADLINE = 180.0  # headless, seconds (the submit can stay busy up to 90 s)
 LOGIN_DEADLINE_HEADED = 300.0  # headed: the user may need to approve a 2FA prompt
 LOGIN_WATCHDOG_GRACE = 10.0  # after the deadline: time for the web logout and the browser close
 LOGIN_BROWSERS = ("msedge", "chrome", "chromium")

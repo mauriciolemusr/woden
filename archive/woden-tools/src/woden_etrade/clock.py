@@ -20,3 +20,8 @@ def sleep(seconds: float) -> None:
 
 def jitter() -> float:
     return random.uniform(0.5, 1.5)
+
+
+def uniform(low: float, high: float) -> float:
+    """A random number between `low` and `high`. Typing delays use it."""
+    return random.uniform(low, high)
