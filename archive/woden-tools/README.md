@@ -213,7 +213,7 @@ The other exit codes of the core stay: 9 (secret or config), 5 (E*TRADE not avai
 
 E*TRADE changes its pages without notice (note 22, section 6.6). All selectors and URL patterns are in one table at the top of `src/woden_etrade/login.py` (`SELECTORS`, `AUTHORIZE_PATH`, `LOGOUT_URLS`). Each step has several candidates (by name, label, role, id, button text). **No live run has happened yet. The table is a first guess.** After the first live run, fix a selector in that one place. The logout URLs are guesses; a wrong one gives the warning `web logout failed`.
 
-`--debug`: on failure only, `login` saves a screenshot and the page host and title to `var/login-debug/` (gitignored). Never the page HTML. No screenshot when the verifier shows. The screenshot of the log on page can show the user name; the password field is masked. Off by default.
+`--debug`: on failure only, `login` saves a screenshot and the page host and title to `var/login-debug/` (gitignored). Never the page HTML. No screenshot when the verifier shows. **The screenshot of a failed log on page can show the typed user name** (the password field is masked). Do not share `var/login-debug/`. Off by default.
 
 ### Time limits and processes
 

@@ -282,6 +282,26 @@ def test_verifier_format_is_checked(login_run, use, store):
     assert login.valid_verifier("abcd") == "abcd" and login.valid_verifier("abcd1234") == "abcd1234"
 
 
+def test_accept_race_recovers_when_the_page_is_still_loading(login_run, use):
+    # the authorize path shows (ACCEPT) before the Accept button exists; the form comes first
+    driver = FakeDriver([ACCEPT, ACCEPT, LOGIN, ACCEPT, VERIFIER])
+    clicks = iter([False, False, True])
+    driver.click_accept = lambda: (driver.events.append("accept"), next(clicks))[1]
+    use(driver)
+    code, out, lines = login_run()
+    assert code == 0 and out["method"] == "browser" and lines == []
+    assert driver.events[:5] == ["open", "accept", "accept", "sign_in", "accept"]
+
+
+def test_verifier_before_accept_is_not_used(login_run, use, store):
+    driver = FakeDriver([LOGIN, VERIFIER])  # a look-alike (a filled text field) on an earlier page
+    use(driver)
+    code, _, lines = login_run()
+    assert code == 8 and last_error(lines)["reason"] == "page after login not recognised (page changed?)"
+    assert "accept" not in driver.events and stored_token_json(store) is None
+    assert driver.events[-2:] == ["logout", "close"]
+
+
 # ---- exchange failure and clean up -----------------------------------------
 
 

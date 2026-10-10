@@ -173,7 +173,7 @@ def run_flow(
     """Drive the page from the authorize URL to the verifier. Return the verifier."""
     timeout = deadline.seconds
     submitted = accepted = hinted = False
-    relogin = unknown = accept_polls = 0
+    relogin = unknown = accept_polls = accept_missing = 0
     waiting_2fa = False
     driver.open(authorize_url)
     while True:
@@ -183,6 +183,8 @@ def run_flow(
             raise _fail_on_deadline(timeout, waiting_2fa) from None
         state = driver.state()
         waiting_2fa = state == TWOFA
+        if state == VERIFIER and not accepted:
+            state = UNKNOWN  # a text field on an earlier page can look like a verifier
         if state == VERIFIER:
             return valid_verifier(driver.read_verifier())
         if state == BAD_LOGIN:
@@ -204,9 +206,12 @@ def run_flow(
                 hinted = True
         elif state == ACCEPT:
             if not accepted:
-                if not driver.click_accept():
-                    raise LoginFailed("Accept button not found")
-                accepted = True
+                if driver.click_accept():
+                    accepted = True
+                else:  # the page may still be loading or on its way to the log on form
+                    accept_missing += 1
+                    if accept_missing > MAX_ACCEPT_POLLS:
+                        raise LoginFailed("Accept button not found")
             else:
                 accept_polls += 1
                 if accept_polls > MAX_ACCEPT_POLLS:
