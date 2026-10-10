@@ -9,6 +9,7 @@ dependencies = [
     "keyring",
     "tzdata",
     "playwright>=1.63.0",
+    "matplotlib>=3.11.2",
 ]
 
 [project.scripts]
