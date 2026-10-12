@@ -15,7 +15,7 @@ import pytest
 import requests
 from requests.adapters import HTTPAdapter
 
-from woden_etrade import cli, clock, http, output, secrets, tokens
+from woden_etrade import cli, clock, dpapi_store, http, output, secrets, tokens
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
@@ -143,12 +143,28 @@ def isolate(monkeypatch):
     http.reset_pacing()
     store[("woden-etrade", "ETRADE_CONSUMER_KEY")] = FAKE_CONSUMER_KEY
     store[("woden-etrade", "ETRADE_CONSUMER_SECRET")] = FAKE_CONSUMER_SECRET
+
+    # DPAPI fallback: separate in-memory store, empty by default. Real
+    # CryptProtectData/file I/O never runs in tests.
+    dpapi: dict[str, str] = {}
+    monkeypatch.setattr(dpapi_store, "get", dpapi.get)
+    monkeypatch.setattr(dpapi_store, "set_value", lambda n, v: dpapi.__setitem__(n, v))
+
     return store
 
 
 @pytest.fixture
 def store(isolate):
     return isolate
+
+
+@pytest.fixture
+def dpapi_fallback(monkeypatch):
+    """Empty-by-default DPAPI fallback dict; same one `isolate` installed."""
+    d: dict[str, str] = {}
+    monkeypatch.setattr(dpapi_store, "get", d.get)
+    monkeypatch.setattr(dpapi_store, "set_value", lambda n, v: d.__setitem__(n, v))
+    return d
 
 
 @pytest.fixture

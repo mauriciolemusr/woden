@@ -1,13 +1,19 @@
 """Keyring access and secret scrubbing.
 
-Secrets live only in the Windows Credential Manager (via keyring). There is no
-file or environment fallback. A keyring failure is a config error (exit 9).
+Secrets live in the Windows Credential Manager (via keyring) as the primary
+store. A scheduled/cron subprocess for this same user does not always have
+the interactive window station Credential Manager needs, so `keyring` raises
+there every time (exit 9, "keyring is not available") even though the same
+command works when run interactively. `dpapi_store` is a same-machine,
+same-user, DPAPI-encrypted file fallback used ONLY when keyring itself is
+unreachable (not when a value is simply missing) -- see dpapi_store.py.
+Added 2026-10-12, per Mauricio: this was failing every hourly cron run.
 """
 
 import keyring
 from keyring.errors import KeyringError
 
-from . import config
+from . import config, dpapi_store
 from .errors import ConfigError
 
 _known: set[str] = set()
@@ -34,7 +40,9 @@ def get_value(name: str) -> str | None:
     try:
         value = keyring.get_password(config.KEYRING_SERVICE, name)
     except KeyringError:
-        raise ConfigError("keyring is not available") from None
+        # Credential Manager unreachable (no window station, e.g. a cron
+        # subprocess) -- try the DPAPI fallback instead of failing outright.
+        return dpapi_store.get(name)
     except Exception:  # a broken backend must not leak its message
         raise ConfigError("keyring read failed") from None
     return value
@@ -45,6 +53,8 @@ def set_value(name: str, value: str) -> None:
         keyring.set_password(config.KEYRING_SERVICE, name, value)
     except Exception:
         raise ConfigError("keyring write failed") from None
+    # Mirror into the DPAPI fallback so headless reads stay current too.
+    dpapi_store.set_value(name, value)
 
 
 def consumer() -> tuple[str, str]:

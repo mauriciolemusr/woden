@@ -11,6 +11,8 @@ from woden_etrade.errors import LoginNeeded, Unavailable
 
 from conftest import (
     FAKE_CONSUMER_KEY,
+    FAKE_TOKEN,
+    FAKE_TOKEN_SECRET,
     START,
     R,
     err_json,
@@ -67,14 +69,45 @@ def test_idle_risk_after_110_minutes(fake_clock):
     assert tokens.state_of(token) == tokens.IDLE_RISK
 
 
-def test_keyring_failure_is_config_error(run, monkeypatch):
+def test_keyring_failure_falls_back_to_no_token(run, monkeypatch):
+    """No window station (cron) + nothing in the DPAPI fallback either:
+    a bare token read degrades to NO_TOKEN, it does not crash the command."""
+
     def broken(service, name):
         raise KeyringError("backend failed with secret-ish text")
 
     monkeypatch.setattr(keyring, "get_password", broken)
     code, out, err = run("status")
-    assert (code, out, err["error"]) == (9, None, "config")
-    assert "secret-ish" not in err["reason"]
+    assert code == 0
+    assert out["data"] == {"tokenPresent": False, "state": "NO_TOKEN"}
+    assert err is None
+
+
+def test_keyring_failure_consumer_key_still_errors_when_fallback_empty(run, monkeypatch):
+    """Consumer key/secret are required, not optional: still a config error
+    when BOTH keyring and the DPAPI fallback have nothing for them."""
+
+    def broken(service, name):
+        raise KeyringError("backend failed")
+
+    monkeypatch.setattr(keyring, "get_password", broken)
+    code, out, err = run("login", "--timeout", "5")
+    assert code == 9 and out is None and err["error"] == "config"
+
+
+def test_keyring_failure_uses_dpapi_fallback_when_present(run, monkeypatch, dpapi_fallback):
+    """The real fix: keyring unreachable, but the DPAPI mirror has the token
+    from an earlier successful (interactive) write -- status succeeds."""
+    token = tokens.new_token(FAKE_TOKEN, FAKE_TOKEN_SECRET)
+    dpapi_fallback["ETRADE_ACCESS_TOKEN"] = token.to_json()
+
+    def broken(service, name):
+        raise KeyringError("no window station")
+
+    monkeypatch.setattr(keyring, "get_password", broken)
+    code, out, err = run("status")
+    assert code == 0 and err is None
+    assert out["data"]["tokenPresent"] is True
 
 
 def test_status_without_and_with_token(run, store, fake_clock):
