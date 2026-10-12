@@ -199,3 +199,8 @@ def test_top_is_only_a_marker_and_no_thread_is_left(sweb, run, tmp_path):
     assert data["top"] == 1 and [(r["symbol"], r["inTop"]) for r in data["rows"]] == [("GME", True), ("NVDA", False)]
     assert data["count"] == 2  # rows below the top N are still printed
     assert {t.name for t in threading.enumerate()} == before
+
+
+def test_symbols_are_dealt_to_the_workers_in_turn():
+    assert screen._split(["A", "B", "C", "D", "E"], 2) == [["A", "C", "E"], ["B", "D"]]
+    assert screen._split(["A"], 2) == [["A"]]

@@ -30,6 +30,7 @@ TOP_DEFAULT = 15
 NEWS_DAYS = 3
 TTL_STOCKTWITS = 30 * 60
 TTL_NEWS = 30 * 60
+NASDAQ_RSS_WORKERS = 2  # a Nasdaq feed call takes about 2 s; the pacing table still allows one start per second
 DEADLINE_MARGIN = 10.0  # seconds: below this, no new symbol is started
 SKIPPED_DEADLINE = "not run: deadline near"
 
@@ -145,6 +146,11 @@ def _work(ctx: Context, symbols: list[str], call, out: dict, stop: threading.Eve
             out[symbol] = Failure(error.reason, error)
         except Exception as error:  # a worker must not die silently; the message may hold a URL
             out[symbol] = Failure(f"unexpected {type(error).__name__}")
+
+
+def _split(symbols: list[str], parts: int) -> list[list[str]]:
+    """Deal the symbols to `parts` workers in turn, so every worker keeps the priority sequence of the list."""
+    return [symbols[i::parts] for i in range(parts) if symbols[i::parts]]
 
 
 def _run_jobs(jobs: list) -> None:
@@ -347,7 +353,10 @@ def run(args, ctx: Context) -> Result:
                 lambda: _work(ctx, symbols, bars_call, bars_out, stop),
                 lambda: _work(ctx, symbols, lambda s: stocktwits.read(ctx, s, TTL_STOCKTWITS), st_out, stop),
                 lambda: _work(ctx, symbols, _feed_call(ctx, rss.YAHOO, *feeds[rss.YAHOO]), yahoo_out, stop),
-                lambda: _work(ctx, symbols, _feed_call(ctx, rss.NASDAQ, *feeds[rss.NASDAQ]), nasdaq_out, stop),
+                *[
+                    (lambda part=part: _work(ctx, part, _feed_call(ctx, rss.NASDAQ, *feeds[rss.NASDAQ]), nasdaq_out, stop))
+                    for part in _split(symbols, NASDAQ_RSS_WORKERS)
+                ],
                 read_board,
             ]
         )
