@@ -37,15 +37,22 @@ def reset() -> None:
 
 
 def get_value(name: str) -> str | None:
+    # DPAPI is checked FIRST, not as a last resort: every set_value call
+    # writes it unconditionally (see below), while the keyring write can
+    # silently fail from a headless subprocess. If both paths run over time
+    # (interactive runs + cron runs), keyring can fall behind; DPAPI cannot,
+    # so it is the one guaranteed to hold the latest value once anything has
+    # been written since this fallback existed. Fall back to keyring only
+    # for a value that predates the fallback (not yet mirrored anywhere).
+    cached = dpapi_store.get(name)
+    if cached is not None:
+        return cached
     try:
-        value = keyring.get_password(config.KEYRING_SERVICE, name)
+        return keyring.get_password(config.KEYRING_SERVICE, name)
     except KeyringError:
-        # Credential Manager unreachable (no window station, e.g. a cron
-        # subprocess) -- try the DPAPI fallback instead of failing outright.
-        return dpapi_store.get(name)
+        return None
     except Exception:  # a broken backend must not leak its message
         raise ConfigError("keyring read failed") from None
-    return value
 
 
 def set_value(name: str, value: str) -> None:

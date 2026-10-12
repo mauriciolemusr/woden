@@ -118,6 +118,21 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "woden-data.json")
     for name in ("WODEN_DATA_BARS_SOURCE", "WODEN_DATA_SEC_CONTACT"):
         monkeypatch.delenv(name, raising=False)
+
+    # etrade_bridge.py reaches into woden_etrade.tokens/secrets for the real
+    # token state. Neither real keyring nor the real on-disk DPAPI fallback
+    # (2026-10-12, woden_etrade/dpapi_store.py) may leak into these tests --
+    # both must look empty here, same as "no real keyring" above.
+    try:
+        import keyring as _keyring
+        from woden_etrade import dpapi_store as _dpapi_store
+
+        monkeypatch.setattr(_keyring, "get_password", lambda s, n: None)
+        monkeypatch.setattr(_dpapi_store, "get", lambda n: None)
+        monkeypatch.setattr(_dpapi_store, "set_value", lambda n, v: None)
+    except ImportError:
+        pass
+
     return fake
 
 
