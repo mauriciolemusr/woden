@@ -40,8 +40,8 @@ def _check(data) -> list[dict]:
     return messages
 
 
-def read(ctx: Context, symbol: str) -> tuple[dict, list[str]]:
-    messages, info = fetch_checked(ctx, URL.format(symbol=symbol), None, source=SOURCE, ttl=TTL, parse=_check)
+def read(ctx: Context, symbol: str, ttl: float = TTL) -> tuple[dict, list[str]]:
+    messages, info = fetch_checked(ctx, URL.format(symbol=symbol), None, source=SOURCE, ttl=ttl, parse=_check)
     times = sorted(_time(m["created_at"]) for m in messages)
     tags = [_tag(m) for m in messages]
     warnings: list[str] = []

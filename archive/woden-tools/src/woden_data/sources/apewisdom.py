@@ -81,3 +81,9 @@ def read(ctx: Context, symbol: str) -> tuple[dict, list[str], list[dict]]:
     elif block["mentionsChangePct"] is None:
         warnings.append("apewisdom: no mentions 24 hours ago; mentionsChangePct is null")
     return block, warnings, missing
+
+
+# Used by `mentions.read_all` (the scanner). The same code as `read` uses.
+to_int = _int
+parse_row = _row
+check_page = _check
