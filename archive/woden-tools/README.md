@@ -54,6 +54,8 @@ Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` 
 | `quotes SYM [SYM ...]` | `/v1/market/quote/{symbols}` | 25 symbols per call; flags `DELAYED`; missing symbol gives exit 10 |
 | `expirations SYM` | `/v1/market/optionexpiredate` | `expiryType=ALL` (weeklies included) |
 | `chains SYM --expiry YYYY-MM-DD [--strike-near N] [--strikes N] [--type CALL\|PUT\|CALLPUT]` | `/v1/market/optionchains` | always `priceType=ALL`, `includeWeekly=true`, `skipAdjusted=true`; output has `pairsReturned` |
+| `straddle SYM --earnings YYYY-MM-DD [--time BMO\|AMC\|unknown]` | quote, `optionexpiredate`, `optionchains` | ATM straddle at the expiry that brackets the earnings date (see "Earnings straddle") |
+| `straddles --from-file PATH [--days N] [--store] [--db PATH]` | same, per row | one snapshot per earnings row; `--store` appends to SQLite |
 | `transactions --account LAST4 [--start D] [--end D] [--max N]` | `/v1/accounts/{key}/transactions` | 50 per page, follows `marker`; `--max` cuts the output and sets `truncated` |
 | `renew` | `/oauth/renew_access_token` | resets the 2-hour idle timer |
 | `login [--headed] [--assist] [--mode headless\|hidden\|auto] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
@@ -137,6 +139,10 @@ Defined once, in `src/woden_etrade/config.py`.
 - The command deadline (default 60 s) covers all retries and backoff. A watchdog thread ends the process with exit code 7 if the deadline fails to stop a slow call. The thread is stopped and joined before exit.
 - E*TRADE turns a one-element array into a bare object. All array reads go through `as_list()`.
 - Option symbols keep literal colons in the URL path (`AAPL:2026:10:16:CALL:230`).
+
+## Earnings straddle
+
+`straddle` and `straddles` snapshot the at-the-money straddle at the expiry that brackets an earnings date: BMO takes the first expiry on or after the date, AMC and unknown take the first expiry after it. `straddles` reads `SYM YYYY-MM-DD [BMO|AMC]` lines or the JSON of `woden-data earnings`, keeps rows within `--days` (default 14), and `--store` appends them to `var/etrade-snapshots.sqlite`. Both are read-only and need a live token. Full rules and the collector call: `docs/woden-etrade-straddle.md`.
 
 ## Schedule `renew`
 
