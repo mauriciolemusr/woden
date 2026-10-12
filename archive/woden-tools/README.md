@@ -407,6 +407,10 @@ uv run woden-data scan --symbols-file watchlist.txt
 
 `universe`, `earnings-window` and `screen` rank the optionable market in code, with no model and no key: the symbols that report soon, then a plain score v1 with every input shown. They add one host to the allowlist (`www.nasdaqtrader.com`). See `docs/woden-data-scanner.md`.
 
+### woden-data: card
+
+`card SYM` is one command and one envelope for a research card: price, technicals, score v1, earnings (Nasdaq date cross-checked with the E*TRADE `nextEarningDate`, never resolved), news and fast sentiment (Reddit skipped unless `--reddit`). About 7,000 characters and 1 tool call. It adds no host. See `docs/woden-data-card.md`.
+
 ## woden-data: output
 
 Success: one JSON object on stdout, exit 0.

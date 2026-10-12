@@ -1,0 +1,104 @@
+"""The ONLY place in `woden_data` that imports `woden_etrade`. Read only, GET only, no login.
+
+`card` asks one question here: what does E*TRADE give as the next earnings date of a symbol?
+The answer is a `Reply`. This module never prints and never holds a secret: the only values
+it returns are a date, a status word and a short safe reason.
+
+Rules:
+- It looks at the stored token first (`token_state`, no network). It calls E*TRADE only when
+  the token is ACTIVE. It never calls `login` and never renews a dead token.
+- The `woden_etrade` modules are imported inside the functions, so `--no-etrade` costs nothing.
+"""
+
+import re
+from dataclasses import dataclass
+import datetime as dt
+from urllib.parse import urlsplit
+
+ACTIVE = "ACTIVE"
+DATE_FORMAT = "%m/%d/%Y"  # E*TRADE: "11/05/2026"
+MAX_SECONDS = 25.0  # one quote call; the retries stay inside this
+_NUMERIC = re.compile(r"\d{1,2}/\d{1,2}/\d{4}")
+
+
+@dataclass
+class Reply:
+    status: str  # "ok" or "error"
+    date: dt.date | None = None
+    raw: str | None = None  # the date text as E*TRADE sent it (a date only, no secret)
+    quote_status: str | None = None  # REALTIME, DELAYED, ...
+    reason: str | None = None
+    requests: int = 0
+    host: str | None = None
+
+
+def token_state() -> str:
+    """ACTIVE, IDLE_RISK, DEAD or NO_TOKEN. Reads the keyring only. No network call.
+
+    A keyring failure counts as NO_TOKEN: the card then skips the E*TRADE check.
+    """
+    try:
+        from woden_etrade import tokens
+
+        return tokens.state_of(tokens.load())
+    except Exception:  # the message of a keyring error is never printed
+        return "NO_TOKEN"
+
+
+def parse_date(text) -> dt.date | None:
+    """Parse the E*TRADE date format. An empty or odd text gives None."""
+    if not isinstance(text, str) or not _NUMERIC.fullmatch(text.strip()):
+        return None
+    try:
+        return dt.datetime.strptime(text.strip(), DATE_FORMAT).date()
+    except ValueError:
+        return None
+
+
+class _Counting:
+    """Counts the requests of the E*TRADE session. The counts hold no URL."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.count = 0
+
+    def get(self, *args, **kwargs):
+        self.count += 1
+        return self._inner.get(*args, **kwargs)
+
+    def close(self):
+        self._inner.close()
+
+
+def next_earning_date(symbol: str, seconds: float) -> Reply:
+    """One `quotes` call for `symbol`. Never raises: a failure is `Reply("error", reason=...)`."""
+    counter = None
+    host = None
+    try:
+        from woden_etrade import api, config
+        from woden_etrade.deadline import Deadline
+        from woden_etrade.errors import ETradeError
+        from woden_etrade.http import Client
+
+        host = urlsplit(config.BASE_URL).hostname
+        try:
+            with Client(Deadline(max(1.0, min(seconds, MAX_SECONDS)))) as client:
+                counter = client.session = _Counting(client.session)
+                result = api.quotes(client, [symbol])
+        except ETradeError as error:
+            return Reply("error", reason=error.reason, requests=counter.count if counter else 0, host=host)
+        sent = counter.count
+        quotes = result.data.get("quotes") if isinstance(result.data, dict) else None
+        if not quotes:
+            return Reply("error", reason=f"E*TRADE returned no quote for {symbol}", requests=sent, host=host)
+        item = quotes[0]
+        detail = item.get("All") if isinstance(item.get("All"), dict) else {}
+        raw = detail.get("nextEarningDate")
+        raw = raw.strip() if isinstance(raw, str) else None
+        return Reply(
+            "ok", parse_date(raw), raw or None, item.get("quoteStatus"),
+            "unreadable nextEarningDate" if raw and parse_date(raw) is None else None, sent, host,
+        )
+    except Exception as error:  # a broken import or an odd reply; the message may hold a path or a key name
+        return Reply("error", reason=f"E*TRADE check failed ({type(error).__name__})",
+                     requests=counter.count if counter else 0, host=host)
