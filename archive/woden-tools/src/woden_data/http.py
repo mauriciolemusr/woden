@@ -63,6 +63,7 @@ HOSTS: dict[str, HostPolicy] = {
     "cdn.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),
     "cdn-api.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),  # redirect target of cdn.cboe.com
     "home.treasury.gov": HostPolicy("browser", CSV_ACCEPT, 1.0),
+    "www.nasdaqtrader.com": HostPolicy("browser", "text/plain, */*", 1.0),
 }
 
 _REDIRECTS = (301, 302, 303, 307, 308)

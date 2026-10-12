@@ -403,6 +403,10 @@ uv run woden-data technicals GME
 uv run woden-data scan --symbols-file watchlist.txt
 ```
 
+### woden-data: scanner (stage 1)
+
+`universe`, `earnings-window` and `screen` rank the optionable market in code, with no model and no key: the symbols that report soon, then a plain score v1 with every input shown. They add one host to the allowlist (`www.nasdaqtrader.com`). See `docs/woden-data-scanner.md`.
+
 ## woden-data: output
 
 Success: one JSON object on stdout, exit 0.
