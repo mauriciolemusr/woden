@@ -53,16 +53,25 @@ Rules that hold for all five:
 
 ## sentiment
 
-`woden-data sentiment SYM [--reddit-wait]`
+`woden-data sentiment SYM [--reddit-wait | --no-reddit]`
 
 Three separate blocks. There is no blended score. Each block has its own `source`, `asOf` and `cache`.
 
 - `apewisdom`: `https://apewisdom.io/api/v1.0/filter/all-stocks/page/{n}`. Reads pages 1 to 3 until the symbol is found. Cache 15 minutes per page. Fields: `found, pagesRead, totalPages, rank, name, mentions, mentions24hAgo, mentionsChangePct, upvotes, rank24hAgo`. Not found is a valid result: `found: false`, fields `null`, a warning. A failure of page 1 fails the block; a failure of a later page goes to `missing`.
 - `stocktwits`: `https://api.stocktwits.com/api/2/streams/symbol/{SYM}.json`. Cache 5 minutes. The last 30 messages: `messages, bullish, bearish, untagged, oldestMessageAt, newestMessageAt, messagesPerHour` (messages / hours between the oldest and the newest). `asOf` is the newest message. No message text, no user name is output.
-- `reddit`: `https://www.reddit.com/r/{wallstreetbets,stocks,options}/new/.rss`. Cache 15 minutes per feed (the raw feed is cached, so a second symbol costs no request). Per sub: `posts, mentions, oldestPostAt, newestPostAt, asOf, cache`. `mentions` is the number of posts with at least one match in title or content. A match is the upper-case symbol as a whole word, or `$SYM`. No post text, no user name is output.
+- `reddit`: `https://www.reddit.com/r/{wallstreetbets,stocks,options}/new/.rss`. Cache 15 minutes per feed (the raw feed is cached, so a second symbol costs no request). Per sub: `status` plus, for `ok`, `posts, mentions, oldestPostAt, newestPostAt, asOf, cache`. `mentions` is the number of posts with at least one match in title or content. A match is the upper-case symbol as a whole word, or `$SYM`. No post text, no user name is output.
   - A symbol in the stoplist (common words such as A, IT, ALL, ON, ARE, FOR, GO, NOW, SO, BE; full list in `sources/reddit.py`) counts only the `$SYM` form. A warning says so, and `dollarOnly` is `true`.
-  - Hard limit: one Reddit request per 65 s across all processes (core pacing table). Default mode: cached feeds are used; at most the feeds the limit allows now are fetched (usually one); every other feed goes to `missing` as `{source, sub, reason, retryInSeconds}` (exit 10).
+  - Hard limit: one Reddit request per 65 s across all processes (core pacing table). Default mode: cached feeds are used; at most the feeds the limit allows now are fetched (usually one); every other feed is `skipped`.
   - `--reddit-wait` waits for the limit and reads all three feeds. It raises the deadline to 240 s (an explicit `--timeout` after the flag wins).
+  - `--no-reddit` reads no feed: no Reddit request, no Reddit cache read. ApeWisdom and StockTwits run as usual. `--no-reddit` with `--reddit-wait` is a usage error (exit 2).
+  - **Feed status.** Every feed in `data.reddit.subs[<sub>]` is an object with `status`:
+    - `ok`: data is present (cache or fresh fetch).
+    - `skipped`: NOT attempted. `reason` is `not_requested` (`--no-reddit`) or `limit_window` (no cached feed, the 65 s limit is closed now, no `--reddit-wait`). `limit_window` also has `retryInSeconds`.
+    - `rate_limited`: a request WAS sent and the source refused it (HTTP 429 or a rate-limit reply), or `--reddit-wait` was given and the wait does not fit in the deadline (`reason: wait_exceeds_deadline`).
+    - `error`: a request was sent and failed for another reason (network, 5xx, bad shape). `reason` is a safe error text.
+  - **Block status.** `data.reddit.status` is `ok` (all feeds ok), `partial` (some ok), `skipped` (all skipped), or, when no feed is ok, `rate_limited` or `error` (`rate_limited` wins if both are present). `data.reddit.counts` is `{ok, skipped, rateLimited, error}`.
+  - **Warnings.** One per kind, with the key word in capitals so a caller can grep: `reddit SKIPPED for <subs>: not attempted (<reason>); use --reddit-wait to read them` and `reddit RATE_LIMITED for <subs>: attempted and refused by the source`.
+  - **Exit rule.** A `skipped` feed is NOT in `missing`: the call did what it was asked, so the exit code is 0 when everything else is ok. A `rate_limited` or `error` feed IS in `missing` as `{source, sub, status, reason}`, so the result is partial (exit 10). A caller that needs all three feeds must read `data.reddit.status`, or use `--reddit-wait`.
 
 ## macro
 
