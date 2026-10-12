@@ -127,7 +127,24 @@ Ranks are 1, 2, 3 ... with no shared rank.
 - Deadline default 1,200 s (`--timeout`). With less than 10 s left, no worker starts a new symbol. Finished rows are printed.
   The rest is in `missing` with `not run: deadline near`. A rate-limited host stops only its own worker.
 
-SPEED_NUMBERS
+### Speed numbers (live, 2026-10-12, home network, empty bars cache for the cold runs)
+
+| Run | Symbols | Wall-clock | Requests | Per host | Missing |
+|---|---|---|---|---|---|
+| `universe` (cold) | 4,219 symbols | 5.2 s download, 90.5 MB | 1 | nasdaqtrader 1 | 0 |
+| `universe` (cache hit) | 4,219 | 0.4 s | 0 | | 0 |
+| `earnings-window --days 10` | 406 reporting, 312 optionable | 22 s | 10 | api.nasdaq.com 10 | 0 |
+| `earnings-window --days 20` | 2,916 reporting, 2,359 optionable | 21 s | 20 | api.nasdaq.com 20 | 0 |
+| `screen`, 10-day list, 1 Nasdaq RSS worker | 312 | 658 s | 1,224 | 306 per host + 7 ApeWisdom (cached) | 4 |
+| `screen`, 10-day list, 2 Nasdaq RSS workers, `--no-cache` | 312 | **374 s** | 1,255 | 312 per host + 7 ApeWisdom | 4 |
+| `screen`, 20-day list, warm bars of 312 symbols | 2,359 | **2,530 s (42 min)** | 8,194 | StockTwits 2,048; Yahoo chart 2,047; Yahoo RSS 2,047; Nasdaq RSS 2,052 | 45 |
+
+- Time per symbol at the slowest host: StockTwits 1.04 s (its 1.0 s gap), Nasdaq RSS about 2.2 s per call (so two workers), Yahoo chart 0.5 s, Yahoo RSS 0.5 s.
+  The run time follows StockTwits: about **1.05 s per symbol**. Estimate: 300 symbols = 5 to 6 min, 2,400 symbols = 42 min.
+- The `missing` items were `nasdaq_rss is not valid XML` (24 of 2,359 symbols) and `HTTP 404 from api.stocktwits.com` (21). No 429 was seen.
+- A repeat `screen` run within the cache TTLs sends almost no request (bars: until the next session close; StockTwits and news: 30 min; ApeWisdom: 15 min).
+- Disk: the bars of 2,359 symbols (2 years each) make the SQLite file grow by about 0.5 GB. Plan for it.
+
 
 ### Exit codes of `screen`
 
