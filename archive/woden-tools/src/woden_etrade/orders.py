@@ -10,6 +10,7 @@ Hard rules (each one is also a test in tests/test_orders_gate.py):
   preview is marked `unknown` and a new place is refused.
 """
 
+import json
 import random
 import re
 import string
@@ -426,13 +427,67 @@ def _unknown_error(error: ETradeError, note: str) -> ETradeError:
         return ApiError(note)
 
 
+STORED_INVALID = "stored preview failed validation; re-preview"
+_CLIENT_ORDER_ID = re.compile(r"[A-Za-z0-9]{1,20}")
+
+
+def _stored_request_is_valid(record: previews.Record) -> bool:
+    """True only if the stored request is exactly what `preview` writes for a valid order.
+
+    It reads the order back from the stored JSON, runs the same validators as `preview`
+    (`make_spec`), rebuilds the request with the same builder and demands the same JSON.
+    It also checks the client order id and the SHA-256 saved at preview time.
+    """
+    try:
+        request = record.request
+        if previews.request_hash(request) != record.request_sha256:
+            return False
+        if not _CLIENT_ORDER_ID.fullmatch(str(request.get("clientOrderId", ""))):
+            return False
+        if request["clientOrderId"] != record.client_order_id:
+            return False
+        if set(request) != {"orderType", "clientOrderId", "Order"}:  # also bars PreviewIds
+            return False
+        (order,) = request["Order"]
+        (leg,) = order["Instrument"]
+        product = leg["Product"]
+        terms = {v: k for k, v in TERMS.items()}
+        option = {}
+        if request["orderType"] == "OPTN":
+            option = {
+                "right": product["callPut"],
+                "strike": Decimal(str(product["strikePrice"])),
+                "expiry": date(product["expiryYear"], product["expiryMonth"], product["expiryDay"]),
+            }
+        spec = make_spec(
+            symbol=product["symbol"],
+            type=request["orderType"],
+            action=leg["orderAction"],
+            qty=leg["quantity"],
+            limit=Decimal(str(order["limitPrice"])),
+            term=terms[order["orderTerm"]],
+            **option,
+        )
+        rebuilt = build_order_request(spec, record.client_order_id)
+        return json.dumps(rebuilt, sort_keys=True) == json.dumps(request, sort_keys=True)
+    except Exception:  # any odd shape is a failed validation
+        return False
+
+
+def _refuse_stored(record: previews.Record) -> None:
+    if not _stored_request_is_valid(record):
+        previews.set_status(record.preview_id, previews.FAILED)
+        raise ApiError(STORED_INVALID)
+
+
 def place_stored_preview(client: Client, preview_id: str) -> Result:
     """Place the order of one stored, unused, fresh preview. Sent once, never retried."""
     if not _PREVIEW_ID.fullmatch(preview_id or ""):
         raise UsageError("--preview-id has characters that are not allowed")
-    previews.check(preview_id)  # refusals first; no network call so far
+    _refuse_stored(previews.check(preview_id))  # refusals first; no network call so far
     tokens.require_live()  # a dead token must not burn the preview
     record = previews.claim(preview_id)  # unused -> placing, atomic
+    _refuse_stored(record)  # the row that will be sent, as claimed
     output.register_accounts([{"accountIdKey": record.account_key}])
     body = {
         "PlaceOrderRequest": {

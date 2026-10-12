@@ -11,6 +11,7 @@ printed. Status life cycle:
 cannot both claim the same preview. A row never goes back to `unused`.
 """
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -42,7 +43,8 @@ CREATE TABLE IF NOT EXISTS previews (
     created_at TEXT NOT NULL,
     status TEXT NOT NULL,
     order_id TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    request_sha256 TEXT
 );
 """
 
@@ -57,6 +59,13 @@ class Record:
     created_at: datetime  # UTC
     status: str
     order_id: str | None = None
+    request_sha256: str | None = None  # SHA-256 of the canonical request, set by `save`
+
+
+def request_hash(request: dict) -> str:
+    """SHA-256 of the request JSON with sorted keys. Same request, same hash."""
+    canonical = json.dumps(request, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
 def db_path() -> Path:
@@ -73,6 +82,9 @@ def _connect() -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=10, isolation_level=None)  # we run BEGIN ourselves
     conn.executescript(SCHEMA)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(previews)")}
+    if "request_sha256" not in columns:  # a file made before the hash existed
+        conn.execute("ALTER TABLE previews ADD COLUMN request_sha256 TEXT")
     return conn
 
 
@@ -86,12 +98,13 @@ def _record(row) -> Record:
         created_at=datetime.fromisoformat(row[5]),
         status=row[6],
         order_id=row[7],
+        request_sha256=row[8],
     )
 
 
 _COLUMNS = (
     "preview_id, client_order_id, account_key, account_masked, request_json, "
-    "created_at, status, order_id"
+    "created_at, status, order_id, request_sha256"
 )
 
 
@@ -109,7 +122,8 @@ def save(
     with closing(_connect()) as conn:
         conn.execute(
             "INSERT INTO previews (preview_id, client_order_id, account_key, account_masked, "
-            "request_json, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "request_json, created_at, status, updated_at, request_sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 preview_id,
                 client_order_id,
@@ -119,6 +133,7 @@ def save(
                 created_at.astimezone(timezone.utc).isoformat(timespec="seconds"),
                 UNUSED,
                 _now_text(),
+                request_hash(request),
             ),
         )
 

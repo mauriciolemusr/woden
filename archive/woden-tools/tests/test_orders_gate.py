@@ -336,3 +336,137 @@ def requests_text(body):
     from conftest import R
 
     return R(200, body, "text/html")
+
+
+# ---- 6. a tampered stored preview is never sent --------------------------------
+
+
+def tamper(pid, change):
+    """Edit the stored request JSON in the SQLite file, as a bug or another process could."""
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(previews.db_path())) as conn:
+        request = json.loads(conn.execute("SELECT request_json FROM previews WHERE preview_id = ?", (pid,)).fetchone()[0])
+        change(request)
+        with conn:
+            conn.execute("UPDATE previews SET request_json = ? WHERE preview_id = ?", (json.dumps(request), pid))
+
+
+def _set_price_type(r):
+    r["Order"][0]["priceType"] = "MARKET"
+
+
+def _two_legs(r):
+    r["Order"][0]["Instrument"].append(dict(r["Order"][0]["Instrument"][0]))
+
+
+def _qty(r):
+    r["Order"][0]["Instrument"][0]["quantity"] = 999
+
+
+def _limit(r):
+    r["Order"][0]["limitPrice"] = 0.5  # passes every rule: only the hash can catch it
+
+
+def _extra_top_key(r):
+    r["tradeAll"] = True
+
+
+def _preview_ids(r):
+    r["PreviewIds"] = [{"previewId": 1}]
+
+
+def _action(r):
+    r["Order"][0]["Instrument"][0]["orderAction"] = "SELL_OPEN"
+
+
+def _all_or_none(r):
+    r["Order"][0]["allOrNone"] = True
+
+
+def _session(r):
+    r["Order"][0]["marketSession"] = "EXTENDED"
+
+
+def _order_type(r):
+    r["orderType"] = "SPREADS"
+
+
+def _bad_client_id(r):
+    r["clientOrderId"] = "bad id!"
+
+
+def _two_orders(r):
+    r["Order"].append(dict(r["Order"][0]))
+
+
+TAMPERS = {
+    "priceType MARKET": _set_price_type,
+    "two legs": _two_legs,
+    "quantity 999": _qty,
+    "changed limit price (hash)": _limit,
+    "extra top key": _extra_top_key,
+    "injected PreviewIds": _preview_ids,
+    "action SELL_OPEN": _action,
+    "all or none on": _all_or_none,
+    "extended session": _session,
+    "multi-leg order type": _order_type,
+    "client order id changed": _bad_client_id,
+    "two orders": _two_orders,
+}
+
+
+@pytest.mark.parametrize("name", sorted(TAMPERS))
+def test_place_refuses_a_tampered_stored_request_with_zero_requests(run, world, stored, name):
+    tamper(stored, TAMPERS[name])
+    code, out, err = run("place", "--preview-id", stored)
+    assert (code, out, err["error"]) == (6, None, "api_error")
+    assert err["reason"] == "stored preview failed validation; re-preview"
+    assert world.calls == [] and previews.get(stored).status == "failed"
+
+
+def test_place_refuses_a_stored_row_with_no_hash(run, world, stored):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(previews.db_path())) as conn, conn:
+        conn.execute("UPDATE previews SET request_sha256 = NULL")
+    code, _, err = run("place", "--preview-id", stored)
+    assert code == 6 and "failed validation" in err["reason"] and world.calls == []
+
+
+def test_tamper_between_the_check_and_the_claim_is_caught_before_the_send(run, world, stored, monkeypatch):
+    real_check = previews.check
+
+    def check_then_tamper(pid):
+        record = real_check(pid)  # looks fine
+        tamper(pid, _set_price_type)  # then the file changes
+        return record
+
+    monkeypatch.setattr(previews, "check", check_then_tamper)
+    code, _, err = run("place", "--preview-id", stored)
+    assert code == 6 and "failed validation" in err["reason"]
+    assert world.calls == [] and previews.get(stored).status == "failed"
+
+
+def test_the_hash_is_stable_and_made_at_preview_time(run, world):
+    pid = preview_id(run)
+    record = previews.get(pid)
+    assert record.request_sha256 == previews.request_hash(record.request)
+    assert previews.request_hash({"b": 1, "a": 2}) == previews.request_hash({"a": 2, "b": 1})
+    assert previews.request_hash({"a": 1}) != previews.request_hash({"a": 2})
+
+
+def test_an_old_store_file_without_the_hash_column_is_upgraded(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    old = tmp_path / "old.sqlite"
+    with closing(sqlite3.connect(old)) as conn, conn:
+        conn.execute(previews.SCHEMA.replace(",\n    request_sha256 TEXT", ""))
+    monkeypatch.setenv("WODEN_ETRADE_PREVIEW_DB", str(old))
+    assert previews.get("1") is None  # opening upgrades the file
+    with closing(sqlite3.connect(old)) as conn:
+        assert "request_sha256" in {r[1] for r in conn.execute("PRAGMA table_info(previews)")}
