@@ -21,7 +21,7 @@ from typing import Protocol
 
 import keyring
 
-from . import api, clock, config, oauth, secrets, tokens
+from . import api, clock, config, dpapi_store, oauth, secrets, tokens
 from .deadline import Deadline
 from .errors import (
     ApiError,
@@ -688,13 +688,26 @@ def run_assist_flow(
 # ---- the command -----------------------------------------------------------
 
 
+_DPAPI_WEB_USER = "ETRADE_WEB_USERNAME"
+_DPAPI_WEB_PASS = "ETRADE_WEB_PASSWORD"
+
+
 def web_credential() -> tuple[str, str]:
+    username = password = None
     try:
         credential = keyring.get_credential(config.KEYRING_WEB_SERVICE, None)
+        username = getattr(credential, "username", None)
+        password = getattr(credential, "password", None)
     except Exception:  # a broken backend must not leak its message
-        raise ConfigError("keyring read failed") from None
-    username = getattr(credential, "username", None)
-    password = getattr(credential, "password", None)
+        username = password = None
+    if username and password:
+        # Mirror into the same-user DPAPI fallback (see dpapi_store.py) so a
+        # headless cron subprocess without window-station access still works.
+        dpapi_store.set_value(_DPAPI_WEB_USER, username)
+        dpapi_store.set_value(_DPAPI_WEB_PASS, password)
+    else:
+        username = dpapi_store.get(_DPAPI_WEB_USER)
+        password = dpapi_store.get(_DPAPI_WEB_PASS)
     if not username or not password:
         raise ConfigError(f"web credential {config.KEYRING_WEB_SERVICE} not found")
     secrets.register(username, password)

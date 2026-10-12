@@ -49,12 +49,16 @@ def get_value(name: str) -> str | None:
 
 
 def set_value(name: str, value: str) -> None:
+    # Always mirror into the DPAPI fallback first: it is the one write path
+    # guaranteed to work headless (no window station needed). Credential
+    # Manager stays the primary store when reachable, but its failure alone
+    # must not block saving the token/credential from a cron subprocess.
+    dpapi_store.set_value(name, value)
     try:
         keyring.set_password(config.KEYRING_SERVICE, name, value)
     except Exception:
-        raise ConfigError("keyring write failed") from None
-    # Mirror into the DPAPI fallback so headless reads stay current too.
-    dpapi_store.set_value(name, value)
+        if dpapi_store.get(name) != value:
+            raise ConfigError("keyring write failed") from None
 
 
 def consumer() -> tuple[str, str]:
