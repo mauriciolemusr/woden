@@ -57,3 +57,10 @@ EXIT_NETWORK = 7  # network error and timeout
 EXIT_LOGIN_FAILURE = 8  # browser login failed (see login.py)
 EXIT_CONFIG = 9
 EXIT_PARTIAL = 10
+
+# Straddle snapshots (see straddle.py and snapshots.py).
+STRADDLE_STRIKES = 7  # strikes asked around the price: enough to find the ATM and its two neighbours
+STRADDLE_WIDE_MARKET = 0.25  # warn when (ask - bid) / mid on a leg is above this
+STRADDLES_DEADLINE = 300.0
+STRADDLES_DEFAULT_DAYS = 14
+SNAPSHOT_DB = "var/etrade-snapshots.sqlite"  # under the repo root; gitignored

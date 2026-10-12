@@ -11,7 +11,7 @@ import os
 import sys
 from datetime import date, datetime
 
-from . import api, browser, clock, config, login, output, procs, tokens
+from . import api, browser, clock, config, login, output, procs, snapshots, straddle, tokens
 from .deadline import Deadline, Watchdog
 from .errors import ETradeError, PartialData, UsageError
 from .http import Client
@@ -50,16 +50,25 @@ def _positive_float(text: str) -> float:
     return value
 
 
+def _earnings_time(text: str) -> str:
+    value = straddle.normalize_time(text)
+    if value == "unknown" and text.strip().lower() != "unknown":
+        raise argparse.ArgumentTypeError("use BMO, AMC or unknown")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = Parser(prog="woden-etrade", description="Read-only E*TRADE tool. JSON output.")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
-    def add(name: str, help_text: str, account: bool = False) -> argparse.ArgumentParser:
+    def add(
+        name: str, help_text: str, account: bool = False, deadline: float = config.DEFAULT_DEADLINE
+    ) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text, description=help_text)
         p.add_argument(
             "--timeout",
             type=_positive_float,
-            default=config.DEFAULT_DEADLINE,
+            default=deadline,
             help="hard deadline for the whole command, in seconds (default %(default)s)",
         )
         if account:
@@ -79,6 +88,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strike-near", type=_positive_float, help="centre the strikes on this price")
     p.add_argument("--strikes", type=_positive_int, help="number of strikes to return")
     p.add_argument("--type", choices=["CALL", "PUT", "CALLPUT"], default="CALLPUT")
+    p = add("straddle", "ATM straddle at the expiry that brackets an earnings date.")
+    p.add_argument("symbol", metavar="SYM")
+    p.add_argument("--earnings", type=_date, required=True, help="earnings date, YYYY-MM-DD")
+    p.add_argument(
+        "--time",
+        type=_earnings_time,
+        default="unknown",
+        help="BMO (before the open), AMC (after the close) or unknown (default %(default)s)",
+    )
+    p = add(
+        "straddles",
+        "Straddle snapshots for a list of earnings dates.",
+        deadline=config.STRADDLES_DEADLINE,
+    )
+    p.add_argument(
+        "--from-file",
+        required=True,
+        metavar="PATH",
+        help="lines 'SYM YYYY-MM-DD [BMO|AMC]', or the JSON of `woden-data earnings-window`",
+    )
+    p.add_argument(
+        "--days",
+        type=_positive_int,
+        default=config.STRADDLES_DEFAULT_DAYS,
+        help="keep earnings dates within this many days from today (default %(default)s)",
+    )
+    p.add_argument("--store", action="store_true", help=f"append the snapshots to {config.SNAPSHOT_DB}")
+    p.add_argument("--db", metavar="PATH", help="SQLite file for --store (default under var/)")
     p = add("transactions", "Transaction history (all pages).", account=True)
     p.add_argument("--start", type=_date, help="YYYY-MM-DD")
     p.add_argument("--end", type=_date, help="YYYY-MM-DD")
@@ -208,6 +245,18 @@ def _watchdog(args) -> Watchdog:
     return Watchdog(args.timeout + config.WATCHDOG_GRACE)
 
 
+def _straddles(args, deadline) -> api.Result:
+    try:
+        with open(args.from_file, encoding="utf-8-sig") as handle:
+            text = handle.read()
+    except OSError:
+        raise UsageError("cannot read the --from-file file") from None
+    save = (lambda snaps: snapshots.store(snaps, args.db)) if args.store else None
+    return _with_client(
+        deadline, lambda c: straddle.straddles(c, text, args.days, deadline, save)
+    )
+
+
 HANDLERS = {
     "login": _login,
     "status": _status,
@@ -220,6 +269,10 @@ HANDLERS = {
     "chains": lambda a, d: _with_client(
         d, lambda c: api.chains(c, a.symbol, a.expiry, a.strike_near, a.strikes, a.type)
     ),
+    "straddle": lambda a, d: _with_client(
+        d, lambda c: straddle.snapshot(c, a.symbol, a.earnings, a.time)
+    ),
+    "straddles": _straddles,
     "transactions": lambda a, d: _on_account(
         a, d, lambda c, acct: api.transactions(c, acct, a.start, a.end, a.limit)
     ),
@@ -229,6 +282,8 @@ HANDLERS = {
 def _validate(args) -> None:
     if args.command == "login" and args.headed and args.mode != login.AUTO:
         raise UsageError("--mode is for an unattended run: do not use it with --headed or --assist")
+    if args.command == "straddles" and args.db and not args.store:
+        raise UsageError("--db needs --store")
     if args.command == "transactions" and args.start and args.end and args.start > args.end:
         raise UsageError("--start is after --end")
 
