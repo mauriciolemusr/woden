@@ -33,15 +33,28 @@ from conftest import (
 LIST = r"/v1/accounts/list$"
 
 
-def test_allowlist_rejects_non_get_and_unlisted_paths(etrade, store):
+def test_allowlist_rejects_other_methods_and_unlisted_paths(etrade, store):
     put_token(store)
     client = Client(Deadline(60))
     bad = [
         ("POST", "/v1/accounts/list"),
         ("PUT", "/v1/accounts/list"),
         ("DELETE", "/v1/accounts/list"),
-        ("GET", "/v1/accounts/KEY1/orders"),
-        ("GET", "/v1/accounts/KEY1/orders/preview"),
+        ("POST", "/v1/accounts/KEY1/balance"),
+        ("PUT", "/v1/accounts/KEY1/portfolio"),
+        ("POST", "/v1/accounts/KEY1/transactions"),
+        ("POST", "/v1/market/quote/AAPL"),
+        ("POST", "/v1/market/optionchains"),
+        ("PUT", "/oauth/renew_access_token"),
+        ("GET", "/v1/accounts/KEY1/orders/preview"),  # preview is POST only
+        ("GET", "/v1/accounts/KEY1/orders/cancel"),
+        ("PUT", "/v1/accounts/KEY1/orders"),
+        ("POST", "/v1/accounts/KEY1/orders"),
+        ("DELETE", "/v1/accounts/KEY1/orders/cancel"),
+        ("PUT", "/v1/accounts/KEY1/orders/preview"),
+        ("POST", "/v1/accounts/KEY1/orders/cancel"),
+        ("GET", "/v1/accounts/KEY1/orders/123/change/preview"),  # no change endpoint
+        ("PUT", "/v1/accounts/KEY1/orders/123/change/place"),
         ("GET", "/v1/accounts/KEY1/portfolio/extra"),
         ("GET", "/v1/accounts/KEY1/transactions/123"),
         ("GET", "/v1/market/lookup/AAPL"),
@@ -61,6 +74,7 @@ def test_allowlist_rejects_non_get_and_unlisted_paths(etrade, store):
         "/v1/market/quote/AAPL:2026:10:16:CALL:230",
         "/v1/market/optionchains",
         "/oauth/renew_access_token",
+        "/v1/accounts/KEY1/orders",
     ):
         check_allowed("GET", path)
 

@@ -1,9 +1,12 @@
-"""Signed GET client: allowlist, error classes, backoff, pacing.
+"""Signed client: allowlist, error classes, backoff, pacing.
 
-One `_request` function sends every call. It accepts GET only and only paths on
-the fixed allowlist. It never logs, and no exception text holds a response
-body, a URL or a header: reasons are built from fixed words plus the E*TRADE
-error code and message field.
+One `_request` function sends every call. It accepts only (method, path) pairs on
+the fixed allowlist. Every pair is GET except the three order writes. It never
+logs, and no exception text holds a response body, a URL or a header: reasons
+are built from fixed words plus the E*TRADE error code and message field.
+
+A JSON body is not part of the OAuth signature: only the method, the URL and the
+oauth parameters are signed. A call with `retry=False` never sends twice.
 """
 
 import json
@@ -24,17 +27,21 @@ from .errors import (
     Unavailable,
 )
 
-# Read-only allowlist. Anything else raises before a socket opens.
-ALLOWED_PATHS = [
-    re.compile(p)
-    for p in (
-        r"/oauth/(request_token|access_token|renew_access_token)",
-        r"/v1/accounts/list",
-        r"/v1/accounts/[A-Za-z0-9_-]+/(balance|portfolio|transactions)",
-        r"/v1/market/quote/[A-Za-z0-9.:,_^-]+",
-        r"/v1/market/(optionchains|optionexpiredate)",
+# Allowlist of (method, path) pairs. Anything else raises before a socket opens.
+_ACCOUNT = r"/v1/accounts/[A-Za-z0-9_-]+"
+_ORDER_WRITES = (("POST", "preview"), ("POST", "place"), ("PUT", "cancel"))
+ALLOWED: tuple[tuple[str, re.Pattern], ...] = tuple(
+    (method, re.compile(pattern))
+    for method, pattern in (
+        ("GET", r"/oauth/(request_token|access_token|renew_access_token)"),
+        ("GET", r"/v1/accounts/list"),
+        ("GET", _ACCOUNT + r"/(balance|portfolio|transactions)"),
+        ("GET", r"/v1/market/quote/[A-Za-z0-9.:,_^-]+"),
+        ("GET", r"/v1/market/(optionchains|optionexpiredate)"),
+        ("GET", _ACCOUNT + "/orders"),
+        *((method, _ACCOUNT + "/orders/" + leaf) for method, leaf in _ORDER_WRITES),
     )
-]
+)
 
 _last_request: dict[str, float] = {}
 
@@ -44,10 +51,8 @@ def reset_pacing() -> None:
 
 
 def check_allowed(method: str, path: str) -> None:
-    if method != "GET":
-        raise ApiError("only GET requests are allowed")
-    if not any(p.fullmatch(path) for p in ALLOWED_PATHS):
-        raise ApiError("request path is not on the allowlist")
+    if not any(m == method and p.fullmatch(path) for m, p in ALLOWED):
+        raise ApiError("request method and path are not on the allowlist")
 
 
 def pace(path: str, deadline: Deadline) -> None:
@@ -148,16 +153,26 @@ class Client:
         callback: str | None = None,
         verifier: str | None = None,
         expect: str = "json",
+        body: dict | None = None,
+        retry: bool = True,
     ) -> Reply:
         check_allowed(method, path)
+        if body is not None and method == "GET":
+            raise ApiError("a GET request has no body")
+        payload = (
+            json.dumps(body, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+            if body is not None
+            else None
+        )
         url = config.BASE_URL + quote(path, safe="/:,._-^")
         if params:
             url += "?" + urlencode(params, quote_via=quote)
         key, secret = self.consumer()
         retries = {"busy": 0, "maintenance": 0, "rate": 0, "network": 0}
 
-        def retry(kind: str, limit: int, final: Exception) -> None:
-            if retries[kind] >= limit:
+        def again(kind: str, limit: int, final: Exception) -> None:
+            # retry=False: the first failure is final. A second send could act twice.
+            if not retry or retries[kind] >= limit:
                 raise final
             retries[kind] += 1
             self.deadline.sleep(backoff_delay(retries[kind]))
@@ -173,17 +188,28 @@ class Client:
                 token_secret=token_secret,
                 callback=callback,
                 verifier=verifier,
+                method=method,
             )
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
             left = max(self.deadline.remaining(), 0.1)
             try:
-                resp = self.session.get(
-                    url,
-                    headers=headers,
-                    timeout=(min(config.CONNECT_TIMEOUT, left), min(config.READ_TIMEOUT, left)),
-                    allow_redirects=False,
-                )
+                timeout = (min(config.CONNECT_TIMEOUT, left), min(config.READ_TIMEOUT, left))
+                if method == "GET":  # a read-only session wrapper may offer `get` only
+                    resp = self.session.get(
+                        url, headers=headers, timeout=timeout, allow_redirects=False
+                    )
+                else:
+                    resp = self.session.request(
+                        method,
+                        url,
+                        headers=headers,
+                        data=payload,
+                        timeout=timeout,
+                        allow_redirects=False,
+                    )
             except requests.RequestException:
-                retry("network", config.RETRIES_NETWORK, NetworkError("network error or timeout"))
+                again("network", config.RETRIES_NETWORK, NetworkError("network error or timeout"))
                 continue
 
             status = resp.status_code
@@ -193,30 +219,38 @@ class Client:
             if status == 204:
                 return Reply(204, "", None)
             if status == 200:
-                return self._parse_ok(body, ctype, expect)
+                try:
+                    return self._parse_ok(body, ctype, expect)
+                except ApiError as bad:
+                    bad.ambiguous = True  # the server did act; the reply is unreadable
+                    raise
             if status == 401:
                 raise Unauthorized("HTTP 401 from E*TRADE")
             if status == 500:
                 code, _ = _api_error_fields(body)
                 if code == 100:
-                    retry(
+                    again(
                         "busy",
                         config.RETRIES_BUSY,
                         Unavailable("E*TRADE not available (error 100, try later)"),
                     )
                     continue
                 if code == 670:
-                    retry(
+                    again(
                         "maintenance",
                         config.RETRIES_MAINTENANCE,
                         Unavailable("E*TRADE is in maintenance (maintenance, error 670)"),
                     )
                     continue
-                raise ApiError(f"HTTP 500 from E*TRADE (error {code})" if code else "HTTP 500 from E*TRADE")
+                error = ApiError(
+                    f"HTTP 500 from E*TRADE (error {code})" if code else "HTTP 500 from E*TRADE"
+                )
+                error.api_code, error.ambiguous = code, True
+                raise error
             if status == 400:
                 plain = _plain(body)
                 if re.search(r"exceeded the rate limit", plain, re.I):
-                    retry(
+                    again(
                         "rate",
                         config.RETRIES_RATE_LIMIT,
                         RateLimited("E*TRADE rate limit exceeded"),
@@ -230,8 +264,12 @@ class Client:
                     raise ApiError(f"E*TRADE oauth problem: {code_name}")
                 code, message = _api_error_fields(body)
                 detail = f" (error {code}: {secrets.scrub(message)})" if code else ""
-                raise ApiError(f"HTTP 400 from E*TRADE{detail}")
-            raise ApiError(f"HTTP {status} from E*TRADE")
+                error = ApiError(f"HTTP 400 from E*TRADE{detail}")
+                error.api_code, error.api_message = code, secrets.scrub(message)
+                raise error
+            error = ApiError(f"HTTP {status} from E*TRADE")
+            error.ambiguous = status >= 500
+            raise error
 
     @staticmethod
     def _parse_ok(body: str, ctype: str, expect: str) -> Reply:
@@ -246,24 +284,55 @@ class Client:
 
     # ---- authenticated data calls --------------------------------------
 
-    def _signed(self, path: str, params: dict | None, token: tokens.StoredToken) -> Reply:
+    def _signed(
+        self,
+        method: str,
+        path: str,
+        params: dict | None,
+        token: tokens.StoredToken,
+        body: dict | None = None,
+        retry: bool = True,
+    ) -> Reply:
         return self._request(
-            "GET",
+            method,
             path,
             params,
             token=token.oauth_token,
             token_secret=token.oauth_token_secret,
+            body=body,
+            retry=retry,
         )
 
     def get_data(self, path: str, params: dict | None = None):
         """GET a data path. On 401 renew once and retry once. 204 returns None."""
         token = tokens.require_live()
         try:
-            reply = self._signed(path, params, token)
+            reply = self._signed("GET", path, params, token)
         except Unauthorized:
             token = self.renew()
             try:
-                reply = self._signed(path, params, token)
+                reply = self._signed("GET", path, params, token)
+            except Unauthorized:
+                raise LoginNeeded("E*TRADE rejected the token after a renew; login needed") from None
+        return reply.data
+
+    def send_json(self, method: str, path: str, body: dict, *, retry: bool):
+        """Send a JSON body (POST or PUT) and return the parsed reply.
+
+        retry=True: backoff retries as for a read, and one renew on 401. Use it only
+        for a call that is safe to send twice. retry=False: one send, no renew, no retry.
+        """
+        if method == "GET":
+            raise ApiError("send_json is for POST and PUT")
+        token = tokens.require_live()
+        try:
+            reply = self._signed(method, path, None, token, body, retry)
+        except Unauthorized:
+            if not retry:
+                raise LoginNeeded("E*TRADE rejected the token; login needed") from None
+            token = self.renew()
+            try:
+                reply = self._signed(method, path, None, token, body, retry)
             except Unauthorized:
                 raise LoginNeeded("E*TRADE rejected the token after a renew; login needed") from None
         return reply.data

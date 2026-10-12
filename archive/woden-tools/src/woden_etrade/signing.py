@@ -35,6 +35,7 @@ def sign_headers(
     timestamp: str | None = None,
     accept: str = "application/json",
     include_version: bool = True,
+    method: str = "GET",
 ) -> dict[str, str]:
     client = _Client(
         consumer_key,
@@ -49,5 +50,7 @@ def sign_headers(
         timestamp=timestamp,
     )
     client.include_version = include_version
-    _, headers, _ = client.sign(url, http_method="GET", headers={"Accept": accept})
+    # The HTTP method is part of the signature base string. A JSON body is not:
+    # only URL + oauth params are signed, so no body goes to oauthlib.
+    _, headers, _ = client.sign(url, http_method=method, headers={"Accept": accept})
     return dict(headers)
