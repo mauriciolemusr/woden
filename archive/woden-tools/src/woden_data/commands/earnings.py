@@ -1,25 +1,75 @@
-"""`earnings [--from D] [--to D] [--symbols A,B]`: earnings calendar rows with date and time."""
+"""`earnings [--from D] [--to D] [--symbols A,B]`: earnings calendar rows with date and time.
 
-from datetime import timedelta
+Any range works in one call (up to 800 weekdays). The source takes one day per request, so the
+command loops over the weekdays and stitches the rows. A day that fails goes to `missing`; the
+other days still come back.
+"""
 
-from .. import bardata, output
+import argparse
+from datetime import date, timedelta
+
+from .. import bardata, clock, output
 from ..core import Context, Result
-from ..errors import UsageError
+from ..errors import DeadlineExceeded, UsageError
 from ..sources import nasdaq
 from ..sources._util import attempt, raise_if_all_failed
 
 NAME = "earnings"
-HELP = "Earnings calendar (Nasdaq): date, BMO/AMC, EPS estimate. Default: today to +10 days."
+HELP = "Earnings calendar (Nasdaq): date, BMO/AMC, EPS estimate. Any range, one call. Default: today to +10 days."
 DEFAULT_TIMEOUT = 90.0
 
 DEFAULT_SPAN_DAYS = 10
-MAX_DAYS = 31  # calendar days in the range, both ends counted
+MAX_WEEKDAYS = 800  # about 3 years
+SECONDS_PER_DAY = 2.5  # one request per weekday: 1 s host pacing + reply time (live: 2.05 s per day)
+BASE_SECONDS = 30.0
+DEADLINE_MARGIN = 3.0  # stop starting new days when less than this is left
+
+
+def weekday_count(start: date, end: date) -> int:
+    """Weekdays from `start` to `end`, both ends counted. 0 when `end` is before `start`."""
+    if end < start:
+        return 0
+    total = (end - start).days + 1
+    weeks, extra = divmod(total, 7)
+    count = weeks * 5
+    day = start + timedelta(days=weeks * 7)
+    for i in range(extra):
+        if (day + timedelta(days=i)).weekday() < 5:
+            count += 1
+    return count
+
+
+def sized_timeout(weekdays: int) -> float:
+    return weekdays * SECONDS_PER_DAY + BASE_SECONDS
+
+
+class _Day(argparse.Action):
+    """`--from` and `--to` size the deadline: a long range needs more time than the default.
+
+    The deadline never shrinks here. A `--timeout` that comes later on the command line replaces it.
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        try:
+            start = nasdaq.parse_day(namespace.start) if namespace.start else clock.now().astimezone(output.NY).date()
+            end = nasdaq.parse_day(namespace.end) if namespace.end else start + timedelta(days=DEFAULT_SPAN_DAYS)
+        except ValueError:
+            return  # run() reports the bad date
+        namespace.timeout = max(namespace.timeout, sized_timeout(weekday_count(start, end)))
 
 
 def add_arguments(parser) -> None:
-    parser.add_argument("--from", dest="start", metavar="YYYY-MM-DD", help="first day (default today, New York)")
-    parser.add_argument("--to", dest="end", metavar="YYYY-MM-DD", help="last day (default from + 10 days)")
-    parser.add_argument("--symbols", metavar="A,B,...", help="keep only these symbols")
+    parser.add_argument(
+        "--from", dest="start", metavar="YYYY-MM-DD", action=_Day, default=None,
+        help="first day (default today, New York)",
+    )
+    parser.add_argument(
+        "--to", dest="end", metavar="YYYY-MM-DD", action=_Day, default=None,
+        help=f"last day (default from + {DEFAULT_SPAN_DAYS} days). "
+        f"The deadline grows with the range ({SECONDS_PER_DAY:g} s per weekday + {BASE_SECONDS:g} s)",
+    )
+    parser.add_argument("--symbols", metavar="A,B,...", help="keep only these symbols (their history over the range)")
 
 
 def _day(text: str | None, flag: str):
@@ -40,34 +90,64 @@ def _symbols(text: str | None) -> list[str] | None:
     return list(dict.fromkeys(names))
 
 
+def _missing(day: date, status: str, reason: str) -> dict:
+    return {"date": day.isoformat(), "source": nasdaq.SOURCE, "status": status, "reason": reason}
+
+
 def run(args, ctx: Context) -> Result:
+    began = ctx.clock.monotonic()
+    requests_before = getattr(ctx.http, "requests_made", 0)
     today = ctx.now().astimezone(output.NY).date()
     start = _day(args.start, "--from") or today
     end = _day(args.end, "--to") or start + timedelta(days=DEFAULT_SPAN_DAYS)
     wanted = _symbols(args.symbols)
     if end < start:
         raise UsageError("--from is after --to")
-    if (end - start).days + 1 > MAX_DAYS:
-        raise UsageError(f"the range is longer than {MAX_DAYS} days")
+    count = weekday_count(start, end)
+    if count > MAX_WEEKDAYS:
+        raise UsageError(f"the range has {count} weekdays; the limit is {MAX_WEEKDAYS}")
 
-    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
-    days = [d for d in days if d.weekday() < 5]
+    days = [d for d in (start + timedelta(days=i) for i in range((end - start).days + 1)) if d.weekday() < 5]
     rows, missing, errors, infos = [], [], [], []
     warnings: list[str] = []
-    for day in days:
-        got, error = attempt(nasdaq.fetch_day, ctx, day)
+    skipped: dict[str, int] = {}
+    stopped_at = None  # index of the first day left undone because the deadline is near
+    for index, day in enumerate(days):
+        if ctx.deadline.remaining() < DEADLINE_MARGIN:
+            stopped_at = index
+            if not infos and not errors:
+                errors.append(DeadlineExceeded("command deadline too short to request a day"))
+            break
+        got, error = attempt(nasdaq.fetch_day_detail, ctx, day)
         if error is not None:
             errors.append(error)
-            missing.append({"date": day.isoformat(), "source": nasdaq.SOURCE, "reason": error.reason})
+            if isinstance(error, DeadlineExceeded):
+                stopped_at = index
+                break
+            status = "shape" if isinstance(error, nasdaq.ShapeError) else "error"
+            missing.append(_missing(day, status, error.reason))
             continue
-        day_rows, info, day_warnings = got
-        rows.extend(day_rows)
-        infos.append(info)
-        warnings.extend(day_warnings)
-    raise_if_all_failed(len(infos), errors)
+        rows.extend(got.rows)
+        infos.append(got.info)
+        warnings.extend(got.warnings)
+        if got.skipped:
+            skipped[day.isoformat()] = got.skipped
+    if stopped_at is not None:
+        left = days[stopped_at:]
+        missing.extend(_missing(d, "deadline", "not requested: the command deadline was near") for d in left)
+        warnings.append(
+            f"deadline near: {len(left)} day(s) from {left[0].isoformat()} were not requested; "
+            "run again (the days done are cached) or raise --timeout"
+        )
+    # A changed shape is a partial result. Network, rate limit and 5xx errors with no success stay an error.
+    raise_if_all_failed(len(infos), [e for e in errors if not isinstance(e, nasdaq.ShapeError)])
     if not days:
         warnings.append("no weekdays in the range; no request was sent")
+    shape_days = sum(1 for m in missing if m["status"] == "shape")
+    if shape_days:
+        warnings.append(f"{shape_days} day(s) came back with a changed shape; see missing")
 
+    rows.sort(key=lambda r: r["date"])  # stable: rows of one day keep the source sequence
     not_in_range: list[str] = []
     if wanted is not None:
         keep = set(wanted)
@@ -89,6 +169,9 @@ def run(args, ctx: Context) -> Result:
         "count": len(rows),
         "rows": rows,
         "notInRange": not_in_range,
+        "skippedRows": skipped,
+        "requests": getattr(ctx.http, "requests_made", 0) - requests_before,
+        "seconds": round(ctx.clock.monotonic() - began, 1),
         "cache": {
             "hit": bool(infos) and all(i.hit for i in infos),
             "daysFromCache": sum(1 for i in infos if i.hit),

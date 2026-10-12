@@ -16,14 +16,23 @@ Rules that hold for all five:
 
 `woden-data earnings [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--symbols A,B,...]`
 
-- Source: `https://api.nasdaq.com/api/calendar/earnings?date=D`. One request per weekday. Cache 6 hours per day. Default timeout 90 s.
-- Default range: today (New York) to today + 10 days. Maximum 31 calendar days, both ends counted (more is exit 2).
+- Source: `https://api.nasdaq.com/api/calendar/earnings?date=D`. One request per weekday. Default timeout 90 s.
+- Any range works in one call. The command loops over the weekdays and stitches the rows (sorted by date). The limit is 800 weekdays (about 3 years); more is exit 2.
+- Default range: today (New York) to today + 10 days.
+- Deadline rule: `--from` and `--to` raise the deadline to `weekdays x 2.5 s + 30 s` (the live pace is about 2 s per uncached day) when that is more than the current `--timeout`. The watchdog follows (deadline + 3 s). An explicit `--timeout` after `--from`/`--to` on the command line replaces the sized value; before them, the larger value wins. Example: 18 months (about 390 weekdays) gets about 1000 s.
+- If the deadline comes near (less than 3 s left), the command stops starting new days. The days done are returned. The rest go to `missing` with `status: "deadline"` (exit 10). The days done are cached, so a second call carries on.
+- Cache per day: a day more than 7 days in the past is settled, and its reply lives 30 days. A recent or a future day lives 6 hours. A reply stored before its day settled (day + 7 days) does not get the long life.
 - Row: `symbol, name, date, time, epsEstimate, numEstimates, lastYearEps, fiscalQuarter, marketCap, source`.
   - `time`: `time-pre-market` is `BMO`, `time-after-hours` is `AMC`, anything else is `unknown`.
   - Money strings: `$1.23` is 1.23, `($0.45)` is -0.45, `N/A` and empty are `null`.
-- `--symbols` keeps these symbols (upper-case). `notInRange` lists asked symbols with no row. If a day failed, a warning says `notInRange` may be incomplete.
-- Data keys: `source, asOf` (oldest fetch time), `from, to, daysRequested, daysFetched, symbols, count, rows, notInRange, cache`.
-- A day that fails after the retries goes to `missing` as `{date, source, reason}`.
+- `--symbols` keeps these symbols (upper-case) from ALL days of the range, so a ticker's report history over months comes back in date order. `notInRange` lists asked symbols with no row. If a day failed, a warning says `notInRange` may be incomplete.
+- Data keys: `source, asOf` (oldest fetch time), `from, to, daysRequested, daysFetched, symbols, count, rows, notInRange, skippedRows, requests` (sockets opened, retries included), `seconds`, `cache` (`hit, daysFromCache, daysFetched, oldestFetchedAt`).
+- `missing` entries: `{date, source, status, reason}`. `status` is `error` (the day failed after the retries), `shape` (the reply changed shape) or `deadline` (not requested).
+- A changed shape never crashes the call:
+  - A row with no symbol or a wrong type is skipped. `skippedRows` is `{date: count}` and a warning names the count. The day stays.
+  - A day with no `data` block, `rows` that is not a list, or a reply that is not JSON goes to `missing` with `status: "shape"`. Other days still return. Such a reply is never cached.
+  - If EVERY day has a changed shape, the call prints the envelope with `rows: []`, `complete: false` and `missing` (exit 10), not exit 6.
+  - If no day worked and at least one failure is network, rate limit or 5xx, the first of those errors is raised as before. That is not a shape problem.
 
 ## fundamentals
 

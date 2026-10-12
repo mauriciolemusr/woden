@@ -60,7 +60,6 @@ def test_default_range_is_weekdays_from_today_plus_10_days(web, run):
 
 def test_range_and_argument_errors_are_usage_errors(web, run):
     for argv in (
-        ("--from", "2026-10-01", "--to", "2026-11-15"),  # longer than 31 days
         ("--from", "2026-10-20", "--to", "2026-10-12"),
         ("--from", "10/12/2026"),
         ("--symbols", "A B"),
@@ -88,10 +87,12 @@ def test_a_failing_day_makes_the_result_partial(web, run):
     assert web.count(DAY + "2026-10-12") == 3  # the call and 2 retries
 
 
-def test_changed_shape_is_exit_6_and_all_days_failing_raises(web, run):
+def test_changed_shape_on_every_day_is_a_partial_result_not_an_error(web, run):
     web.add(DAY, R(200, json.dumps({"data": "gone", "status": {}})))
     code, out, err = run("earnings", "--from", "2026-10-12", "--to", "2026-10-13")
-    assert code == 6 and out is None and err["error"] == "source_error" and "shape changed" in err["reason"]
+    assert code == 10 and err is None and out["ok"] is False and out["complete"] is False
+    assert out["data"]["rows"] == [] and out["data"]["daysFetched"] == 0
+    assert [m["status"] for m in out["missing"]] == ["shape", "shape"] and "shape changed" in out["missing"][0]["reason"]
 
 
 def test_each_day_is_cached_and_no_cache_forces_a_fetch(web, run):
