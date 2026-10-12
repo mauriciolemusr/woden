@@ -1,4 +1,4 @@
-"""`sentiment SYM [--reddit-wait]`: three separate retail blocks (ApeWisdom, StockTwits, Reddit).
+"""`sentiment SYM [--reddit-wait | --no-reddit]`: three separate retail blocks (ApeWisdom, StockTwits, Reddit).
 
 There is no blended score. Each block has its own `source`, `asOf` and `cache`.
 """
@@ -7,6 +7,7 @@ import argparse
 
 from .. import bardata
 from ..core import Context, Result
+from ..errors import UsageError
 from ..sources import apewisdom, reddit, stocktwits
 from ..sources._util import attempt, raise_if_all_failed
 
@@ -32,10 +33,19 @@ def add_arguments(parser) -> None:
         action=_RedditWait,
         help=f"wait for the Reddit limit (one request per 65 s) and read all 3 feeds; deadline {reddit.WAIT_TIMEOUT:g} s",
     )
+    parser.add_argument(
+        "--no-reddit",
+        action="store_true",
+        help="do not read Reddit: all 3 feeds are SKIPPED (not_requested); no request, no cache read",
+    )
 
 
 def run(args, ctx: Context) -> Result:
     symbol = bardata.check_symbol(args.symbol)
+    wait = bool(getattr(args, "reddit_wait", False))
+    skip = bool(getattr(args, "no_reddit", False))
+    if wait and skip:
+        raise UsageError("--no-reddit and --reddit-wait cannot be used together")
     warnings: list[str] = []
     missing: list[dict] = []
     errors = []
@@ -58,14 +68,14 @@ def run(args, ctx: Context) -> Result:
         data["stocktwits"], extra = got
         warnings.extend(extra)
 
-    block, extra, gaps = reddit.read(ctx, symbol, bool(getattr(args, "reddit_wait", False)))
+    block, extra, gaps = reddit.read(ctx, symbol, wait, skip)
     data["reddit"] = block
     warnings.extend(extra)
     missing.extend(gaps)
 
     raise_if_all_failed(
         sum(1 for k in ("apewisdom", "stocktwits") if data[k] is not None)
-        + sum(1 for v in block["subs"].values() if v is not None),
+        + block["counts"]["ok"],
         errors,
     )
     return Result(data, warnings, missing)

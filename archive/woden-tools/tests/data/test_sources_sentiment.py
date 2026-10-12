@@ -1,4 +1,7 @@
-"""`sentiment`: ApeWisdom, StockTwits and Reddit as three separate blocks."""
+"""`sentiment`: ApeWisdom, StockTwits and Reddit as three separate blocks.
+
+Exit rule: a skipped Reddit feed is not in `missing` (exit 0). A rate_limited or error feed is (exit 10).
+"""
 
 import json
 import re
@@ -55,18 +58,108 @@ def test_reddit_waits_for_the_limit_only_with_the_flag(web, run):
     assert code == 0 and len(reddit_at) == 3 and reddit_at[1] - reddit_at[0] >= 65 and reddit_at[2] - reddit_at[1] >= 65
 
 
-def test_default_mode_sends_one_reddit_request_and_reports_the_rest_as_missing(web, run, fake_clock):
+def reddit_block(out):
+    return out["data"]["reddit"]
+
+
+def test_default_mode_sends_one_reddit_request_and_skips_the_rest(web, run, fake_clock):
     sources_web(web)
     code, out, _ = run("sentiment", "GME")
-    assert code == 10 and out["ok"] is False and web.count("reddit") == 1
-    assert out["data"]["reddit"]["subs"]["wallstreetbets"]["posts"] == 4
-    assert [m["sub"] for m in out["missing"]] == ["stocks", "options"]
-    assert 60 <= out["missing"][0]["retryInSeconds"] <= 66 and "65 s" in out["missing"][0]["reason"]
+    subs = reddit_block(out)["subs"]
+    assert code == 0 and out["ok"] is True and not out.get("missing")
+    assert web.count("reddit") == 1 and subs["wallstreetbets"]["status"] == "ok" and subs["wallstreetbets"]["posts"] == 4
+    assert [(s, subs[s]["status"], subs[s]["reason"]) for s in ("stocks", "options")] == [
+        ("stocks", "skipped", "limit_window"), ("options", "skipped", "limit_window")]
+    assert 60 <= subs["stocks"]["retryInSeconds"] <= 66
     code, out, _ = run("sentiment", "GME")  # the feed is cached and the limit is closed: no new request
-    assert code == 10 and web.count("reddit") == 1 and out["data"]["reddit"]["subs"]["wallstreetbets"]["cache"]["hit"]
+    assert code == 0 and web.count("reddit") == 1 and reddit_block(out)["subs"]["wallstreetbets"]["cache"]["hit"]
     fake_clock.t += 66
     code, out, _ = run("sentiment", "GME")  # the limit is open again: one more feed
-    assert web.count("reddit") == 2 and [m["sub"] for m in out["missing"]] == ["options"]
+    subs = reddit_block(out)["subs"]
+    assert web.count("reddit") == 2 and [s for s in SUBS if subs[s]["status"] == "skipped"] == ["options"]
+
+
+def test_limit_window_closed_without_cache_skips_all_three_and_exits_0(web, run, fake_clock):
+    sources_web(web)
+    web.calls.clear()
+    run("sentiment", "GME", "--no-cache")  # one Reddit request closes the 65 s window
+    assert web.count("reddit") == 1
+    code, out, _ = run("sentiment", "GME", "--no-cache")
+    block = reddit_block(out)
+    assert code == 0 and out["ok"] is True and web.count("reddit") == 1  # no new Reddit request
+    assert block["status"] == "skipped" and block["counts"] == {"ok": 0, "skipped": 3, "rateLimited": 0, "error": 0}
+    assert {(f["status"], f["reason"]) for f in block["subs"].values()} == {("skipped", "limit_window")}
+    assert all(f["retryInSeconds"] >= 60 for f in block["subs"].values())
+    warning = next(w for w in out["warnings"] if "SKIPPED" in w)
+    assert "wallstreetbets, stocks, options" in warning and "not attempted (limit_window)" in warning
+    assert "--reddit-wait" in warning and not any("RATE_LIMITED" in w for w in out["warnings"])
+
+
+def test_no_reddit_skips_all_three_without_a_request_or_a_cache_read(web, run):
+    sources_web(web)
+    run("sentiment", "GME", "--reddit-wait")  # fills the Reddit cache
+    web.calls.clear()
+    code, out, _ = run("sentiment", "GME", "--no-reddit")
+    block = reddit_block(out)
+    assert code == 0 and out["ok"] is True and web.count("reddit") == 0
+    assert block["status"] == "skipped" and block["counts"]["skipped"] == 3 and block["asOf"] is None
+    assert {(f["status"], f["reason"]) for f in block["subs"].values()} == {("skipped", "not_requested")}
+    assert any("SKIPPED" in w and "not_requested" in w for w in out["warnings"])
+    assert out["data"]["apewisdom"]["found"] is True and out["data"]["stocktwits"] is not None
+
+
+def test_a_429_is_rate_limited_in_missing_and_exit_10(web, run):
+    sources_web(web, reddit_feeds=False)
+    web.add(r"www\.reddit\.com", R(429, "slow down", "text/plain"))
+    code, out, err = run("sentiment", "GME")
+    block = reddit_block(out)
+    assert code == 10 and out["ok"] is False and err is None
+    assert block["status"] == "rate_limited" and block["subs"]["wallstreetbets"]["status"] == "rate_limited"
+    assert "429" in block["subs"]["wallstreetbets"]["reason"]
+    assert [(m["sub"], m["status"]) for m in out["missing"]] == [("wallstreetbets", "rate_limited")]
+    assert block["counts"] == {"ok": 0, "skipped": 2, "rateLimited": 1, "error": 0}
+    assert any("RATE_LIMITED for wallstreetbets" in w and "attempted and refused" in w for w in out["warnings"])
+    assert any("SKIPPED for stocks, options" in w for w in out["warnings"])
+
+
+def test_a_wait_that_does_not_fit_in_the_deadline_is_rate_limited(web, run):
+    sources_web(web)
+    run("sentiment", "GME")  # one Reddit request closes the window
+    code, out, _ = run("sentiment", "GME", "--no-cache", "--reddit-wait", "--timeout", "20")
+    block = reddit_block(out)
+    assert code == 10 and web.count("reddit") == 1
+    assert {(f["status"], f["reason"]) for f in block["subs"].values()} == {("rate_limited", "wait_exceeds_deadline")}
+    assert [m["status"] for m in out["missing"]] == ["rate_limited"] * 3
+    assert any("RATE_LIMITED for wallstreetbets, stocks, options" in w for w in out["warnings"])
+    assert not any("SKIPPED" in w for w in out["warnings"])
+
+
+def test_mixed_one_cached_and_two_skipped_is_partial_and_exit_0(web, run, fake_clock):
+    sources_web(web)
+    run("sentiment", "GME")  # caches wallstreetbets only
+    code, out, _ = run("sentiment", "GME")
+    block = reddit_block(out)
+    assert code == 0 and not out.get("missing")
+    assert block["status"] == "partial" and block["counts"] == {"ok": 1, "skipped": 2, "rateLimited": 0, "error": 0}
+    assert block["subs"]["wallstreetbets"]["status"] == "ok" and block["subs"]["wallstreetbets"]["cache"]["hit"]
+    assert block["cache"]["hit"] is True and block["asOf"] == block["subs"]["wallstreetbets"]["asOf"]
+
+
+def test_a_5xx_is_an_error_feed_in_missing_and_exit_10(web, run):
+    sources_web(web, reddit_feeds=False)
+    web.add(r"www\.reddit\.com", R(503, "down", "text/plain"))
+    code, out, _ = run("sentiment", "GME")
+    block = reddit_block(out)
+    assert code == 10 and out["ok"] is False
+    assert block["status"] == "error" and block["subs"]["wallstreetbets"]["status"] == "error"
+    assert "503" in block["subs"]["wallstreetbets"]["reason"]
+    assert [(m["sub"], m["status"]) for m in out["missing"]] == [("wallstreetbets", "error")]
+    assert block["counts"] == {"ok": 0, "skipped": 2, "rateLimited": 0, "error": 1}
+
+
+def test_no_reddit_with_reddit_wait_is_a_usage_error(web, run):
+    code, out, err = run("sentiment", "GME", "--no-reddit", "--reddit-wait")
+    assert code == 2 and out is None and err["error"] == "usage" and web.calls == []
 
 
 def test_whole_word_match_and_the_stoplist(web, run):

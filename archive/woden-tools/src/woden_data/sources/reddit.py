@@ -9,7 +9,7 @@ from datetime import datetime
 
 from .. import output
 from ..core import CacheInfo, Context
-from ..errors import DataError
+from ..errors import DataError, RateLimited
 from . import rss
 
 SOURCE = "reddit_rss"
@@ -78,39 +78,110 @@ def summarize(text: str, sub: str, pattern: re.Pattern, info: CacheInfo) -> dict
     }
 
 
-def read(ctx: Context, symbol: str, wait: bool) -> tuple[dict, list[str], list[dict]]:
+def fetch_classified(ctx: Context, sub: str) -> tuple[str, CacheInfo] | dict:
+    """Fetch one feed. Return the feed or a failed feed dict (status rate_limited or error).
+
+    The client paces every retry. A retry after a failure needs a 65 s gap, and that often does
+    not fit the deadline, so the client then raises RateLimited whatever the first failure was.
+    A response hook records the real HTTP status, so a 5xx stays `error` and a 429 stays
+    `rate_limited`. A pacing refusal before any request is sent is `rate_limited`.
+    """
+    statuses: list[int] = []
+    hooks = ctx.http.session.hooks["response"]
+    hook = lambda response, *args, **kwargs: statuses.append(response.status_code)  # noqa: E731
+    hooks.append(hook)
+    sent = ctx.http.requests_made
+    try:
+        return fetch(ctx, sub)
+    except RateLimited as error:
+        if statuses and statuses[-1] >= 500:
+            return _feed("error", f"{HOST} not available (HTTP {statuses[-1]})")
+        if not statuses and ctx.http.requests_made > sent:
+            return _feed("error", f"network error or timeout talking to {HOST}")
+        return _feed("rate_limited", f"{HOST} rate limit (HTTP 429)" if statuses and statuses[-1] == 429 else error.reason)
+    except DataError as error:
+        return _feed("error", error.reason)
+    finally:
+        hooks.remove(hook)
+
+
+def _feed(status: str, reason: str, **more) -> dict:
+    return {"status": status, "reason": reason, **more}
+
+
+def _names(subs: dict, status: str) -> str:
+    return ", ".join(sub for sub, feed in subs.items() if feed["status"] == status)
+
+
+def block_status(counts: dict) -> str:
+    """`ok` (all ok), `partial` (some ok), else the worst kind: rate_limited, error, skipped."""
+    if counts["ok"] == sum(counts.values()):
+        return "ok"
+    if counts["ok"]:
+        return "partial"
+    if counts["rateLimited"]:
+        return "rate_limited"
+    return "error" if counts["error"] else "skipped"
+
+
+def read(ctx: Context, symbol: str, wait: bool, skip: bool = False) -> tuple[dict, list[str], list[dict]]:
     """Return (block, warnings, missing).
 
+    Every feed in `subs` has a `status`: ok, skipped (not attempted), rate_limited or error
+    (both attempted). Only rate_limited and error feeds go to `missing`: a skipped feed is what
+    the caller asked for.
+
     Cached feeds are used first. Without `wait`, a feed that is not cached is fetched only when
-    the limit allows a request now. With `wait`, each one waits for its slot (inside the deadline).
+    the limit allows a request now; otherwise it is skipped. With `wait`, each one waits for its
+    slot (inside the deadline). With `skip`, no feed is read and no request is sent.
     """
     dollar_only = symbol in STOPLIST
     warnings: list[str] = []
-    if dollar_only:
+    if dollar_only and not skip:
         warnings.append(f"reddit: {symbol} is a common word; only the ${symbol} form is counted")
     pattern = mention_pattern(symbol, dollar_only)
     subs: dict = {}
-    missing: list[dict] = []
-    feeds = {sub: cached(ctx, sub) for sub in SUBS}
     for sub in SUBS:
-        got = feeds[sub]
+        if skip:
+            subs[sub] = _feed("skipped", "not_requested")
+            continue
+        got = cached(ctx, sub)
         if got is None:
             seconds = ctx.http.wait_needed(HOST)
-            if seconds > 0 and (not wait or seconds >= ctx.deadline.remaining()):
-                reason = f"reddit allows one request per 65 s; the next one is possible in {int(seconds) + 1} s"
-                missing.append({"source": SOURCE, "sub": sub, "reason": reason, "retryInSeconds": int(seconds) + 1})
-                subs[sub] = None
+            if seconds > 0 and not wait:
+                subs[sub] = _feed("skipped", "limit_window", retryInSeconds=int(seconds) + 1)
                 continue
-            try:
-                got = fetch(ctx, sub)
-            except DataError as error:
-                missing.append({"source": SOURCE, "sub": sub, "reason": error.reason})
-                subs[sub] = None
+            if seconds > 0 and seconds >= ctx.deadline.remaining():
+                subs[sub] = _feed("rate_limited", "wait_exceeds_deadline")
                 continue
-        subs[sub] = summarize(got[0], sub, pattern, got[1])
-    present = [v for v in subs.values() if v is not None]
+            got = fetch_classified(ctx, sub)
+            if isinstance(got, dict):
+                subs[sub] = got
+                continue
+        subs[sub] = {"status": "ok", **summarize(got[0], sub, pattern, got[1])}
+
+    counts = {"ok": 0, "skipped": 0, "rateLimited": 0, "error": 0}
+    for feed in subs.values():
+        counts[{"rate_limited": "rateLimited"}.get(feed["status"], feed["status"])] += 1
+    missing = [
+        {"source": SOURCE, "sub": sub, "status": feed["status"], "reason": feed["reason"]}
+        for sub, feed in subs.items()
+        if feed["status"] in ("rate_limited", "error")
+    ]
+    if counts["skipped"]:
+        reasons = sorted({f["reason"] for f in subs.values() if f["status"] == "skipped"})
+        warnings.append(
+            f"reddit SKIPPED for {_names(subs, 'skipped')}: not attempted ({', '.join(reasons)}); "
+            "use --reddit-wait to read them"
+        )
+    if counts["rateLimited"]:
+        warnings.append(f"reddit RATE_LIMITED for {_names(subs, 'rate_limited')}: attempted and refused by the source")
+
+    present = [v for v in subs.values() if v["status"] == "ok"]
     block = {
         "source": SOURCE,
+        "status": block_status(counts),
+        "counts": counts,
         "asOf": min((v["asOf"] for v in present), default=None),
         "symbol": symbol,
         "dollarOnly": dollar_only,
