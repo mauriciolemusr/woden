@@ -394,7 +394,7 @@ Estimates use the 0.4 s E*TRADE round trip from note 22 and the limits in the co
 
 - Commands in this version: `bars`, `technicals`, `scan`. More commands (earnings, fundamentals, news, sentiment, macro, chart) are added as files in `src/woden_data/commands/`. See `docs/woden-data-core.md`.
 - Every command starts, does its job and exits. There is no daemon. The only state is the SQLite file `var/data.sqlite`.
-- The HTTP client sends GET only, over https, to a fixed list of 13 hosts. Any other host raises before a socket opens.
+- The HTTP client sends GET only, over https, to a fixed list of 14 hosts. Any other host raises before a socket opens.
 - Source today: the Yahoo chart endpoint (unofficial). The source name is in every data block (`"source": "yahoo_chart"`). A source can be replaced with one new file and an env setting (see "Source switch").
 
 ```

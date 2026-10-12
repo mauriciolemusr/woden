@@ -51,7 +51,7 @@ text = ctx.http.get(url, expect="text")           # the body as text (CSV, RSS, 
 data = ctx.http.get(url, accept="application/json")  # a different Accept header
 ```
 
-- GET only. https only. The host must be in the table `HOSTS` in `http.py` (13 hosts, each with a policy: user agent kind, `Accept`, minimum gap in seconds). Any other host, a non-GET method, or a redirect to another host raises `HostNotAllowed` before a socket opens.
+- GET only. https only. The host must be in the table `HOSTS` in `http.py` (14 hosts, each with a policy: user agent kind, `Accept`, minimum gap in seconds). Any other host, a non-GET method, or a redirect to another host raises `HostNotAllowed` before a socket opens.
 - To add a host, add one row to `HOSTS`. That is a change of the security model: ask the main first.
 - Pacing is automatic and holds across processes (the last request time per host is in the SQLite file). You do not sleep yourself.
 - Retries are automatic: HTTP 429 or a "too many requests" body: 2 retries with backoff, then `RateLimited` (exit 4). HTTP 5xx: 2 retries, then `Unavailable` (exit 5). Network error or timeout: 1 retry, then `NetworkError` (exit 7). A 200 that is not JSON when you asked for JSON: `SourceError` (exit 6). HTTP 404: `NotFound` (a `SourceError`, exit 6): catch it if 404 has a meaning for you (for example an unknown symbol).
