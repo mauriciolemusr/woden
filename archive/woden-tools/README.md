@@ -1,11 +1,11 @@
 # woden-tools
 
-Read-only tools for the Woden bot. First tool: `woden-etrade`, a read-only E*TRADE command-line client.
+Tools for the Woden bot. First tool: `woden-etrade`, an E*TRADE command-line client. It reads, and it places LIMIT orders in two steps (preview, then place a stored preview).
 
 Second tool: `woden-data`, free market data with no API key (bars, technicals, scan). See the section "woden-data" at the end of this file.
 
 - It reads accounts, balances, positions, quotes, option chains and transactions.
-- It has no code, path or payload for any write call. The HTTP client sends GET only, to a fixed allowlist.
+- Its only write calls are the four order commands (see "Orders"). The HTTP client sends only the (method, path) pairs on a fixed allowlist: every read is GET, and the writes are `POST .../orders/preview`, `POST .../orders/place` and `PUT .../orders/cancel`.
 - Every command starts, does its job and exits. There is no daemon, no database and no background process.
 - No GitHub remote and no push without Mauricio's yes.
 - `login` gets a new access token with a Playwright browser flow and no typed input (see "Login").
@@ -57,6 +57,10 @@ Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` 
 | `straddle SYM --earnings YYYY-MM-DD [--time BMO\|AMC\|unknown]` | quote, `optionexpiredate`, `optionchains` | ATM straddle at the expiry that brackets the earnings date (see "Earnings straddle") |
 | `straddles --from-file PATH [--days N] [--store] [--db PATH]` | same, per row | one snapshot per earnings row; `--store` appends to SQLite |
 | `transactions --account LAST4 [--start D] [--end D] [--max N]` | `/v1/accounts/{key}/transactions` | 50 per page, follows `marker`; `--max` cuts the output and sets `truncated` |
+| `preview --account LAST4 --symbol SYM --type EQ\|OPTN [--right CALL\|PUT --strike N --expiry D] --action A --qty N --limit P --term DAY\|GTC` | `.../orders/preview` (POST) | previews one LIMIT order, places nothing (see "Orders") |
+| `place --preview-id ID` | `.../orders/place` (POST) | places the stored preview, once, no retry (see "Orders") |
+| `orders --account LAST4 [--status S] [--from D --to D] [--symbol SYM]` | `.../orders` | order list with status and fills, all pages |
+| `cancel --account LAST4 --order-id N` | `.../orders/cancel` (PUT) | cancels one order, once, no retry |
 | `renew` | `/oauth/renew_access_token` | resets the 2-hour idle timer |
 | `login [--headed] [--assist] [--mode headless\|hidden\|auto] [--force] [--timeout N] [--browser msedge\|chrome\|chromium] [--debug]` | `/oauth/request_token`, `/oauth/access_token` (or `renew`) | renew first, then a browser login (see "Login") |
 | `status` | none | token state; no network call |
@@ -139,6 +143,10 @@ Defined once, in `src/woden_etrade/config.py`.
 - The command deadline (default 60 s) covers all retries and backoff. A watchdog thread ends the process with exit code 7 if the deadline fails to stop a slow call. The thread is stopped and joined before exit.
 - E*TRADE turns a one-element array into a bare object. All array reads go through `as_list()`.
 - Option symbols keep literal colons in the URL path (`AAPL:2026:10:16:CALL:230`).
+
+## Orders
+
+`preview` asks E*TRADE to price one order and stores the answer in `var/etrade-previews.sqlite`. `place --preview-id ID` sends exactly that stored order, once. There is no one-step path, no market order, no multi-leg order. Equity and single-leg option orders only; price type is always LIMIT; `place` takes a preview id and nothing else; a preview lives 170 s; a `place` that times out marks the preview `unknown` and is never retried. Commands, rules, life cycle and the fields Woden must show Mauricio: `docs/woden-etrade-orders.md`.
 
 ## Earnings straddle
 

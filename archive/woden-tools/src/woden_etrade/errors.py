@@ -45,6 +45,9 @@ class Unavailable(ETradeError):
 class ApiError(ETradeError):
     name = "api_error"
     exit_code = config.EXIT_API_ERROR
+    api_code: int | None = None  # E*TRADE error code, when the reply had one
+    api_message = ""  # E*TRADE error message (scrubbed), when the reply had one
+    ambiguous = False  # True when the server may have acted on the request (5xx, bad 200 body)
 
 
 class NetworkError(ETradeError):

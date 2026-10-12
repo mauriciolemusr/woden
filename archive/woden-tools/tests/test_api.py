@@ -234,11 +234,17 @@ def test_usage_errors_are_json_on_stderr_with_exit_2(run):
         assert code == 2 and out is None and err["error"] == "usage"
 
 
-def test_source_has_no_write_endpoint_words():
+# Modules that may name orders, previews and cancels. Every other module must not.
+ORDER_MODULES = {"orders.py", "previews.py", "http.py", "cli.py", "config.py"}
+
+
+def test_modules_outside_the_order_code_have_no_order_words():
+    """woden_data and every woden_etrade module except the order modules stay free of the words."""
     pattern = re.compile("order|preview|cancel", re.I)
     hits = [
-        f"{path.name}:{n}"
+        f"{path.relative_to(SRC)}:{n}"
         for path in SRC.rglob("*.py")
+        if not (path.parent.name == "woden_etrade" and path.name in ORDER_MODULES)
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if pattern.search(line)
     ]

@@ -99,6 +99,7 @@ class FakeEtrade(HTTPAdapter):
                 "method": request.method,
                 "path": parts.path,
                 "raw_url": request.url,
+                "body": request.body,
                 "query": {k: v[0] for k, v in parse_qs(parts.query).items()},
                 "headers": dict(request.headers),
                 "timeout": kwargs.get("timeout"),
@@ -122,7 +123,9 @@ class FakeEtrade(HTTPAdapter):
 
 
 @pytest.fixture(autouse=True)
-def isolate(monkeypatch):
+def isolate(monkeypatch, tmp_path):
+    # Never touch the real preview store (var/etrade-previews.sqlite) from a test.
+    monkeypatch.setenv("WODEN_ETRADE_PREVIEW_DB", str(tmp_path / "previews.sqlite"))
     store: dict[tuple[str, str], str] = {}
     monkeypatch.setattr(keyring, "get_password", lambda s, n: store.get((s, n)))
     monkeypatch.setattr(keyring, "set_password", lambda s, n, v: store.__setitem__((s, n), v))

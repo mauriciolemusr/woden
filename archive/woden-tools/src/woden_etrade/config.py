@@ -64,3 +64,11 @@ STRADDLE_WIDE_MARKET = 0.25  # warn when (ask - bid) / mid on a leg is above thi
 STRADDLES_DEADLINE = 300.0
 STRADDLES_DEFAULT_DAYS = 14
 SNAPSHOT_DB = "var/etrade-snapshots.sqlite"  # under the repo root; gitignored
+
+# Orders (see orders.py and previews.py).
+MAX_ORDER_QTY = {"OPTN": 10, "EQ": 1000}  # contracts / shares per order; above is a usage error
+PREVIEW_TTL_SECONDS = 170  # E*TRADE keeps a preview id about 3 minutes; stay under
+PREVIEW_DB = "var/etrade-previews.sqlite"  # under the repo root; gitignored
+PREVIEW_DB_ENV = "WODEN_ETRADE_PREVIEW_DB"  # path override, for tests
+ORDER_MAX_DECIMALS = {"OPTN": 2, "EQ": 4}  # decimals allowed in --limit
+ORDER_CHAIN_STRIKES = 7  # strikes asked around --strike to prove the strike exists

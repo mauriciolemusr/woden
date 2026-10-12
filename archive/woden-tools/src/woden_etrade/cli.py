@@ -11,7 +11,19 @@ import os
 import sys
 from datetime import date, datetime
 
-from . import api, browser, clock, config, login, output, procs, snapshots, straddle, tokens
+from . import (
+    api,
+    browser,
+    clock,
+    config,
+    login,
+    orders,
+    output,
+    procs,
+    snapshots,
+    straddle,
+    tokens,
+)
 from .deadline import Deadline, Watchdog
 from .errors import ETradeError, PartialData, UsageError
 from .http import Client
@@ -58,7 +70,7 @@ def _earnings_time(text: str) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = Parser(prog="woden-etrade", description="Read-only E*TRADE tool. JSON output.")
+    parser = Parser(prog="woden-etrade", description="E*TRADE tool. JSON output. Reads, plus limit orders via preview then place.")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
 
     def add(
@@ -121,6 +133,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--end", type=_date, help="YYYY-MM-DD")
     p.add_argument("--max", type=_positive_int, dest="limit", help="stop after N transactions")
     add("renew", "Reset the 2-hour idle timer of the stored token.")
+    p = add(
+        "preview",
+        "Preview one LIMIT order (EQ or single-leg OPTN). Places nothing.",
+        account=True,
+    )
+    p.add_argument("--symbol", required=True)
+    p.add_argument("--type", required=True, choices=orders.TYPES)
+    p.add_argument("--right", choices=orders.RIGHTS, help="OPTN only")
+    p.add_argument("--strike", help="OPTN only")
+    p.add_argument("--expiry", type=_date, help="OPTN only, YYYY-MM-DD")
+    p.add_argument(
+        "--action",
+        required=True,
+        choices=sorted({a for actions in orders.ACTIONS.values() for a in actions}),
+        help="EQ: BUY or SELL. OPTN: BUY_OPEN or SELL_CLOSE",
+    )
+    p.add_argument("--qty", required=True, type=_positive_int)
+    p.add_argument("--limit", required=True, help="limit price, above 0")
+    p.add_argument("--term", required=True, choices=sorted(orders.TERMS))
+    p = add(
+        "place",
+        "Place the order of a stored preview. It takes a preview id and nothing else.",
+    )
+    p.add_argument("--preview-id", required=True, help="the id that `preview` returned")
+    p = add("orders", "List orders with status and fills (all pages).", account=True)
+    p.add_argument("--status", choices=orders.STATUSES)
+    p.add_argument("--from", dest="start", type=_date, help="YYYY-MM-DD, needs --to")
+    p.add_argument("--to", dest="end", type=_date, help="YYYY-MM-DD, needs --from")
+    p.add_argument("--symbol")
+    p = add("cancel", "Cancel one order. Sent once, never retried.", account=True)
+    p.add_argument("--order-id", required=True, type=_positive_int)
     p = sub.add_parser(
         "login",
         help="Get a new access token with a browser login (renew first).",
@@ -242,6 +285,13 @@ def _watchdog(args) -> Watchdog:
             reason=f"timeout after {args.timeout:g} s",
             exit_code=config.EXIT_LOGIN_FAILURE,
         )
+    if args.command in ("place", "cancel"):  # a hard stop mid-call leaves the state unknown
+        what = "place" if args.command == "place" else "cancel"
+        return Watchdog(
+            args.timeout + config.WATCHDOG_GRACE,
+            reason=f"timeout after {args.timeout:g} s; {what} state unknown: "
+            "run `woden-etrade orders` before any new preview",
+        )
     return Watchdog(args.timeout + config.WATCHDOG_GRACE)
 
 
@@ -255,6 +305,25 @@ def _straddles(args, deadline) -> api.Result:
     return _with_client(
         deadline, lambda c: straddle.straddles(c, text, args.days, deadline, save)
     )
+
+
+def _preview(args, deadline) -> api.Result:
+    spec = orders.make_spec(  # every order rule is checked here, before any network call
+        symbol=args.symbol,
+        type=args.type,
+        action=args.action,
+        qty=args.qty,
+        limit=args.limit,
+        term=args.term,
+        right=args.right,
+        strike=args.strike,
+        expiry=args.expiry,
+    )
+    return _on_account(args, deadline, lambda c, acct: orders.preview(c, acct, spec))
+
+
+def _place(args, deadline) -> api.Result:
+    return _with_client(deadline, lambda c: orders.place_stored_preview(c, args.preview_id))
 
 
 HANDLERS = {
@@ -276,6 +345,14 @@ HANDLERS = {
     "transactions": lambda a, d: _on_account(
         a, d, lambda c, acct: api.transactions(c, acct, a.start, a.end, a.limit)
     ),
+    "preview": _preview,
+    "place": _place,
+    "orders": lambda a, d: _on_account(
+        a, d, lambda c, acct: orders.list_orders(c, acct, a.status, a.start, a.end, a.symbol)
+    ),
+    "cancel": lambda a, d: _on_account(
+        a, d, lambda c, acct: orders.cancel_order(c, acct, a.order_id)
+    ),
 }
 
 
@@ -286,6 +363,11 @@ def _validate(args) -> None:
         raise UsageError("--db needs --store")
     if args.command == "transactions" and args.start and args.end and args.start > args.end:
         raise UsageError("--start is after --end")
+    if args.command == "orders":
+        if bool(args.start) != bool(args.end):
+            raise UsageError("--from and --to go together")
+        if args.start and args.start > args.end:
+            raise UsageError("--from is after --to")
 
 
 def main(argv: list[str] | None = None) -> int:
