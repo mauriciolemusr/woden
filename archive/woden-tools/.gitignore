@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 .env
 *.log
+ewin*.json
+screen*.json
+screen*_status.txt
