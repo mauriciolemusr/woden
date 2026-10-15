@@ -8,3 +8,4 @@ __pycache__/
 ewin*.json
 screen*.json
 screen*_status.txt
+workspace/
