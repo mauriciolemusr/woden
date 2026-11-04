@@ -1,6 +1,7 @@
 """The ONLY place in `woden_data` that imports `woden_etrade`. Read only, GET only, no login.
 
 `card` asks one question here: what does E*TRADE give as the next earnings date of a symbol?
+`unusual-options` reads option chains here (expirations and chains, read only).
 The answer is a `Reply`. This module never prints and never holds a secret: the only values
 it returns are a date, a status word and a short safe reason.
 
@@ -11,7 +12,7 @@ Rules:
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import datetime as dt
 from urllib.parse import urlsplit
 
@@ -102,3 +103,50 @@ def next_earning_date(symbol: str, seconds: float) -> Reply:
     except Exception as error:  # a broken import or an odd reply; the message may hold a path or a key name
         return Reply("error", reason=f"E*TRADE check failed ({type(error).__name__})",
                      requests=counter.count if counter else 0, host=host)
+
+
+@dataclass
+class ChainReply:
+    """Option chains of one symbol. `expiries` holds the chains read before any failure."""
+
+    status: str  # "ok", "partial" or "error"
+    expiries: list = field(default_factory=list)  # [{date, expiryType, nearPrice, quoteType, timeStamp, pairs}]
+    reason: str | None = None
+    requests: int = 0
+
+
+def option_chains(symbol: str, expiries: int, max_dte: int | None, today: dt.date, seconds: float) -> ChainReply:
+    """One `expirations` call, then one `chains` call per chosen expiry (the first `expiries` on or after `today`,
+    and within `max_dte` days when it is given). Read only. Never raises: a failure is in the reply."""
+    got: list[dict] = []
+    sent = 0
+    try:
+        from woden_etrade import api
+        from woden_etrade.deadline import Deadline
+        from woden_etrade.errors import ETradeError
+        from woden_etrade.http import Client
+
+        try:
+            with Client(Deadline(max(1.0, seconds))) as client:
+                counter = client.session = _Counting(client.session)
+                listed = api.expirations(client, symbol).data["expirations"]
+                chosen = [e for e in listed if dt.date.fromisoformat(e["date"]) >= today]
+                if max_dte is not None:
+                    chosen = [e for e in chosen if (dt.date.fromisoformat(e["date"]) - today).days <= max_dte]
+                for e in chosen[:expiries]:
+                    chain = api.chains(client, symbol, dt.date.fromisoformat(e["date"])).data
+                    got.append(
+                        {
+                            "date": e["date"], "expiryType": e.get("expiryType"), "nearPrice": chain.get("nearPrice"),
+                            "quoteType": chain.get("quoteType"), "timeStamp": chain.get("timeStamp"),
+                            "pairs": chain.get("pairs") or [],
+                        }
+                    )
+                sent = counter.count
+        except ETradeError as error:
+            return ChainReply("partial" if got else "error", got, error.reason, sent)
+        if not chosen:
+            return ChainReply("error", [], f"E*TRADE lists no expiry for {symbol} in the range asked", sent)
+        return ChainReply("ok", got, None, sent)
+    except Exception as error:  # a broken import or an odd reply; the message may hold a path or a key name
+        return ChainReply("partial" if got else "error", got, f"E*TRADE chain read failed ({type(error).__name__})", sent)
