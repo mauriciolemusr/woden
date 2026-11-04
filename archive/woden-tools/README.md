@@ -419,6 +419,10 @@ uv run woden-data scan --symbols-file watchlist.txt
 
 `unusual-volume` lists the Finviz Unusual Volume symbols with measured values (backup: Yahoo bars for `--symbols`). `news-scan` returns Yahoo search headlines with keyword catalyst labels and ApeWisdom mention counts for symbols you give (backup: Yahoo/Nasdaq RSS). Neither ranks or filters by default. `fundamentals` also returns net income, operating cash flow, capex and free cash flow (TTM). See `docs/woden-data-unusual-volume.md`, `docs/woden-data-news-scan.md`.
 
+### woden-data: unusual-options
+
+`unusual-options --symbols A,B` returns per-contract volume, open interest, vol/OI, IV and delta from the E*TRADE chains (read only, active token needed), with per-expiry call/put totals. It does not pick contracts. See `docs/woden-data-unusual-options.md`.
+
 ### woden-data: scanner (stage 1)
 
 `universe`, `earnings-window` and `screen` rank the optionable market in code, with no model and no key: the symbols that report soon, then a plain score v1 with every input shown. They add one host to the allowlist (`www.nasdaqtrader.com`). See `docs/woden-data-scanner.md`.
