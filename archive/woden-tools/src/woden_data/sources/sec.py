@@ -44,6 +44,12 @@ def _stored(ctx: Context, key: str, ttl: float):
 
 def load_cik(ctx: Context, symbol: str) -> tuple[int | None, CacheInfo]:
     """Return (CIK or None when the symbol is not in the SEC ticker file, cache info)."""
+    mapping, info = load_ticker_map(ctx)
+    return mapping.get(symbol.replace(".", "-")), info
+
+
+def load_ticker_map(ctx: Context) -> tuple[dict[str, int], CacheInfo]:
+    """Return ({TICKER: CIK}, cache info) from the SEC ticker file."""
     key = "sec_tickers_map"
     hit = _stored(ctx, key, TICKERS_TTL)
     if hit is not None:
@@ -60,7 +66,7 @@ def load_cik(ctx: Context, symbol: str) -> tuple[int | None, CacheInfo]:
         fetched = ctx.now()
         ctx.cache.put_response(key, SOURCE, json.dumps(mapping), fetched)
         info = CacheInfo(False, fetched)
-    return mapping.get(symbol.replace(".", "-")), info
+    return mapping, info
 
 
 def _slim_entries(units: dict, unit: str) -> list[dict]:
