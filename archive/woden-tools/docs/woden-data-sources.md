@@ -48,7 +48,9 @@ Rules that hold for all five:
   - `revenueTtm`: built for each of `RevenueFromContractWithCustomerExcludingAssessedTax`, `Revenues`, `SalesRevenueNet` that has a full fiscal year (10-K, 350 to 380 days); the result with the newest period end wins (a tie takes the first name). `basis: "TTM"` = last fiscal year + year-to-date of the newest 10-Q (starts the day after the year end) - the same year-to-date one year earlier (dates within 7 days). `periods` shows the three periods used. If the year-ago value is missing: the fiscal year, `basis: "FY"`, plus a warning. If no 10-Q is newer than the 10-K: the fiscal year, `basis: "FY"` (it is the trailing twelve months).
 - "Latest" is by period end, then filed date. Only `USD` and `shares` units. A warning appears when the filing is older than 200 days.
 - No CIK, no company facts (HTTP 404, as for a fund) or no `us-gaap` block: exit 0, `applicable: false`, a `reason`, all values `null`.
-- Data keys: `symbol, cik, entityName, source, asOf` (newest `filed`), `applicable, reason, cash, debt, sharesOutstanding, revenueTtm, cache` (`tickers` and `facts`).
+- `netIncomeTtm` (`NetIncomeLoss`, else `ProfitLoss`), `operatingCashFlowTtm` (`NetCashProvidedByUsedInOperatingActivities`, else the `...ContinuingOperations` tag) and `capexTtm` (`PaymentsToAcquirePropertyPlantAndEquipment`, else `PaymentsToAcquireProductiveAssets`) use the same TTM rule as `revenueTtm` (same `basis`, `periods`, `periodEnd`, `accession`).
+- `freeCashFlowTtm` = `operatingCashFlowTtm - capexTtm` (`formula` is in the item). It is `null` with a warning when capex is missing or the two values cover different periods. It is never guessed and operating cash flow is never shown as free cash flow.
+- Data keys: `symbol, cik, entityName, source, asOf` (newest `filed`), `applicable, reason, cash, debt, sharesOutstanding, revenueTtm, netIncomeTtm, operatingCashFlowTtm, capexTtm, freeCashFlowTtm, cache` (`tickers` and `facts`).
 
 ## news
 
@@ -94,7 +96,7 @@ Three separate blocks. There is no blended score. Each block has its own `source
 ## Known gaps
 
 - `cdn.cboe.com` redirects to `cdn-api.cboe.com`; both hosts are in the core table (`http.HOSTS`). If CBOE changes the redirect target, `vix` and `vix3m` go to `missing` and `macro` exits 10.
-- `fundamentals` was not run live here (no SEC contact was set). The tests use fictional companies.
+- `fundamentals` live proof (2026-11-03, GILD and AAPL) is in the Woden notes. The tests use fictional companies.
 - ApeWisdom `upvotes` can be 0 for a name that has mentions; the source says so, the tool does not correct it.
 - StockTwits tags only part of the messages: `untagged` is often large. Counts are of the last 30 messages, not of a time window.
 - Reddit counts only the 25 newest posts of each feed. On a busy day that is a short time window (see `oldestPostAt`).

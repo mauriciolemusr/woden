@@ -1,13 +1,15 @@
-"""`fundamentals SYM`: cash, total debt, shares outstanding and revenue (TTM) from SEC filings."""
+"""`fundamentals SYM`: cash, debt, shares, revenue, net income, operating cash flow, capex and free cash flow (TTM) from SEC filings."""
 
 from .. import bardata, output
 from ..core import Context, Result
 from ..sources import sec
 
 NAME = "fundamentals"
-HELP = "Latest cash, total debt, shares outstanding, revenue TTM from SEC company facts."
+HELP = "Latest cash, total debt, shares outstanding, revenue / net income / operating cash flow / capex / free cash flow (TTM) from SEC company facts."
 
-VALUE_FIELDS = ("cash", "debt", "sharesOutstanding", "revenueTtm")
+VALUE_FIELDS = (
+    "cash", "debt", "sharesOutstanding", "revenueTtm", "netIncomeTtm", "operatingCashFlowTtm", "capexTtm", "freeCashFlowTtm",
+)
 
 
 def add_arguments(parser) -> None:

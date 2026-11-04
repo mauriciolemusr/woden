@@ -61,6 +61,30 @@ def test_revenue_ttm_is_fy_plus_ytd_minus_year_ago_ytd(web, run, sec_contact):
     assert rev["periods"]["ytd"]["value"] == 540 and rev["periods"]["priorYtd"]["value"] == 480
 
 
+def test_net_income_and_free_cash_flow_are_ttm_arithmetic(web, run, sec_contact):
+    sec_web(web)
+    _, out, _ = run("fundamentals", "ACME")
+    data = out["data"]
+    assert data["netIncomeTtm"]["value"] == 100 + 70 - 50 == 120 and data["netIncomeTtm"]["concept"] == "us-gaap:NetIncomeLoss"
+    assert data["operatingCashFlowTtm"]["value"] == 300 + 200 - 120 == 380
+    assert data["capexTtm"]["value"] == 60 + 40 - 30 == 70 and data["capexTtm"]["basis"] == "TTM"
+    fcf = data["freeCashFlowTtm"]
+    assert fcf["value"] == 380 - 70 == 310 and fcf["formula"] == "operatingCashFlowTtm - capexTtm"
+    assert fcf["periodEnd"] == "2026-06-30" and fcf["source"] == "sec_companyfacts" and fcf["basis"] == "TTM"
+    assert fcf["concept"].startswith("us-gaap:NetCashProvidedByUsedInOperatingActivities - us-gaap:PaymentsToAcquire")
+    assert not any(w.startswith(("netIncomeTtm", "operatingCashFlowTtm", "capexTtm", "freeCashFlowTtm")) for w in out["warnings"])
+
+
+def test_free_cash_flow_is_null_when_capex_is_missing_or_periods_differ():
+    base = {"periodEnd": "2026-06-30", "basis": "TTM", "value": 10, "filed": "2026-08-05", "form": "10-Q",
+            "accession": "a", "concept": "c"}
+    w: list[str] = []
+    assert sec.build_free_cash_flow(base, None, w) is None and "NOT free cash flow" in w[0]
+    assert sec.build_free_cash_flow(None, base, w) is None
+    assert sec.build_free_cash_flow(base, {**base, "basis": "FY"}, w) is None and "different periods" in w[-1]
+    assert sec.build_free_cash_flow(base, {**base, "value": 4}, w)["value"] == 6
+
+
 def test_revenue_falls_back_to_the_last_year_when_the_ttm_cannot_be_built():
     def row(start, end, val, form):
         return {"start": start, "end": end, "val": val, "accn": "a", "form": form, "filed": end}
@@ -113,10 +137,10 @@ def test_stale_filing_warns_after_200_days(web, run, sec_contact, fake_clock):
     sec_web(web)
     fake_clock.t = 200 * 86400  # 2027-04-28: the 2026-08-05 filings are 266 days old
     _, out, _ = run("fundamentals", "ACME")
-    assert sum("stale data" in w for w in out["warnings"]) == 4
+    assert sum("stale data" in w for w in out["warnings"]) == 8  # 4 old fields + net income, OCF, capex, FCF
     values, warnings = sec.extract(
         {"usGaap": {}, "dei": {}}, date(2026, 10, 10))
-    assert set(values.values()) == {None} and len(warnings) == 4
+    assert set(values.values()) == {None} and len(warnings) == 8
 
 
 def test_a_changed_facts_shape_is_exit_6(web, run, sec_contact):
