@@ -26,9 +26,16 @@ LONG_DEBT_CURRENT = "LongTermDebtCurrent"
 SHORT_DEBT = ("ShortTermBorrowings", "CommercialPaper")
 REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
 SHARES = "EntityCommonStockSharesOutstanding"
+NET_INCOME = ("NetIncomeLoss", "ProfitLoss")
+OPERATING_CASH_FLOW = (
+    "NetCashProvidedByUsedInOperatingActivities",
+    "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+)
+CAPEX = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets")
 
 US_GAAP_NEEDED = (
     *CASH, LONG_DEBT, LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT, *SHORT_DEBT, *REVENUE,
+    *NET_INCOME, *OPERATING_CASH_FLOW, *CAPEX,
 )
 KEEP = ("start", "end", "val", "accn", "form", "filed")
 
@@ -103,7 +110,7 @@ def _slim(raw) -> dict:
 
 def load_facts(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None]:
     """Return (slim facts, cache info). (None, None) when the CIK has no company facts (HTTP 404)."""
-    key = f"sec_facts_slim:{cik:010d}"
+    key = f"sec_facts_slim2:{cik:010d}"
     hit = _stored(ctx, key, FACTS_TTL)
     if hit is not None:
         return json.loads(hit[0]), CacheInfo(True, hit[1])
@@ -256,7 +263,7 @@ def _period(entry: dict) -> dict:
     return {"start": entry["start"], "end": entry["end"], "value": entry["val"], "accession": entry["accn"]}
 
 
-def _revenue(name: str, entries: list[dict]) -> tuple[dict, list[str]] | None:
+def _flow(name: str, entries: list[dict], label: str = "revenueTtm") -> tuple[dict, list[str]] | None:
     built = _ttm(entries)
     if built is None:
         return None
@@ -269,31 +276,69 @@ def _revenue(name: str, entries: list[dict]) -> tuple[dict, list[str]] | None:
     warnings = []
     if basis == "FY?":
         warnings.append(
-            "revenueTtm: the year-ago year-to-date value is missing; showing the last fiscal year (basis FY)"
+            f"{label}: the year-ago year-to-date value is missing; showing the last fiscal year (basis FY)"
         )
     return _item(parts["fy"]["val"], "USD", concept, parts["fy"], basis="FY", periods=periods), warnings
 
 
-def build_revenue(gaap: dict, warnings: list[str]) -> dict | None:
-    """Build the result of each revenue concept. The newest period end wins; a tie goes to the earlier name."""
-    built = [(name, got) for name in REVENUE if (got := _revenue(name, gaap.get(name, []))) is not None]
+def build_flow(gaap: dict, names: tuple, label: str, what: str, warnings: list[str]) -> dict | None:
+    """TTM of a flow concept (income statement or cash flow). The newest period end wins; a tie goes to the earlier name."""
+    built = [(name, got) for name in names if (got := _flow(name, gaap.get(name, []), label)) is not None]
     if not built:
-        warnings.append("revenueTtm: no annual revenue concept in the SEC facts; set to null")
+        warnings.append(f"{label}: no annual {what} concept in the SEC facts; set to null")
         return None
-    name, (item, found) = max(built, key=lambda b: (b[1][0]["periodEnd"], -REVENUE.index(b[0])))
+    name, (item, found) = max(built, key=lambda b: (b[1][0]["periodEnd"], -names.index(b[0])))
     warnings.extend(found)
     return item
 
 
+def build_revenue(gaap: dict, warnings: list[str]) -> dict | None:
+    return build_flow(gaap, REVENUE, "revenueTtm", "revenue", warnings)
+
+
+def build_free_cash_flow(ocf: dict | None, capex: dict | None, warnings: list[str]) -> dict | None:
+    """Operating cash flow minus capex, only when both TTM values cover the same period. Never guessed."""
+    if ocf is None:
+        warnings.append("freeCashFlowTtm: no operating cash flow; set to null")
+        return None
+    if capex is None:
+        warnings.append("freeCashFlowTtm: no capex concept in the SEC facts; set to null (operating cash flow is NOT free cash flow)")
+        return None
+    if ocf["periodEnd"] != capex["periodEnd"] or ocf["basis"] != capex["basis"]:
+        warnings.append(
+            f"freeCashFlowTtm: operating cash flow ({ocf['basis']} to {ocf['periodEnd']}) and capex "
+            f"({capex['basis']} to {capex['periodEnd']}) cover different periods; set to null"
+        )
+        return None
+    return {
+        "value": ocf["value"] - capex["value"],
+        "unit": "USD",
+        "periodEnd": ocf["periodEnd"],
+        "filed": max(ocf["filed"], capex["filed"]),
+        "form": ocf["form"],
+        "accession": ocf["accession"],
+        "concept": f"{ocf['concept']} - {capex['concept']}",
+        "formula": "operatingCashFlowTtm - capexTtm",
+        "basis": ocf["basis"],
+        "source": SOURCE,
+    }
+
+
 def extract(slim: dict, today: date) -> tuple[dict, list[str]]:
-    """Return ({cash, debt, sharesOutstanding, revenueTtm}, warnings) from slim facts."""
+    """Return ({cash, debt, sharesOutstanding, revenueTtm, netIncomeTtm, operatingCashFlowTtm, capexTtm, freeCashFlowTtm}, warnings)."""
     warnings: list[str] = []
     gaap, dei = slim["usGaap"], slim["dei"]
+    ocf = build_flow(gaap, OPERATING_CASH_FLOW, "operatingCashFlowTtm", "operating cash flow", warnings)
+    capex = build_flow(gaap, CAPEX, "capexTtm", "capex", warnings)
     values = {
         "cash": pick_cash(gaap, warnings),
         "debt": build_debt(gaap, warnings),
         "sharesOutstanding": build_shares(dei, warnings),
         "revenueTtm": build_revenue(gaap, warnings),
+        "netIncomeTtm": build_flow(gaap, NET_INCOME, "netIncomeTtm", "net income", warnings),
+        "operatingCashFlowTtm": ocf,
+        "capexTtm": capex,
+        "freeCashFlowTtm": build_free_cash_flow(ocf, capex, warnings),
     }
     for field, item in values.items():
         if item is not None:
