@@ -148,6 +148,7 @@ def web(monkeypatch):
     def make_session():
         session = requests.Session()
         session.mount("https://", adapter)
+        session.mount("http://", adapter)
         return session
 
     monkeypatch.setattr(http, "make_session", make_session)

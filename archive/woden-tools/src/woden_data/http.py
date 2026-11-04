@@ -46,6 +46,7 @@ class HostPolicy:
     retries_rate: int = config.RETRIES_RATE_LIMIT
     retries_server: int = config.RETRIES_SERVER
     retries_network: int = config.RETRIES_NETWORK
+    scheme: str = "https"  # "http" only for a host that has no https (OpenInsider); GET of public pages only
 
 
 # The only hosts this tool can reach. Any other host raises before a socket opens.
@@ -64,6 +65,8 @@ HOSTS: dict[str, HostPolicy] = {
     "cdn-api.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),  # redirect target of cdn.cboe.com
     "home.treasury.gov": HostPolicy("browser", CSV_ACCEPT, 1.0),
     "www.nasdaqtrader.com": HostPolicy("browser", "text/plain, */*", 1.0),
+    "openinsider.com": HostPolicy("browser", "text/html, */*", 1.0, scheme="http"),  # backup for `insiders`; no https
+    "finviz.com": HostPolicy("browser", "text/html, */*", 1.0),  # backup for `insiders`; needs browser UA
 }
 
 _REDIRECTS = (301, 302, 303, 307, 308)
@@ -79,10 +82,11 @@ def check_allowed(method: str, url: str) -> HostPolicy:
     if method != "GET":
         raise HostNotAllowed("only GET requests are allowed")
     parts = urlsplit(url)
-    if parts.scheme != "https":
-        raise HostNotAllowed("only https requests are allowed")
     policy = HOSTS.get((parts.hostname or "").lower())
-    if policy is None or parts.username or parts.password or parts.port not in (None, 443):
+    if parts.scheme not in ("https", "http") or (parts.scheme == "http" and (policy is None or policy.scheme != "http")):
+        raise HostNotAllowed("only https requests are allowed")
+    port_ok = (None, 80) if parts.scheme == "http" else (None, 443)
+    if policy is None or parts.username or parts.password or parts.port not in port_ok:
         raise HostNotAllowed(f"host {parts.hostname or '?'} is not on the allowlist")
     return policy
 
