@@ -423,6 +423,10 @@ uv run woden-data scan --symbols-file watchlist.txt
 
 `unusual-options --symbols A,B` returns per-contract volume, open interest, vol/OI, IV and delta from the E*TRADE chains (read only, active token needed), with per-expiry call/put totals. It does not pick contracts. See `docs/woden-data-unusual-options.md`.
 
+### woden-data: quote (Yahoo crumb)
+
+`quote A,B,C` returns current quote fields for up to 100 symbols from Yahoo v7 (backup: E*TRADE quotes). The HTTP client now handles the Yahoo cookie + crumb (`Client.get_crumbed`), which also unlocks Yahoo quoteSummary and options. Adds host `fc.yahoo.com`. See `docs/woden-data-quote.md`.
+
 ### woden-data: scanner (stage 1)
 
 `universe`, `earnings-window` and `screen` rank the optionable market in code, with no model and no key: the symbols that report soon, then a plain score v1 with every input shown. They add one host to the allowlist (`www.nasdaqtrader.com`). See `docs/woden-data-scanner.md`.

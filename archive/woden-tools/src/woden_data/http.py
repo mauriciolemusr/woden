@@ -33,6 +33,8 @@ BROWSER_UA = (
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
 
+YAHOO_COOKIE_URL = "https://fc.yahoo.com/"
+YAHOO_CRUMB_URL = "https://query1.finance.yahoo.com/v1/test/getcrumb"
 JSON_ACCEPT = "application/json, text/plain, */*"
 FEED_ACCEPT = "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"
 CSV_ACCEPT = "text/csv, text/plain, application/json, */*"
@@ -67,6 +69,7 @@ HOSTS: dict[str, HostPolicy] = {
     "www.nasdaqtrader.com": HostPolicy("browser", "text/plain, */*", 1.0),
     "openinsider.com": HostPolicy("browser", "text/html, */*", 1.0, scheme="http"),  # backup for `insiders`; no https
     "finviz.com": HostPolicy("browser", "text/html, */*", 1.0),  # backup for `insiders`; needs browser UA
+    "fc.yahoo.com": HostPolicy("browser", "*/*", 0.5),  # answers 404 and sets the cookie for the Yahoo crumb
 }
 
 _REDIRECTS = (301, 302, 303, 307, 308)
@@ -111,6 +114,7 @@ class Client:
         self.cache = cache
         self.session = session or make_session()
         self.requests_made = 0  # sockets opened for a request, retries included
+        self._crumb: str | None = None
 
     def close(self) -> None:
         self.session.close()
@@ -236,6 +240,37 @@ class Client:
 
     def get(self, url: str, params: dict | None = None, **kwargs):
         return self.request("GET", url, params, **kwargs)
+
+    # ---- Yahoo cookie + crumb (v7 quote, v10 quoteSummary, v7 options) ------------------
+
+    def yahoo_crumb(self, refresh: bool = False) -> str:
+        """The Yahoo crumb for this session. Two requests once per run: the cookie page, then the crumb.
+
+        The cookie lives in this session only (memory). The crumb is never logged or printed.
+        """
+        if self._crumb and not refresh:
+            return self._crumb
+        if refresh:
+            self.session.cookies.clear()
+        try:
+            self.get(YAHOO_COOKIE_URL, expect="text")
+        except NotFound:
+            pass  # fc.yahoo.com answers 404 on purpose; its Set-Cookie header is what we need
+        crumb = self.get(YAHOO_CRUMB_URL, expect="text").strip()
+        if not crumb or len(crumb) > 40 or re.search(r"[\s<>{}]", crumb):
+            raise SourceError("Yahoo crumb reply has a different shape")
+        self._crumb = crumb
+        return crumb
+
+    def get_crumbed(self, url: str, params: dict | None = None, **kwargs):
+        """GET with the Yahoo crumb. One refresh and one retry when Yahoo answers 401 or 403."""
+        for attempt in (0, 1):
+            crumb = self.yahoo_crumb(refresh=attempt == 1)
+            try:
+                return self.get(url, {**(params or {}), "crumb": crumb}, **kwargs)
+            except SourceError as error:
+                if attempt == 1 or isinstance(error, NotFound) or not re.search(r"HTTP 40[13]", error.reason):
+                    raise
 
 
 def _retry_after(resp: requests.Response) -> float:
