@@ -150,3 +150,32 @@ def option_chains(symbol: str, expiries: int, max_dte: int | None, today: dt.dat
         return ChainReply("ok", got, None, sent)
     except Exception as error:  # a broken import or an odd reply; the message may hold a path or a key name
         return ChainReply("partial" if got else "error", got, f"E*TRADE chain read failed ({type(error).__name__})", sent)
+
+
+@dataclass
+class QuotesReply:
+    status: str  # "ok" or "error"
+    quotes: list = field(default_factory=list)  # E*TRADE quote items as sent
+    reason: str | None = None
+    requests: int = 0
+
+
+def stock_quotes(symbols: list[str], seconds: float) -> QuotesReply:
+    """One `quotes` call for up to 25 symbols. Read only. Never raises: a failure is in the reply."""
+    counter = None
+    try:
+        from woden_etrade import api
+        from woden_etrade.deadline import Deadline
+        from woden_etrade.errors import ETradeError
+        from woden_etrade.http import Client
+
+        try:
+            with Client(Deadline(max(1.0, seconds))) as client:
+                counter = client.session = _Counting(client.session)
+                result = api.quotes(client, symbols)
+        except ETradeError as error:
+            return QuotesReply("error", [], error.reason, counter.count if counter else 0)
+        quotes = result.data.get("quotes") if isinstance(result.data, dict) else None
+        return QuotesReply("ok", quotes or [], None, counter.count)
+    except Exception as error:  # a broken import or an odd reply; the message may hold a path or a key name
+        return QuotesReply("error", [], f"E*TRADE quote read failed ({type(error).__name__})", counter.count if counter else 0)
