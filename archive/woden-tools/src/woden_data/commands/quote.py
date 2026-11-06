@@ -3,13 +3,16 @@
 Primary: Yahoo v7 quote (cookie + crumb handled by the client). Named backup when it fails: E*TRADE quotes
 (read only, needs an ACTIVE token), with fewer fields. `relativeVolume3m` = volume / avgVolume3m is the only
 computed value. No ranking, no filter.
+
+`--force-fallback` skips Yahoo and reads E*TRADE only. If E*TRADE gives no row, the command fails (exit non-zero);
+it never falls back to Yahoo under this flag.
 """
 
 from pathlib import Path
 
 from .. import bardata, etrade_bridge, output
 from ..core import Context, Result
-from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
+from ..errors import ConfigError, DataError, DeadlineExceeded, Unavailable, UsageError
 from ..sources import yahoo_quote
 
 NAME = "quote"
@@ -22,6 +25,7 @@ ETRADE_BATCH = 25
 def add_arguments(parser) -> None:
     parser.add_argument("symbols", nargs="*", metavar="A,B,C", help="symbols, space or comma separated (at most %d)" % yahoo_quote.MAX_SYMBOLS)
     parser.add_argument("--symbols-file", metavar="PATH", help="text file, one symbol per line; # comments skipped")
+    parser.add_argument("--force-fallback", action="store_true", help="skip Yahoo; use the E*TRADE quotes backup (read only; fewer fields)")
 
 
 def _symbols(args) -> list[str]:
@@ -86,7 +90,10 @@ def run(args, ctx: Context) -> Result:
     symbols = _symbols(args)
     warnings: list[str] = []
     fallback = None
+    forced = bool(getattr(args, "force_fallback", False))
     try:
+        if forced:
+            raise Unavailable("forced by --force-fallback")
         raw = yahoo_quote.check(ctx.http.get_crumbed(yahoo_quote.URL, yahoo_quote.params(symbols)))
         source = yahoo_quote.SOURCE
         rows = [yahoo_quote.row(r) for r in raw]
@@ -95,12 +102,19 @@ def run(args, ctx: Context) -> Result:
     except DataError as primary:
         rows, why = _etrade_backup(symbols, max(5.0, ctx.deadline.remaining() - 2))
         if not rows:
+            if forced:
+                raise Unavailable(f"--force-fallback: backup source {ETRADE_SOURCE} gave no rows ({why or 'empty reply'})") from None
             raise
         fallback = {"from": yahoo_quote.SOURCE, "reason": primary.reason, "to": ETRADE_SOURCE, "backupReason": why or None}
         source = ETRADE_SOURCE
-        warnings.append(
-            f"PRIMARY FAILED ({primary.reason}); data comes from backup source {ETRADE_SOURCE} (fewer fields; null = not provided)"
-        )
+        if forced:
+            warnings.append(
+                f"PRIMARY {yahoo_quote.SOURCE} skipped (--force-fallback); data comes from backup source {ETRADE_SOURCE} (fewer fields; null = not provided)"
+            )
+        else:
+            warnings.append(
+                f"PRIMARY FAILED ({primary.reason}); data comes from backup source {ETRADE_SOURCE} (fewer fields; null = not provided)"
+            )
     as_of = output.as_of()
     for r in rows:
         _with_ratio(r)

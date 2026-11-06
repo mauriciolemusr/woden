@@ -3,14 +3,18 @@
 Any range works in one call (up to 800 weekdays). The source takes one day per request, so the
 command loops over the weekdays and stitches the rows. A day that fails goes to `missing`; the
 other days still come back.
+
+`--force-fallback` skips Nasdaq and asks E*TRADE (read only, ACTIVE token) for the next earnings date of each symbol
+in --symbols. The backup gives a date only: no BMO/AMC, no estimate. It needs --symbols; without them it fails
+with "no backup source". Rows outside the range go to `notInRange`.
 """
 
 import argparse
 from datetime import date, timedelta
 
-from .. import bardata, clock, output
+from .. import bardata, clock, etrade_bridge, output
 from ..core import Context, Result
-from ..errors import DeadlineExceeded, UsageError
+from ..errors import DeadlineExceeded, Unavailable, UsageError
 from ..sources import nasdaq
 from ..sources._util import attempt, raise_if_all_failed
 
@@ -70,6 +74,7 @@ def add_arguments(parser) -> None:
         f"The deadline grows with the range ({SECONDS_PER_DAY:g} s per weekday + {BASE_SECONDS:g} s)",
     )
     parser.add_argument("--symbols", metavar="A,B,...", help="keep only these symbols (their history over the range)")
+    parser.add_argument("--force-fallback", action="store_true", help="skip Nasdaq; ask E*TRADE for the next earnings date of each --symbols (needs --symbols)")
 
 
 def _day(text: str | None, flag: str):
@@ -94,6 +99,48 @@ def _missing(day: date, status: str, reason: str) -> dict:
     return {"date": day.isoformat(), "source": nasdaq.SOURCE, "status": status, "reason": reason}
 
 
+ETRADE_SOURCE = "etrade_quotes"
+
+
+def _etrade_backup(ctx: Context, wanted: list[str] | None, start: date, end: date) -> Result:
+    if not wanted:
+        raise UsageError("no backup source without --symbols: the backup is E*TRADE, one next-earnings-date lookup per symbol")
+    state = etrade_bridge.token_state()
+    if state != etrade_bridge.ACTIVE:
+        raise Unavailable(f"no backup source: the E*TRADE token is {state}; this tool never logs in")
+    rows, not_in_range, missing, requests = [], [], [], 0
+    for symbol in wanted:
+        left = ctx.deadline.remaining()
+        if left < DEADLINE_MARGIN:
+            missing.append({"symbol": symbol, "source": ETRADE_SOURCE, "status": "deadline", "reason": "not requested: the command deadline was near"})
+            continue
+        reply = etrade_bridge.next_earning_date(symbol, left - 1)
+        requests += reply.requests
+        if reply.status != "ok" or reply.date is None:
+            missing.append({"symbol": symbol, "source": ETRADE_SOURCE, "status": "error", "reason": reply.reason or "E*TRADE has no next earnings date"})
+        elif not start <= reply.date <= end:
+            not_in_range.append(symbol)
+        else:
+            rows.append({
+                "symbol": symbol, "name": None, "date": reply.date.isoformat(), "time": None, "epsEstimate": None,
+                "numEstimates": None, "lastYearEps": None, "fiscalQuarter": None, "marketCap": None, "source": ETRADE_SOURCE,
+            })
+    if not rows and not not_in_range:
+        raise Unavailable("no backup source gave a date: " + "; ".join(f"{m['symbol']}: {m['reason']}" for m in missing))
+    rows.sort(key=lambda r: r["date"])
+    stamp = output.iso_ny(ctx.now())
+    warnings = [
+        f"PRIMARY {nasdaq.SOURCE} skipped (--force-fallback); dates come from backup source {ETRADE_SOURCE} "
+        "(next earnings date only: time, estimates and fiscal quarter are null)"
+    ]
+    data = {
+        "source": ETRADE_SOURCE, "fallback": {"from": nasdaq.SOURCE, "reason": "forced by --force-fallback", "to": ETRADE_SOURCE},
+        "asOf": stamp, "from": start.isoformat(), "to": end.isoformat(), "symbols": wanted, "count": len(rows), "rows": rows,
+        "notInRange": not_in_range, "requests": requests,
+    }
+    return Result(data, warnings, missing)
+
+
 def run(args, ctx: Context) -> Result:
     began = ctx.clock.monotonic()
     requests_before = getattr(ctx.http, "requests_made", 0)
@@ -103,6 +150,8 @@ def run(args, ctx: Context) -> Result:
     wanted = _symbols(args.symbols)
     if end < start:
         raise UsageError("--from is after --to")
+    if getattr(args, "force_fallback", False):
+        return _etrade_backup(ctx, wanted, start, end)
     count = weekday_count(start, end)
     if count > MAX_WEEKDAYS:
         raise UsageError(f"the range has {count} weekdays; the limit is {MAX_WEEKDAYS}")

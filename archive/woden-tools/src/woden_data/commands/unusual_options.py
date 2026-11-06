@@ -5,6 +5,7 @@ It does not pick "unusual" contracts. It gives volume, open interest, `volOiRati
 for every contract of the expiries asked, plus per-expiry call/put totals. Optional flags --min-volume and
 --min-ratio cut the contract rows (never the totals). `--summary-only` returns totals only.
 IV history is raw rows from a local `iv_history` table when --iv-history-db is given.
+`--force-fallback` has no backup to use: E*TRADE is the only option-chain source. The command fails with "no backup source".
 """
 
 import argparse
@@ -56,6 +57,7 @@ def add_arguments(parser) -> None:
     parser.add_argument("--min-volume", type=_bounded(0, 10**9), help="contract rows: keep volume of at least N")
     parser.add_argument("--min-ratio", type=_nonneg, help="contract rows: keep volume / open interest of at least X (rows with zero open interest are dropped)")
     parser.add_argument("--summary-only", action="store_true", help="return per-expiry totals and ATM IV, no contract rows")
+    parser.add_argument("--force-fallback", action="store_true", help="has no backup source: fails with an error (E*TRADE is the only chain source)")
     parser.add_argument("--iv-history-db", metavar="PATH", help="SQLite file with table iv_history: add its raw rows per symbol")
 
 
@@ -180,6 +182,8 @@ def iv_history(path: str, symbol: str) -> dict:
 
 def run(args, ctx: Context) -> Result:
     symbols = _symbols(args)
+    if getattr(args, "force_fallback", False):
+        raise Unavailable(f"no backup source: {SOURCE} is the only option-chain source, so --force-fallback has nothing to use")
     state = etrade_bridge.token_state()
     if state != etrade_bridge.ACTIVE:
         raise Unavailable(f"E*TRADE token is {state}; this tool never logs in. Run woden-etrade login or renew, then retry")

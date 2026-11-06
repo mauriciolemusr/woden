@@ -2,6 +2,7 @@
 
 Primary source: SEC daily index + current Atom feed + the Form 4 XML of each filing.
 Backups, used only when the primary fails and always named in the output: OpenInsider, then Finviz.
+`--force-fallback` skips the SEC read and goes straight to those backups (OpenInsider, then Finviz).
 Filters are optional flags: --code, --min-value, --symbol. Without a flag, no row is dropped.
 Scope: filings whose issuer has no ticker in the SEC ticker file are not parsed unless
 --include-unlisted is given. The count of skipped filings is in `coverage`.
@@ -77,6 +78,7 @@ def add_arguments(parser) -> None:
     parser.add_argument("--min-value", type=_money, help="keep only rows with a value of at least this many dollars (rows without a value are dropped)")
     parser.add_argument("--symbol", action="append", help="keep only these issuer symbols (repeat or comma list); also narrows the SEC fetch")
     parser.add_argument("--include-unlisted", action="store_true", help="also parse filings whose issuer has no ticker in the SEC ticker file")
+    parser.add_argument("--force-fallback", action="store_true", help="skip SEC Form 4; use the backups (OpenInsider, then Finviz)")
     parser.add_argument("--store-db", metavar="PATH", help="also write the SEC rows (unfiltered) to table insider_filings in this SQLite file")
 
 
@@ -270,8 +272,11 @@ def run(args, ctx: Context) -> Result:
     source = form4.SOURCE
     as_of_by_source: dict[str, str | None] = {}
     store = None
+    forced = bool(getattr(args, "force_fallback", False))
 
     try:
+        if forced:
+            raise SourceError("forced by --force-fallback")
         got = collect_sec(ctx, today, args.days, symbols, args.include_unlisted, warnings)
         rows = got["rows"]
         coverage = got["coverage"]
@@ -315,11 +320,14 @@ def run(args, ctx: Context) -> Result:
             as_of_by_source[name] = stamp
             break
         if rows is None:
+            if forced:
+                raise SourceError("--force-fallback: both backups failed: " + "; ".join(f"{t['source']}: {t['reason']}" for t in fallback["tried"]))
             raise primary
         cutoff = start.isoformat()
         rows = [r for r in rows if not r.get("filedAt") or r["filedAt"][:10] >= cutoff]
+        why = f"PRIMARY {form4.SOURCE} skipped (--force-fallback)" if forced else f"PRIMARY FAILED ({primary.reason})"
         warnings.append(
-            f"PRIMARY FAILED ({primary.reason}); data comes from backup source {source}. "
+            f"{why}; data comes from backup source {source}. "
             + ("It lists purchases and sales only (codes P and S), not grants or exercises." if source == openinsider.SOURCE
                else "It lists buys and sales only (P and S) with no SEC transaction code, no accession line numbers.")
         )

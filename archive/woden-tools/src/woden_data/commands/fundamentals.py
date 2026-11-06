@@ -1,4 +1,8 @@
-"""`fundamentals SYM`: cash, debt, shares, revenue, net income, operating cash flow, capex, free cash flow (TTM) from SEC filings, and forward P/E from Yahoo."""
+"""`fundamentals SYM`: cash, debt, shares, revenue, net income, operating cash flow, capex, free cash flow (TTM) from SEC filings, and forward P/E from Yahoo.
+
+`--force-fallback` makes no network call. It reads the cached SEC facts of any age (named backup), marks the result `stale`,
+and sets forwardPe to null (Yahoo has no backup). With no cached facts it fails with "no backup source".
+"""
 
 from datetime import datetime
 
@@ -21,6 +25,7 @@ FORWARD_PE_STALE_DAYS = 5
 
 def add_arguments(parser) -> None:
     parser.add_argument("symbol", metavar="SYM")
+    parser.add_argument("--force-fallback", action="store_true", help="skip the live SEC / Yahoo reads; use the cached SEC facts of any age (labelled stale)")
 
 
 def _result(symbol, cik, applicable, reason, values, name, as_of, caches, warnings, forward_pe=None, extra=None) -> Result:
@@ -38,6 +43,16 @@ def _result(symbol, cik, applicable, reason, values, name, as_of, caches, warnin
         "cache": caches,
     }
     return Result(data, warnings)
+
+
+def _forced(forced: bool, caches: dict) -> dict:
+    if not forced:
+        return {}
+    facts = caches.get("facts") or caches["tickers"]
+    return {
+        "stale": True,
+        "fallback": {"from": f"{sec.SOURCE} (live)", "reason": "forced by --force-fallback", "to": f"{sec.SOURCE} (cache)", "cachedAt": facts["fetchedAt"]},
+    }
 
 
 def forward_pe(ctx: Context, symbol: str, today, warnings: list[str]) -> dict | None:
@@ -65,31 +80,42 @@ def forward_pe(ctx: Context, symbol: str, today, warnings: list[str]) -> dict | 
 
 def run(args, ctx: Context) -> Result:
     symbol = bardata.check_symbol(args.symbol)
-    sec.config_check()
+    forced = bool(getattr(args, "force_fallback", False))
+    if not forced:
+        sec.config_check()
     today = ctx.now().astimezone(output.NY).date()
-    cik, tickers_info = sec.load_cik(ctx, symbol)
+    cik, tickers_info = sec.cached_cik(ctx, symbol) if forced else sec.load_cik(ctx, symbol)
     caches = {"tickers": tickers_info.to_dict(), "facts": None}
     day = today.isoformat()
+    note = []  # forced-fallback warning, put first in every result below
+    if forced:
+        note = [f"PRIMARY {sec.SOURCE} (live) skipped (--force-fallback); values come from backup source local cache of {sec.SOURCE}, STALE"]
     if cik is None:
         reason = "symbol is not in the SEC ticker file (unknown symbol, or a fund or other non-registrant)"
-        return _result(symbol, None, False, reason, None, None, day, caches, [])
-    slim, facts_info, merged = sec.load_company(ctx, cik)
+        return _result(symbol, None, False, reason, None, None, day, caches, note, extra=_forced(forced, caches))
+    slim, facts_info, merged = sec.cached_company(ctx, cik) if forced else sec.load_company(ctx, cik)
     reason = sec.not_applicable_reason(slim)
     if reason is not None:
         name = slim.get("entityName") if slim else None
-        return _result(symbol, cik, False, reason, None, name, day, caches, [])
+        return _result(symbol, cik, False, reason, None, name, day, caches, note, extra=_forced(forced, caches))
     caches["facts"] = facts_info.to_dict()
     values, warnings = sec.extract(slim, today)
+    warnings = note + warnings
     reason = sec.foreign_without_values_reason(slim, values)
     if reason is not None:
-        return _result(symbol, cik, False, reason, None, slim.get("entityName"), day, caches, warnings)
+        return _result(symbol, cik, False, reason, None, slim.get("entityName"), day, caches, warnings, extra=_forced(forced, caches))
     if merged:
         warnings.append(f"facts of the predecessor CIK {', '.join(str(c) for c in merged)} are joined with CIK {cik}")
-    pe = forward_pe(ctx, symbol, today, warnings)
+    if forced:
+        pe = None
+        warnings.append("forwardPe: Yahoo has no backup source; set to null under --force-fallback")
+    else:
+        pe = forward_pe(ctx, symbol, today, warnings)
     filed = [v["filed"] for v in values.values() if v is not None]
     as_of = max(filed) if filed else day
     extra = {
         "taxonomy": "ifrs-full" if sec.is_foreign(slim) else "us-gaap",
         "predecessorCiks": merged,
+        **_forced(forced, caches),
     }
     return _result(symbol, cik, True, None, values, slim.get("entityName"), as_of, caches, warnings, pe, extra)
