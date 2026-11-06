@@ -113,7 +113,7 @@ def test_forced_bad_path_job_is_named_and_streaks(cron):
     assert lines[2] == "**Failing jobs**"  # format_check: a bold section heading before the first bullet
 
 
-def test_single_failure_is_no_change_for_alert_and_streak_resets(cron):
+def test_single_failure_is_silent_for_alert_and_streak_resets(cron):
     healthy(cron)
     cron.run("badpath00001", "11-04", status="failed", error="Script exited with code 1")
     cron.run("badpath00001", "11-05", out=script_out("fine"))  # recovered
@@ -121,7 +121,10 @@ def test_single_failure_is_no_change_for_alert_and_streak_resets(cron):
     p, out = run_jh(cron)
     assert "woden-data-backup (x1)" in p.stdout and "woden-bad-path-test" not in p.stdout
     a, _ = run_jh(cron, "--alert")
-    assert a.stdout.strip() == "NO_CHANGE"
+    assert a.stdout.strip() == "[SILENT]"  # Hermes suppresses only [SILENT]; NO_CHANGE would be sent
+    fc = subprocess.run([sys.executable, "-I", str(need("format_check.py"))], input=a.stdout, capture_output=True,
+                        text=True, encoding="utf-8", timeout=30)
+    assert fc.returncode == 0 and "[SILENT]" in fc.stdout  # healthy --alert output passes format_check as silent
     q, _ = run_jh(cron, "--alert", "--quiet")
     assert q.returncode == 0 and q.stdout == ""  # cron wrapper job_health_alert.py: empty stdout = silent
     j = json.loads(out.read_text(encoding="utf-8"))["jobs"]
