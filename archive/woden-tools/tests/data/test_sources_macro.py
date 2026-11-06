@@ -106,6 +106,30 @@ def test_primary_down_uses_cboe_history_as_prior_close_when_the_market_is_closed
     assert data["vix9d"]["close"] == 13.5 and data["vix3m"]["close"] == 17.77
 
 
+def test_force_fallback_reads_cboe_without_calling_yahoo(web, run, cboe_redirect_host):
+    """acc7 item 7: --force-fallback skips Yahoo on purpose and reads the CBOE files (prior close)."""
+    cboe_routes(web)
+    cboe_vix9d(web)
+    treasury(web)
+    code, out, _ = run("macro", "--force-fallback")
+    assert code == 0 and out["ok"] is True and not out.get("missing")
+    assert any(w.startswith("FORCED FALLBACK") and "cboe_vix_history" in w for w in out["warnings"])
+    data = out["data"]
+    assert (data["vix"]["close"], data["vix"]["source"], data["vix"]["basis"]) == (14.84, "cboe_vix_history", "prior_close")
+    assert data["vix9d"]["close"] == 13.5 and data["vix3m"]["close"] == 17.77
+    assert data["vixRegime"]["basis"] == "prior_close" and data["vixRegime"]["source"] == "cboe_vix_history"
+    assert web.count(QUOTE) == 0 and web.count(CRUMB) == 0  # Yahoo was never called
+
+
+def test_force_fallback_in_session_is_still_exit_0_and_never_says_live(web, run, cboe_redirect_host, fake_clock):
+    fake_clock.t = MONDAY_10_00
+    cboe_routes(web)
+    cboe_vix9d(web)
+    treasury(web)
+    code, out, _ = run("macro", "--force-fallback")
+    assert code == 0 and out["data"]["vix"]["basis"] == "prior_close"
+
+
 def test_primary_down_in_session_fails_loud_even_with_the_backup(web, run, cboe_redirect_host, fake_clock):
     fake_clock.t = MONDAY_10_00
     yahoo_crumb(web)
