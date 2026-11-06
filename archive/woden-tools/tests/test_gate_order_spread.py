@@ -53,7 +53,8 @@ def _setup(tmp_path, go):
     now = time.time()
     day = go.g.now().date().isoformat()
     (root / "workspace" / "governance" / "gate-log.jsonl").write_text(
-        json.dumps({"gate": "pitch", "sym": "TEST", "result": "PASS", "epoch": now, "token": "t"}) + "\n")
+        json.dumps({"gate": "pitch", "sym": "TEST", "result": "PASS", "epoch": now, "token": "t",
+                    "vehicle": {"type": "EQ", "qty": 1, "limit": 10.05}}) + "\n")  # a PASS carries its vehicle (2026-11-06)
     (root / "fleet" / "decisions.md").write_text(
         '- %s 09:00 | TEST | Owner: "yes buy it" | Meaning: approved\n' % day)
     return root
