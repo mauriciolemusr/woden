@@ -125,3 +125,21 @@ def test_earnings_asks_etrade_per_symbol_and_skips_nasdaq(web, run, monkeypatch)
     assert data["notInRange"] == ["KO"] and data["source"] == "etrade_quotes"
     code, out, err = run("earnings", "--force-fallback")
     assert code == 2 and out is None and "no backup source" in err["reason"] and web.calls == []
+
+
+def test_fundamentals_reads_only_the_stored_sec_facts_and_says_stale(web, run, sec_contact, fake_clock):
+    from .test_sources_fundamentals import sec_web
+
+    code, out, err = run("fundamentals", "ACME", "--force-fallback")  # empty cache: nothing to fall back on
+    assert code == 5 and out is None and "no backup source" in err["reason"] and web.calls == []
+    sec_web(web)
+    assert run("fundamentals", "ACME")[0] == 0  # fills the SEC cache
+    web.calls.clear()
+    fake_clock.t += 30 * DAY
+    code, out, _ = run("fundamentals", "ACME", "--force-fallback")
+    assert code == 0 and web.calls == []
+    data = out["data"]
+    named(out, "sec_companyfacts", "local cache")
+    assert data["stale"] is True and data["cacheAgeDays"] >= 30 and data["fallback"]["to"] == "local_cache"
+    assert data["cash"]["value"] == 500 and data["forwardPe"] is None
+    assert any(w.startswith("forwardPe: PRIMARY yahoo_quote skipped") for w in out["warnings"])

@@ -5,7 +5,7 @@ It uses the Python standard library only. It adds no dependency. The `mcp` SDK i
 
 ## What it does
 
-- It exposes 8 read tools. The limit is 9. Each tool has `readOnlyHint: true`.
+- It exposes 9 read tools. The limit is 9 (no free slot left). Each tool has `readOnlyHint: true`.
 - Each tool runs an existing read command as a subprocess, or reads one state file.
 - The result keeps `source`, `asOf` and `stale` from the command. File tools add `ageSec`, `maxAgeSec` and `stale`.
 - A non-zero exit, a timeout, empty output or non-JSON output returns an MCP **error result** (`isError: true`).
@@ -23,10 +23,11 @@ It uses the Python standard library only. It adds no dependency. The `mcp` SDK i
 | `company_news` | `woden-data company-news SYM` | `symbol`, `days` 1-30, `limit` 1-200 |
 | `sec_filings` | `woden-data sec-filings` (never `--store-db`, never `--workspace`) | `symbols`, `days` 1-90, `form4_codes` |
 | `econ_calendar` | `woden-data econ-calendar` | `from`, `to` (YYYY-MM-DD) |
+| `bottom_pack` | `woden-data bottom-pack` (never `--record`, `--force-record`, `--refresh-breadth`, `--db`) | none |
 | `brief` | reads `workspace/state/brief.md`. `stale` after 24 h | none |
 | `register_active` | `memory_register.py list-active --json` | `sym` |
 
-`bottom_pack` is not in `dev`. Add it when it merges (one handler, one `Tool` row).
+`bottom_pack` takes 4 s with a warm cache and 10 s with an empty one. Exit 10 (a partial row set) is NOT an error: the body has `ok: false`, `error: partial_data`, `missing`, `warnings`, and the rows that worked.
 
 Arguments are checked before any command starts. Symbols match `^[A-Za-z][A-Za-z0-9.\-]{0,9}$`. A flag cannot get through.
 Unknown arguments are an error. Commands run without a shell.
@@ -65,7 +66,7 @@ mcp_servers:
     idle_timeout_seconds: 1800
     supports_parallel_tool_calls: true
     tools:
-      include: [portfolio_state, macro, quote, company_news, sec_filings, econ_calendar, brief, register_active]
+      include: [portfolio_state, macro, quote, company_news, sec_filings, econ_calendar, bottom_pack, brief, register_active]
       resources: false
       prompts: false
 ```
