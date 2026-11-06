@@ -121,6 +121,8 @@ def test_single_failure_is_no_change_for_alert_and_streak_resets(cron):
     assert "woden-data-backup (x1)" in p.stdout and "woden-bad-path-test" not in p.stdout
     a, _ = run_jh(cron, "--alert")
     assert a.stdout.strip() == "NO_CHANGE"
+    q, _ = run_jh(cron, "--alert", "--quiet")
+    assert q.returncode == 0 and q.stdout == ""  # cron wrapper job_health_alert.py: empty stdout = silent
     j = json.loads(out.read_text(encoding="utf-8"))["jobs"]
     assert j["woden-bad-path-test"]["streak"] == 0 and j["woden-data-backup"]["reason"].startswith("TIMEOUT")
 
