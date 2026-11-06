@@ -142,6 +142,7 @@ def test_missing_debt_is_null_with_a_warning_and_concepts_fall_back(web, run, se
     assert code == 0 and data["debt"] is None  # never 0
     assert any(w.startswith("debt:") for w in out["warnings"])
     assert data["cash"]["concept"].endswith("CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+    assert any(w.startswith("cash: the value includes restricted cash") for w in out["warnings"])
     assert data["revenueTtm"]["concept"] == "us-gaap:Revenues" and data["revenueTtm"]["basis"] == "FY"
 
 

@@ -36,6 +36,8 @@ LONG_DEBT_NONCURRENT = "LongTermDebtNoncurrent"
 LONG_DEBT_CURRENT = "LongTermDebtCurrent"
 LONG_DEBT_LEASE = "LongTermDebtAndCapitalLeaseObligations"  # XOM tags its long-term debt with this
 DEBT_CURRENT = "DebtCurrent"
+LONG_DEBT_ALL = "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"  # CVX
+LONG_NOTES = "LongTermNotesPayable"  # GME
 SHORT_DEBT = ("ShortTermBorrowings", "CommercialPaper")
 REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
 SHARES = "EntityCommonStockSharesOutstanding"
@@ -47,7 +49,9 @@ OPERATING_CASH_FLOW = (
 CAPEX = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets")
 
 # Debt recipes: (concepts that add up). The recipe whose newest period end is latest wins; a tie goes to the earlier recipe.
-DEBT_RECIPES = ((LONG_DEBT,), (LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT), (LONG_DEBT_LEASE, DEBT_CURRENT))
+DEBT_RECIPES = (
+    (LONG_DEBT,), (LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT), (LONG_DEBT_LEASE, DEBT_CURRENT), (LONG_DEBT_ALL,), (LONG_NOTES,),
+)
 
 IFRS = "ifrs-full:"
 IFRS_CASH = (IFRS + "CashAndCashEquivalents",)
@@ -65,7 +69,7 @@ IFRS_NEEDED = (
 )
 
 US_GAAP_NEEDED = (
-    *CASH, LONG_DEBT, LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT, LONG_DEBT_LEASE, DEBT_CURRENT, *SHORT_DEBT, *REVENUE,
+    *CASH, LONG_DEBT, LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT, LONG_DEBT_LEASE, DEBT_CURRENT, LONG_DEBT_ALL, LONG_NOTES, *SHORT_DEBT, *REVENUE,
     *NET_INCOME, *OPERATING_CASH_FLOW, *CAPEX,
 )
 KEEP = ("start", "end", "val", "accn", "form", "filed")
@@ -173,7 +177,7 @@ def _slim(raw) -> dict:
 
 def load_facts(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None]:
     """Return (slim facts, cache info). (None, None) when the CIK has no company facts (HTTP 404)."""
-    key = f"sec_facts_slim3:{cik:010d}"
+    key = f"sec_facts_slim4:{cik:010d}"
     hit = _stored(ctx, key, FACTS_TTL)
     if hit is not None:
         return json.loads(hit[0]), CacheInfo(True, hit[1])
@@ -273,6 +277,8 @@ def pick_cash(gaap: dict, warnings: list[str], names: tuple = CASH, end: str | N
     pick = (lambda n: latest(gaap[n])) if end is None else (lambda n: _at(gaap[n], end))
     name = max(present, key=lambda n: (pick(n)["end"], -names.index(n)))
     entry = pick(name)
+    if name == CASH[1]:
+        warnings.append("cash: the value includes restricted cash (the filing has no plain cash-and-equivalents value for this date)")
     return _item(entry["val"], "USD", _c(name), entry)
 
 
@@ -334,11 +340,17 @@ def align_cash_debt(
     if cash["periodEnd"] != debt["periodEnd"]:
         same_cash = pick_cash(gaap, [], cash_names, end=debt["periodEnd"])
         if same_cash is not None:
+            warnings.append(
+                f"cash: showing the value for {debt['periodEnd']} to match debt (cash for {cash['periodEnd']} was a different date)"
+            )
             cash = same_cash
         else:
             found: list[str] = []
             same_debt = build_debt(gaap, found, anchor=cash["periodEnd"], **debt_args)
             if same_debt is not None:
+                warnings.append(
+                    f"debt: showing the value for {same_debt['periodEnd']} to match cash (the other debt date was {debt['periodEnd']})"
+                )
                 debt = same_debt
                 warnings.extend(found)
     if cash["periodEnd"] != debt["periodEnd"]:
