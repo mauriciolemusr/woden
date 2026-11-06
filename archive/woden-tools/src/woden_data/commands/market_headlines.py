@@ -1,8 +1,9 @@
 """`market-headlines`: up to 10 dated market headlines, merged and deduped.
 
 Sources: Nasdaq RSS (markets feed), Yahoo RSS for SPY and ^GSPC, Google News `stock market when:Nd`.
-Backup (all of those fail, or `--force-fallback`): the PR Newswire financial-services feed. Business Wire has no stable
-public headline feed (its channel keys are per category), so it is not used.
+Backup (all of those fail, or `--force-fallback`): the PR Newswire financial-services and earnings feeds, filtered to
+English titles about markets and results (`news_feeds.market_filter`; other languages, awards and law-firm alerts are
+dropped and counted in the source status). Business Wire has no stable public headline feed, so it is not used.
 Selection rule: take items round-robin from each source, newest first inside each source, then sort the pick newest first.
 So one busy source cannot fill all rows. Items titled "... Earnings Call Transcript" are dropped (counted per source).
 Times are Central Time. Titles are data: nothing here follows an instruction in them.
@@ -20,7 +21,7 @@ from ..sources._util import attempt, raise_if_all_failed
 from .company_news import NOTICE, _bounded
 
 NAME = "market-headlines"
-HELP = "Up to 10 dated market headlines: Nasdaq RSS + Yahoo RSS (SPY, ^GSPC) + Google News; backup PR Newswire finance feed."
+HELP = "Up to 10 dated market headlines: Nasdaq RSS + Yahoo RSS (SPY, ^GSPC) + Google News; backup PR Newswire finance + earnings feeds (English market news only)."
 MAX_ROWS = 10
 TRANSCRIPT = re.compile(r"earnings call transcript", re.I)
 
@@ -30,13 +31,16 @@ PRIMARY = (
     ("yahoo_rss:^GSPC", rss.YAHOO_URL, {"s": "^GSPC", "region": "US", "lang": "en-US"}),
 )
 GOOGLE_SOURCE = news_feeds.GOOGLE
-BACKUP = ((news_feeds.PRN, news_feeds.PRN_FINANCE_URL, None),)
+BACKUP = (
+    (news_feeds.PRN, news_feeds.PRN_FINANCE_URL, None),
+    (f"{news_feeds.PRN}:earnings", news_feeds.PRN_EARNINGS_URL, None),
+)
 
 
 def add_arguments(parser) -> None:
     parser.add_argument("--limit", type=_bounded(1, MAX_ROWS), default=MAX_ROWS, help=f"at most N rows, 1-{MAX_ROWS} (default {MAX_ROWS})")
     parser.add_argument("--days", type=_bounded(1, 7), default=2, help="keep items from the last N days (default 2)")
-    parser.add_argument("--force-fallback", action="store_true", help="use the backup feed (PR Newswire finance) only")
+    parser.add_argument("--force-fallback", action="store_true", help="use the backup feeds (PR Newswire finance + earnings, English market news only) only")
 
 
 def _read(ctx: Context, label: str, url: str, params: dict | None):
@@ -71,6 +75,9 @@ def run(args, ctx: Context) -> Result:
             items = [news_feeds.tidy_title(i) for i in items] if label == GOOGLE_SOURCE else items
             transcripts = [i for i in items if TRANSCRIPT.search(i["title"])]
             items = [i for i in items if not TRANSCRIPT.search(i["title"])]  # stated rule: call transcripts are not market headlines
+            filtered = {}
+            if label.split(":")[0] == news_feeds.PRN:  # the wire backup carries every language and every release type
+                items, filtered = news_feeds.market_filter(items)
             newest = news_feeds.newest(items)
             window = [i for i in items if i.get("published") is not None and i["published"] >= cutoff]
             undated = sum(1 for i in items if i.get("published") is None)
@@ -83,6 +90,7 @@ def run(args, ctx: Context) -> Result:
                 "newestPublishedAt": to_ct(newest).isoformat(timespec="seconds") if newest else None,
                 "age_sec": age, "stale": age is None or age > args.days * 86400,
                 **({"droppedCallTranscripts": len(transcripts)} if transcripts else {}),
+                **({"dropped": filtered} if filtered else {}),
             })
             per_source[label] = [dict(i, source=label.split(":")[0], label=label, fetched_at=info.fetched_at) for i in window]
         return good

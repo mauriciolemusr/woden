@@ -31,9 +31,31 @@ def test_good_message_passes():
     assert r["stats"] == {"sections": 3, "bullets": 5, "status_line": True}
 
 
-def test_no_change_alone_passes_and_means_send_nothing():
-    r = fc.check("NO_CHANGE\n")
-    assert r["ok"] and r["no_change"]
+def test_silent_alone_passes_and_means_send_nothing():
+    r = fc.check("[SILENT]\n")
+    assert r["ok"] and r["silent"]
+    assert not fc.check(GOOD)["silent"]
+
+
+def test_silent_with_other_text_is_not_silent():
+    r = fc.check("[SILENT]\nsomething")
+    assert not r["ok"] and not r["silent"]
+
+
+@pytest.mark.parametrize("msg", ["NO_CHANGE", "NO_CHANGE\n", "no_change", "No Change", "no change"])
+def test_whole_message_no_change_fails(msg):
+    r = fc.check(msg)
+    assert not r["ok"] and not r["silent"]
+    assert [f["rule"] for f in r["failures"]] == ["no_change"]
+
+
+@pytest.mark.parametrize("bullet", ["• NO_CHANGE on the watch list since 10:20 CT", "• no change in VIX",
+                                    "• No Change today"])
+def test_no_change_inside_a_message_fails(bullet):
+    text = GOOD.replace("• ", bullet + "\n• ", 1)
+    assert "no_change" in rules(text)
+    assert "no_change" not in rules(GOOD)
+    assert "no_change" in rules(GOOD + "\nNO_CHANGE\n")
 
 
 def test_title_must_be_bold_tagged_with_ct_time():
@@ -121,4 +143,9 @@ def test_cli_exit_codes_stdin_json_and_send_guard():
     guard = run("--send-guard", inp="no title\n")
     assert guard.returncode == 1 and guard.stdout.decode().startswith("[title]")
     assert run("--send-guard", inp=GOOD).stdout == b""
-    assert run("--send-guard", inp="NO_CHANGE").stdout.decode().strip() == "NO_CHANGE"
+    assert run("--send-guard", inp="[SILENT]").stdout.decode().strip() == "[SILENT]"
+    assert run("--send-guard", inp="[SILENT]").returncode == 0
+    nc = run("--send-guard", inp="NO_CHANGE")
+    assert nc.returncode == 1 and nc.stdout.decode().startswith("[no_change]")
+    assert run(inp="[SILENT]").returncode == 0
+    assert run(inp="NO_CHANGE").returncode == 1

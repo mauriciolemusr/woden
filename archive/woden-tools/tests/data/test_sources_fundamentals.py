@@ -272,21 +272,35 @@ def test_a_filer_with_no_annual_report_warns_to_add_a_predecessor():
     assert any("PREDECESSOR_CIKS" in w for w in warnings)
 
 
-def test_cash_and_debt_use_one_period_end_or_say_periodmismatch():
+def test_cash_and_debt_keep_their_own_period_end_and_flag_a_mismatch():
+    """acc7 item 3: a fresh field is never back-dated to match a stale one (MNST: cash 9/30/2026, debt tag 3/31/2025)."""
     debt = {"LongTermDebt": [row("2026-06-30", 100)]}
     cash = "CashAndCashEquivalentsAtCarryingValue"
-    both = {**debt, cash: [row("2026-06-30", 7), row("2026-09-30", 9)]}  # cash also exists at the debt date: use it
+    both = {**debt, cash: [row("2026-06-30", 7), row("2026-09-30", 9)]}  # cash is newer than debt: it keeps 9/30
     values, warnings = sec.extract({"usGaap": both, "dei": {}}, date(2026, 11, 6))
-    assert (values["cash"]["value"], values["cash"]["periodEnd"], values["cash"]["periodMismatch"]) == (7, "2026-06-30", False)
-    only_new = {**debt, cash: [row("2026-09-30", 9)]}  # no common period end: flag both, show both dates
-    values, warnings = sec.extract({"usGaap": only_new, "dei": {}}, date(2026, 11, 6))
+    assert (values["cash"]["value"], values["cash"]["periodEnd"]) == (9, "2026-09-30")
+    assert (values["debt"]["value"], values["debt"]["periodEnd"]) == (100, "2026-06-30")
     for field in ("cash", "debt"):
         assert values[field]["periodMismatch"] is True
         assert values[field]["periodEnds"] == {"cash": "2026-09-30", "debt": "2026-06-30"}
-    assert any("periodMismatch: true" in w for w in warnings)
+    assert any("periodMismatch: true" in w and "debt value is the older" in w for w in warnings)
+    assert not any("to match" in w for w in warnings)
+    same = {**debt, cash: [row("2026-06-30", 7)]}  # same period end: no flag
+    values, warnings = sec.extract({"usGaap": same, "dei": {}}, date(2026, 11, 6))
+    assert values["cash"]["periodMismatch"] is False and values["debt"]["periodMismatch"] is False
     newer_debt = {"LongTermDebt": [row("2026-06-30", 100), row("2026-09-30", 120)], cash: [row("2026-06-30", 7)]}
-    values, _ = sec.extract({"usGaap": newer_debt, "dei": {}}, date(2026, 11, 6))
-    assert (values["debt"]["value"], values["debt"]["periodEnd"], values["debt"]["periodMismatch"]) == (100, "2026-06-30", False)  # debt also exists at the cash date
+    values, warnings = sec.extract({"usGaap": newer_debt, "dei": {}}, date(2026, 11, 6))  # debt is newer: debt keeps 9/30
+    assert (values["debt"]["value"], values["debt"]["periodEnd"], values["debt"]["periodMismatch"]) == (120, "2026-09-30", True)
+    assert (values["cash"]["value"], values["cash"]["periodEnd"]) == (7, "2026-06-30")
+    assert any("cash value is the older" in w for w in warnings)
+
+
+def test_mnst_shape_stale_debt_tag_does_not_pull_cash_back_546_days():
+    mnst = {"LongTermDebt": [row("2025-03-31", 0)],
+            "CashAndCashEquivalentsAtCarryingValue": [row("2025-03-31", 1903), row("2026-09-30", 2148, filed="2026-11-06")]}
+    values, _ = sec.extract({"usGaap": mnst, "dei": {}}, date(2026, 11, 6))
+    assert (values["cash"]["value"], values["cash"]["periodEnd"]) == (2148, "2026-09-30")
+    assert values["cash"]["periodMismatch"] is True and values["cash"]["periodEnds"]["debt"] == "2025-03-31"
 
 
 def test_a_foreign_filer_reads_its_annual_ifrs_facts_only(web, run, sec_contact):

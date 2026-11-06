@@ -7,7 +7,7 @@ into the values `fundamentals` prints, so the arithmetic is testable without HTT
 Three cases beyond a plain US filer:
 - A successor registrant (XOM: new holding company CIK, old CIK 34088) is merged with its
   predecessor from `PREDECESSOR_CIKS`, so the fiscal year and the quarters join up.
-- Cash and debt come from the same period end, or both items say `periodMismatch: true`.
+- Cash and debt keep their own newest period end. When the two differ, both items say `periodMismatch: true` (no field is back-dated).
 - A foreign filer (20-F / 40-F, `ifrs-full`) is read from its annual filings only.
 """
 
@@ -334,32 +334,23 @@ def build_debt(
 def align_cash_debt(
     gaap: dict, cash: dict | None, debt: dict | None, cash_names: tuple, debt_args: dict, warnings: list[str]
 ) -> tuple[dict | None, dict | None]:
-    """Cash and debt must describe the same period end. Try cash at the debt date, then debt at the cash date, else flag both."""
+    """Flag a cash / debt period mismatch. Never back-date a field (acc7 item 3, 2026-11-06).
+
+    Each field keeps its own newest `periodEnd`. MNST: cash 2026-09-30 is shown with a debt tag whose newest value is
+    2025-03-31; the old rule moved cash back to 2025-03-31 to match. Now both items say `periodMismatch: true` and carry
+    `periodEnds: {cash, debt}`, and the warning names the older field. The arguments after `debt` are kept for old callers.
+    """
     if cash is None or debt is None:
         return cash, debt
     if cash["periodEnd"] != debt["periodEnd"]:
-        same_cash = pick_cash(gaap, [], cash_names, end=debt["periodEnd"])
-        if same_cash is not None:
-            warnings.append(
-                f"cash: showing the value for {debt['periodEnd']} to match debt (cash for {cash['periodEnd']} was a different date)"
-            )
-            cash = same_cash
-        else:
-            found: list[str] = []
-            same_debt = build_debt(gaap, found, anchor=cash["periodEnd"], **debt_args)
-            if same_debt is not None:
-                warnings.append(
-                    f"debt: showing the value for {same_debt['periodEnd']} to match cash (the other debt date was {debt['periodEnd']})"
-                )
-                debt = same_debt
-                warnings.extend(found)
-    if cash["periodEnd"] != debt["periodEnd"]:
         ends = {"cash": cash["periodEnd"], "debt": debt["periodEnd"]}
+        older = "debt" if ends["debt"] < ends["cash"] else "cash"
         for item in (cash, debt):
             item["periodMismatch"] = True
             item["periodEnds"] = ends
         warnings.append(
-            f"cash and debt: no common period end; cash is for {ends['cash']}, debt is for {ends['debt']} (periodMismatch: true)"
+            f"cash and debt: no common period end; cash is for {ends['cash']}, debt is for {ends['debt']} "
+            f"(periodMismatch: true); each keeps its own newest date, the {older} value is the older one"
         )
         return cash, debt
     for item in (cash, debt):

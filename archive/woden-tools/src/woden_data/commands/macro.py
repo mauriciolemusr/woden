@@ -4,6 +4,9 @@ Each VIX block has `asOf` and `basis` (`live` or `prior_close`). The CBOE histor
 they are always `prior_close`. When the session is open and the value is not live (stale, or only the backup
 answered), the command still prints what it has, marks the item missing and exits 10. It never passes an
 old value off as live.
+
+`--force-fallback` skips Yahoo and reads the three CBOE files on purpose (a test of the backup path). The values
+are `prior_close`, the warnings say "FORCED FALLBACK", and the run does not mark the VIX items missing (the caller asked for it).
 """
 
 from .. import market, output
@@ -19,7 +22,8 @@ CBOE_URLS = {"vix": (cboe.VIX_URL, "VIX"), "vix9d": (cboe.VIX9D_URL, "VIX9D"), "
 
 
 def add_arguments(parser) -> None:
-    pass
+    parser.add_argument("--force-fallback", action="store_true",
+                        help="skip live Yahoo and read VIX, VIX9D and VIX3M from the CBOE history files (prior close, not live)")
 
 
 def _backup(ctx: Context, keys, errors: list, missing: list) -> dict:
@@ -35,13 +39,8 @@ def _backup(ctx: Context, keys, errors: list, missing: list) -> dict:
     return out
 
 
-def run(args, ctx: Context) -> Result:
-    today = ctx.now().astimezone(output.NY).date()
-    in_session = market.is_open(ctx.now())
-    warnings: list[str] = []
-    missing, errors = [], []
-    data = {"vix": None, "vix9d": None, "vix3m": None, "vixRegime": None, "treasury": None}
-
+def _primary_vix(ctx: Context, in_session: bool, data: dict, warnings: list, missing: list, errors: list) -> None:
+    """Live VIX from Yahoo; on a source failure, the CBOE backup (prior close) and, in an open session, a missing item."""
     try:
         blocks, problems = vix_live.read(ctx, warnings)
         data.update(blocks)
@@ -61,6 +60,20 @@ def run(args, ctx: Context) -> Result:
             })
         if not any(data[k] for k in ("vix", "vix3m")):
             errors.append(error)
+
+
+def run(args, ctx: Context) -> Result:
+    today = ctx.now().astimezone(output.NY).date()
+    in_session = market.is_open(ctx.now())
+    warnings: list[str] = []
+    missing, errors = [], []
+    data = {"vix": None, "vix9d": None, "vix3m": None, "vixRegime": None, "treasury": None}
+
+    if getattr(args, "force_fallback", False):
+        warnings.append(f"FORCED FALLBACK: live Yahoo VIX was skipped; VIX, VIX9D and VIX3M come from {cboe.SOURCE} (prior close, not live)")
+        data.update(_backup(ctx, ("vix", "vix9d", "vix3m"), errors, missing))
+    else:
+        _primary_vix(ctx, in_session, data, warnings, missing, errors)
 
     if data["vix"] and data["vix3m"]:
         data["vixRegime"] = cboe.regime(data["vix"], data["vix3m"], warnings)
