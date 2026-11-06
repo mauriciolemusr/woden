@@ -9,7 +9,10 @@ Rules (Mauricio, 2026-11-05, fleet/decisions.md):
 - Cash cushion ~ $250.
 Headroom USD = 20% x account value - option market value. "New options allowed" is yes only when the headroom is above 0.
 
-`stock` = every position that is not an option (ETFs such as SGOV count as stock holdings).
+`stock` = every non-option position that is not cash-like. `cash_like` = the money-market sweep (balance `Cash.moneyMktBalance`)
+plus positions whose symbol is in the plan's `cash_like_symbols` (default SGOV). Set `cash_like_symbols` to [] to count SGOV as stock.
+Slot weights still count cash-like positions (the ANT reserve slot holds SGOV).
+`deposits` = ACH deposits this calendar month (NY time) from the transactions list. `sameBet` = theme groups from the plan's `themes`.
 The plan file is JSON (see docs/portfolio-plan.sample.json). No plan file = slot weights are null, with a warning.
 """
 
@@ -19,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import api, output, tokens
-from .errors import ApiError, UsageError
+from .errors import ApiError, NetworkError, RateLimited, Unavailable, UsageError
 
 DEFAULT_OUT = "C:/Users/you/AppData/Local/hermes/profiles/woden/workspace/state/portfolio_state.json"
 DEFAULT_PLAN = "C:/Users/you/AppData/Local/hermes/profiles/woden/workspace/state/portfolio_plan.json"
@@ -27,6 +30,8 @@ OUT_ENV = "WODEN_PORTFOLIO_STATE_FILE"
 PLAN_ENV = "WODEN_PORTFOLIO_PLAN_FILE"
 OPTIONS_CAP_PCT = 20.0
 CASH_CUSHION = 250.0
+CASH_LIKE_SYMBOLS = ("SGOV",)
+RECONCILE_TOLERANCE_USD = 5.0
 
 
 def out_path(arg: str | None) -> str:
@@ -80,8 +85,43 @@ def _underlying(position: dict) -> str:
     return _symbol(position).split()[0].split("-")[0]
 
 
+def deposits_this_month(transactions: list, now: datetime) -> dict:
+    """ACH deposits in the current calendar month (NY time). A deposit row is an 'ACH' description with a positive amount."""
+    local = now.astimezone(tokens.NY)
+    total, count = 0.0, 0
+    for t in transactions or []:
+        amount, ms = _num(t.get("amount")), _num(t.get("transactionDate"))
+        if amount is None or ms is None or amount <= 0 or "ACH" not in str(t.get("description", "")).upper():
+            continue
+        when = datetime.fromtimestamp(ms / 1000, tz=tokens.NY)
+        if (when.year, when.month) == (local.year, local.month):
+            total += amount
+            count += 1
+    return {"month": f"{local.year}-{local.month:02d}", "totalUsd": round(total, 2), "count": count}
+
+
+def same_bet(plan: dict | None, options: list[dict], stocks: list[dict], account_value: float) -> dict | None:
+    """Theme groups from the plan: how many distinct names are held in each theme (a theme with 2+ names is one bet repeated)."""
+    themes = (plan or {}).get("themes")
+    if not isinstance(themes, list):
+        return None
+    held: dict[str, float] = {}
+    for r in stocks:
+        held[r["symbol"]] = held.get(r["symbol"], 0.0) + r["marketValue"]
+    for r in options:
+        held[r["underlying"]] = held.get(r["underlying"], 0.0) + abs(r["marketValue"])
+    rows = []
+    for theme in themes:
+        syms = {str(s).upper() for s in theme.get("symbols", [])}
+        names = sorted(n for n in held if n in syms)
+        mv = sum(held[n] for n in names)
+        rows.append({"name": theme.get("name"), "count": len(names), "names": names,
+                     "marketValue": round(mv, 2), "pct": round(mv / account_value * 100, 2)})
+    return {"maxCount": max((r["count"] for r in rows), default=0), "themes": rows}
+
+
 def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: float | None = None,
-            cap_pct: float | None = None) -> tuple[dict, list[str]]:
+            cap_pct: float | None = None, deposits: dict | None = None) -> tuple[dict, list[str]]:
     """Pure function: the API data in, the state out. Raises ApiError when the account value is missing."""
     warnings: list[str] = []
     account_value = _num(bal.get("totalAccountValue"))
@@ -90,8 +130,10 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
     cap = _num((plan or {}).get("options_cap_pct")) if _num((plan or {}).get("options_cap_pct")) is not None else (cap_pct or OPTIONS_CAP_PCT)
     cush = _num((plan or {}).get("cash_cushion")) if _num((plan or {}).get("cash_cushion")) is not None else (cushion if cushion is not None else CASH_CUSHION)
 
-    option_mv = stock_mv = 0.0
-    options, stocks = [], []
+    plan_cash_like = (plan or {}).get("cash_like_symbols")
+    cash_like_syms = {str(x).upper() for x in (plan_cash_like if isinstance(plan_cash_like, list) else CASH_LIKE_SYMBOLS)}
+    option_mv = stock_mv = cash_like_pos_mv = 0.0
+    options, stocks, cash_like_pos = [], [], []
     short_options = 0
     for pos in port.get("positions") or []:
         mv = _num(pos.get("marketValue"))
@@ -106,6 +148,9 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
                 short_options += 1
             option_mv += abs(mv)
             options.append(row)
+        elif sym in cash_like_syms:
+            cash_like_pos_mv += mv
+            cash_like_pos.append(row)
         else:
             stock_mv += mv
             stocks.append(row)
@@ -119,6 +164,10 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
                               _num(bal.get("cashBuyingPower"))) if v is not None), None)
     if cash is None:
         warnings.append("balance has no cashBalance or netCash: cash is null")
+    sweep_raw = (bal.get("Cash") or {}).get("moneyMktBalance") if isinstance(bal.get("Cash"), dict) else None
+    sweep = _num(sweep_raw) or 0.0  # money-market sweep: cash-like, not a position, not in cashBalance
+    cash_like_mv = sweep + cash_like_pos_mv
+    spendable = (cash or 0.0) + sweep  # cash + sweep: the cushion check uses what can be spent at once
 
     def pct(x):
         return None if x is None else round(x / account_value * 100, 2)
@@ -131,7 +180,7 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
         for slot in plan["slots"]:
             syms = {str(s).upper() for s in slot.get("symbols", [])}
             used |= syms
-            mv = sum(r["marketValue"] for r in stocks if r["symbol"] in syms)
+            mv = sum(r["marketValue"] for r in stocks + cash_like_pos if r["symbol"] in syms)
             target_pct = _num(slot.get("target_pct"))
             target_usd = _num(slot.get("target_usd"))
             if target_pct is None and target_usd is not None:
@@ -145,7 +194,7 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
                 "gapUsd": None if target_usd is None else round(target_usd - mv, 2),
                 "status": None if target_pct is None else ("on_plan" if abs(w - target_pct) <= max(1.0, target_pct * 0.1) else ("under" if w < target_pct else "over")),
             })
-        unslotted = [r for r in stocks if r["symbol"] not in used]
+        unslotted = [r for r in stocks + cash_like_pos if r["symbol"] not in used]
         if unslotted:
             warnings.append("stock positions outside every plan slot: " + ", ".join(r["symbol"] for r in unslotted))
 
@@ -153,10 +202,23 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
     for r in options:
         by_underlying[r["underlying"]] = round(by_underlying.get(r["underlying"], 0.0) + abs(r["marketValue"]), 2)
 
-    accounted = stock_mv + option_mv + (cash or 0.0)
+    accounted = stock_mv + option_mv + cash_like_mv + (cash or 0.0)
     diff = account_value - accounted
-    if abs(diff) > max(5.0, account_value * 0.01):
-        warnings.append(f"stock + options + cash is {accounted:.2f} but the account value is {account_value:.2f} (difference {diff:.2f}: unsettled cash or margin?)")
+    if abs(diff) > RECONCILE_TOLERANCE_USD:
+        warnings.append(f"options + stock + cash-like + cash is {accounted:.2f} but the account value is {account_value:.2f} (difference {diff:.2f}: price drift between the two calls, unsettled cash, margin or an unparsed balance field)")
+
+    rtv = (bal.get("Computed") or {}).get("RealTimeValues") if isinstance(bal.get("Computed"), dict) else None
+    net_mv = _num((rtv or {}).get("netMv"))
+    balance_diff = None if net_mv is None else account_value - (net_mv + (cash or 0.0) + sweep)  # same-moment check: balance fields only
+    if balance_diff is not None and abs(balance_diff) <= RECONCILE_TOLERANCE_USD and abs(diff) > RECONCILE_TOLERANCE_USD:
+        warnings.append(f"the balance's own netMv ({net_mv:.2f}) + cash + sweep matches the account value: the {diff:.2f} gap is position price drift (portfolio call vs balance call)")
+
+    same = same_bet(plan, options, stocks + cash_like_pos, account_value)
+    if plan is not None and same is None:
+        warnings.append("plan file has no 'themes' list: same-bet count is null")
+    dep_min = _num((plan or {}).get("monthly_deposit_min"))
+    if deposits is not None:
+        deposits = {**deposits, "minUsd": dep_min, "metMin": None if dep_min is None else deposits["totalUsd"] >= dep_min}
 
     state = {
         "asOf": now.astimezone(tokens.NY).isoformat(timespec="seconds"),
@@ -167,12 +229,19 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
                     "byUnderlying": by_underlying, "positions": options},
         "stock": {"marketValue": round(stock_mv, 2), "pct": pct(stock_mv), "positions": stocks},
         "cash": {"balance": None if cash is None else round(cash, 2), "pct": pct(cash), "availableForInvestment": avail,
-                 "cushionUsd": cush, "aboveCushionUsd": None if cash is None else round(cash - cush, 2),
-                 "cushionOk": None if cash is None else cash >= cush},
+                 "spendableUsd": round(spendable, 2) if cash is not None else None,
+                 "cushionUsd": cush, "aboveCushionUsd": None if cash is None else round(spendable - cush, 2),
+                 "cushionOk": None if cash is None else spendable >= cush,
+                 "cushionNote": "cushion is a note, not a block"},
+        "cashLike": {"marketValue": round(cash_like_mv, 2), "pct": pct(cash_like_mv), "moneyMarketSweep": round(sweep, 2),
+                     "positions": cash_like_pos},
+        "deposits": deposits,
+        "sameBet": same,
         "slots": slots,
         "unslotted": unslotted,
         "newOptionsAllowed": headroom > 0,
         "reconcileDiffUsd": round(diff, 2),
+        "reconcileBalanceDiffUsd": None if balance_diff is None else round(balance_diff, 2),
     }
     state["lines"] = text_lines(state)
     return state, warnings
@@ -190,12 +259,24 @@ def text_lines(s: dict) -> list[str]:
             tgt = "-" if x["targetPct"] is None else f"{x['targetPct']:g}"
             parts.append(f"{x['name']} {x['weightPct']:.1f}/{tgt}%")
         slots = "slots (now/plan): " + ", ".join(parts)
+    cl = s["cashLike"]
+    d = s["deposits"]
+    if d is None:
+        dep = "deposits n/a"
+    else:
+        dep = f"deposits {d['month']} ${d['totalUsd']:,.0f}" + ("" if d["minUsd"] is None else f" (min ${d['minUsd']:,.0f})")
+    sb = s["sameBet"]
+    if sb is None:
+        bet = "same bet n/a"
+    else:
+        dup = [f"{t['name']} {t['count']} ({','.join(t['names'])})" for t in sb["themes"] if t["count"] >= 2]
+        bet = "same bet max " + str(sb["maxCount"]) + (": " + "; ".join(dup) if dup else " (none repeated)")
     return [
         f"Account ${s['accountValue']:,.2f} as of {s['asOf']}",
         f"Options {o['pct']:.1f}% (${o['marketValue']:,.2f}, cap {o['capPct']:g}%, GME in) | Stock {st['pct']:.1f}% (${st['marketValue']:,.2f})",
-        f"Cash {cash} vs ${c['cushionUsd']:,.0f} cushion: {ok}",
+        f"Cash {cash} + cash-like ${cl['marketValue']:,.2f} | cushion ${c['cushionUsd']:,.0f}: {ok} | {dep}",
         slots,
-        f"Options headroom ${o['headroomUsd']:,.2f} | New options allowed: {'YES' if s['newOptionsAllowed'] else 'NO'}",
+        f"Options headroom ${o['headroomUsd']:,.2f} | New options allowed: {'YES' if s['newOptionsAllowed'] else 'NO'} | {bet}",
     ]
 
 
@@ -212,8 +293,16 @@ def run(client, account: dict, plan_arg: str | None, out_arg: str | None, write:
     plan, plan_warning = load_plan(plan_path(plan_arg), explicit=bool(plan_arg))
     bal = api.balance(client, account)
     port = api.portfolio(client, account)
-    state, warnings = compute(bal.data, port.data, plan, now)
-    warnings = list(bal.warnings) + list(port.warnings) + warnings + ([plan_warning] if plan_warning else [])
+    local = now.astimezone(tokens.NY)
+    deposits, tx_warnings = None, []
+    try:  # deposits are an extra: a transactions failure must not block the 80/20 numbers
+        tx = api.transactions(client, account, start=local.date().replace(day=1), end=local.date())
+        deposits = deposits_this_month(tx.data.get("transactions", []), now)
+        tx_warnings = list(tx.warnings)
+    except (ApiError, NetworkError, RateLimited, Unavailable) as exc:
+        tx_warnings = [f"deposits left out: transactions call failed ({exc})"]
+    state, warnings = compute(bal.data, port.data, plan, now, deposits=deposits)
+    warnings = list(bal.warnings) + list(port.warnings) + tx_warnings + warnings + ([plan_warning] if plan_warning else [])
     if write:
         path = out_path(out_arg)
         write_state(path, {**state, "warnings": warnings})
