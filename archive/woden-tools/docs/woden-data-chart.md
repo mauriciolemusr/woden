@@ -76,4 +76,6 @@ Size: 1600 x 900 pixels (16 x 9 in at 100 dpi), white background.
 - The command imports `charting` inside `run`. `woden-data bars --help` does not load matplotlib (a test checks this).
 - The figure is closed in a `finally` block. No thread or process stays after the command.
 - matplotlib keeps a font cache in its own config folder (`MPLCONFIGDIR`, default `~/.matplotlib`) the first time it runs. This is the only file it writes outside the repo.
+- A `PYTHONPATH` that holds the `site-packages` of another Python (for example 3.14) can put a foreign Pillow in front of this venv's copy. `chart` drops those folders from `sys.path` before it imports matplotlib
+  (`drop_foreign_pythonpath`; the repo `src` and this interpreter's own folders stay). If the import still fails, the command exits 9 with a message that names `env -u PYTHONPATH -u PYTHONHOME`.
 - Dependency: `matplotlib` (BSD-style licence) with `numpy`, `pillow`, `contourpy`, `cycler`, `fonttools`, `kiwisolver`, `packaging`, `pyparsing`, `python-dateutil`, `six`.

@@ -29,6 +29,7 @@ HOSTS = [
     "api.stocktwits.com", "www.reddit.com", "cdn.cboe.com", "cdn-api.cboe.com", "home.treasury.gov",
     "www.nasdaqtrader.com", "openinsider.com", "finviz.com", "fc.yahoo.com",
     "www.bls.gov", "www.federalreserve.gov", "www.bea.gov", "nfs.faireconomy.media", "efts.sec.gov",  # T8 calendar hosts
+    "news.google.com", "www.prnewswire.com",  # lane news: company-news, market-headlines
 ]
 
 
@@ -64,7 +65,7 @@ def test_host_table_has_the_22_hosts_and_the_paces():
     gaps = {h: p.min_gap for h, p in http.HOSTS.items()}
     assert gaps["query1.finance.yahoo.com"] == 0.5
     assert gaps["api.nasdaq.com"] == 1.0
-    assert gaps["www.sec.gov"] == 0.15
+    assert gaps["www.sec.gov"] == 0.2 and gaps["data.sec.gov"] == 0.2  # 5 requests a second at most
     assert gaps["www.reddit.com"] == 65
     assert gaps["cdn.cboe.com"] == 0.5
 

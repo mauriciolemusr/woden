@@ -58,8 +58,8 @@ HOSTS: dict[str, HostPolicy] = {
     "feeds.finance.yahoo.com": HostPolicy("browser", FEED_ACCEPT, 0.5),
     "api.nasdaq.com": HostPolicy("browser", JSON_ACCEPT, 1.0),
     "www.nasdaq.com": HostPolicy("browser", FEED_ACCEPT, 1.0),
-    "www.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.15),
-    "data.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.15),
+    "www.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.2),  # 5 requests a second at most (lane news, 11/06)
+    "data.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.2),
     "apewisdom.io": HostPolicy("browser", JSON_ACCEPT, 1.0),
     "api.stocktwits.com": HostPolicy("browser", JSON_ACCEPT, 1.0),
     "www.reddit.com": HostPolicy("browser", FEED_ACCEPT, 65.0),
@@ -75,6 +75,9 @@ HOSTS: dict[str, HostPolicy] = {
     "www.federalreserve.gov": HostPolicy("browser", "text/html, */*", 1.0),
     "www.bea.gov": HostPolicy("browser", "text/html, */*", 1.0),
     "nfs.faireconomy.media": HostPolicy("browser", JSON_ACCEPT, 1.0),  # ForexFactory week JSON; unofficial backup
+    # company-news / market-headlines: Google News RSS search and the PR Newswire feed (no key; browser UA)
+    "news.google.com": HostPolicy("browser", FEED_ACCEPT, 1.0),
+    "www.prnewswire.com": HostPolicy("browser", FEED_ACCEPT, 1.0),
     "efts.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.25),  # EDGAR full-text search; at most 4 requests per second
 }
 
