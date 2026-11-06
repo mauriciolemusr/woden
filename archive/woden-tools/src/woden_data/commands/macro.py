@@ -4,14 +4,11 @@ Each VIX block has `asOf` and `basis` (`live` or `prior_close`). The CBOE histor
 they are always `prior_close`. When the session is open and the value is not live (stale, or only the backup
 answered), the command still prints what it has, marks the item missing and exits 10. It never passes an
 old value off as live.
-
-`--force-fallback` skips the live Yahoo read and uses the CBOE history for the three VIX items (prior close). The Treasury
-yields have no backup source: they are read as usual. The output names the backup in `fallback` and in a warning.
 """
 
 from .. import market, output
 from ..core import Context, Result
-from ..errors import ConfigError, DataError, SourceError, UsageError
+from ..errors import ConfigError, DataError, UsageError
 from ..sources import cboe, treasury, vix_live
 from ..sources._util import attempt, raise_if_all_failed, stale_warning
 
@@ -22,7 +19,7 @@ CBOE_URLS = {"vix": (cboe.VIX_URL, "VIX"), "vix9d": (cboe.VIX9D_URL, "VIX9D"), "
 
 
 def add_arguments(parser) -> None:
-    parser.add_argument("--force-fallback", action="store_true", help="skip live Yahoo VIX; use the CBOE history (prior close) as the VIX source")
+    pass
 
 
 def _backup(ctx: Context, keys, errors: list, missing: list) -> dict:
@@ -44,11 +41,8 @@ def run(args, ctx: Context) -> Result:
     warnings: list[str] = []
     missing, errors = [], []
     data = {"vix": None, "vix9d": None, "vix3m": None, "vixRegime": None, "treasury": None}
-    forced = bool(getattr(args, "force_fallback", False))
 
     try:
-        if forced:
-            raise SourceError("forced by --force-fallback")
         blocks, problems = vix_live.read(ctx, warnings)
         data.update(blocks)
         for text in problems:
@@ -58,18 +52,14 @@ def run(args, ctx: Context) -> Result:
     except (ConfigError, UsageError):
         raise
     except DataError as error:
-        if forced:
-            data["fallback"] = {"from": vix_live.SOURCE, "reason": error.reason, "to": cboe.SOURCE}
-            warnings.append(f"PRIMARY {vix_live.SOURCE} skipped (--force-fallback); VIX values come from backup source {cboe.SOURCE} (prior close, not live)")
-        else:
-            warnings.append(f"PRIMARY FAILED ({error.reason}); VIX values come from backup source {cboe.SOURCE} (prior close, not live)")
+        warnings.append(f"PRIMARY FAILED ({error.reason}); VIX values come from backup source {cboe.SOURCE} (prior close, not live)")
         data.update(_backup(ctx, ("vix", "vix9d", "vix3m"), errors, missing))
         if in_session and any(data[k] for k in ("vix", "vix9d", "vix3m")):
             missing.append({
                 "source": cboe.SOURCE, "item": "VIX",
                 "reason": f"live VIX is unavailable in an open session ({error.reason}); only prior-close history is available",
             })
-        if not forced and not any(data[k] for k in ("vix", "vix3m")):
+        if not any(data[k] for k in ("vix", "vix3m")):
             errors.append(error)
 
     if data["vix"] and data["vix3m"]:
@@ -93,8 +83,6 @@ def run(args, ctx: Context) -> Result:
             text = stale_warning(label, block["date"], today)
             if text:
                 warnings.append(text)
-    if forced:
-        warnings.append(f"{treasury.SOURCE} has no backup source; it was read normally under --force-fallback")
     for key in ("vix", "vix9d", "vix3m"):
         if data[key]:
             data[key].pop("_close", None)

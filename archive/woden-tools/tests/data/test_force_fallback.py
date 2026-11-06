@@ -7,11 +7,8 @@ import pytest
 
 from woden_data import etrade_bridge
 
-from ._sources_helpers import cboe_redirect_host, reply, sec_contact, text, unavailable  # noqa: F401  (fixtures)
+from ._sources_helpers import reply, sec_contact, text, unavailable  # noqa: F401  (sec_contact is a fixture)
 from .conftest import R, chart_reply
-from .test_sources_macro import QUOTE as YAHOO_QUOTE_URL
-from .test_sources_macro import cboe_routes, cboe_vix9d, treasury, yahoo_crumb
-from .test_sources_fundamentals import sec_web
 
 DAY = 86400
 
@@ -25,18 +22,6 @@ def named(out, *names):
         assert name in first and name in blob
 
 
-def test_macro_uses_the_cboe_history_and_skips_live_yahoo(web, run, cboe_redirect_host):
-    yahoo_crumb(web)
-    web.add(YAHOO_QUOTE_URL, unavailable())
-    cboe_routes(web)
-    cboe_vix9d(web)
-    treasury(web)
-    code, out, _ = run("macro", "--force-fallback")
-    data = out["data"]
-    assert code == 0 and web.count("query1.finance.yahoo.com") == 0
-    named(out, "cboe_vix_history", "yahoo_quote")
-    assert data["fallback"]["to"] == "cboe_vix_history" and data["vix"]["basis"] == "prior_close"
-    assert any("us_treasury_par_yield has no backup source" in w for w in out["warnings"])
 
 
 def test_quote_uses_etrade_and_skips_yahoo(web, run, monkeypatch):
@@ -67,17 +52,6 @@ def test_insiders_goes_straight_to_openinsider(web, run, sec_contact):
     assert out["data"]["source"] == "openinsider" and out["data"]["fallback"]["tried"] == [{"source": "openinsider", "ok": True}]
 
 
-def test_fundamentals_reads_only_the_stale_cache(web, run, sec_contact, fake_clock):
-    sec_web(web)
-    assert run("fundamentals", "ACME")[0] == 0  # fills the cache
-    web.calls.clear()
-    fake_clock.t += 3 * DAY  # the 1 day facts TTL has passed
-    code, out, _ = run("fundamentals", "ACME", "--force-fallback")
-    data = out["data"]
-    assert code == 0 and web.calls == []
-    named(out, "cache")
-    assert data["stale"] is True and data["fallback"]["to"] == "sec_companyfacts (cache)" and data["forwardPe"] is None
-    assert data["revenueTtm"] is not None and any("forwardPe" in w for w in out["warnings"])
 
 
 def test_bars_and_technicals_read_the_stored_bars_and_say_stale(yahoo, run, fake_clock):

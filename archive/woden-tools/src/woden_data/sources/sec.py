@@ -16,7 +16,7 @@ from datetime import date, timedelta
 
 from .. import config
 from ..core import CacheInfo, Context
-from ..errors import NotFound, SourceError, Unavailable
+from ..errors import NotFound, SourceError
 
 SOURCE = "sec_companyfacts"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -189,37 +189,6 @@ def load_facts(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None]:
     fetched = ctx.now()
     ctx.cache.put_response(key, SOURCE, json.dumps(slim), fetched)
     return slim, CacheInfo(False, fetched)
-
-
-# ---- cache-only backup (`fundamentals --force-fallback`) ---------------------------------
-# These read the stored replies of any age and never call the network. A missing entry is an error.
-
-ANY_AGE = 10**9  # seconds; about 31 years
-
-
-def _cached_any(ctx: Context, key: str, what: str):
-    hit = ctx.cache.get_response(key, ANY_AGE, ctx.now())
-    if hit is None:
-        raise Unavailable(f"no backup source: {what} is not in the local cache (run the command once without --force-fallback)")
-    return json.loads(hit[0]), CacheInfo(True, hit[1])
-
-
-def cached_cik(ctx: Context, symbol: str) -> tuple[int | None, CacheInfo]:
-    mapping, info = _cached_any(ctx, "sec_tickers_map", "the SEC ticker file")
-    return mapping.get(symbol.replace(".", "-")), info
-
-
-def cached_company(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo, list[int]]:
-    """Like `load_company`, from the cache only. Return (slim, cache info, predecessor CIKs used)."""
-    slim, info = _cached_any(ctx, f"sec_facts_slim4:{cik:010d}", f"the SEC company facts of CIK {cik}")
-    old_cik = PREDECESSOR_CIKS.get(cik)
-    if old_cik is None:
-        return slim, info, []
-    try:
-        old, _ = _cached_any(ctx, f"sec_facts_slim4:{old_cik:010d}", f"the SEC company facts of CIK {old_cik}")
-    except Unavailable:
-        return slim, info, []
-    return merge_slim(slim, old), info, [old_cik]
 
 
 def _merge_entries(first: list[dict], second: list[dict]) -> list[dict]:
