@@ -3,6 +3,12 @@
 The facts reply of a large company is several MB. The cache keeps only the concepts this
 tool reads (`NEEDED`), so a cache entry is small. `extract` is pure: it turns the slim facts
 into the values `fundamentals` prints, so the arithmetic is testable without HTTP.
+
+Three cases beyond a plain US filer:
+- A successor registrant (XOM: new holding company CIK, old CIK 34088) is merged with its
+  predecessor from `PREDECESSOR_CIKS`, so the fiscal year and the quarters join up.
+- Cash and debt come from the same period end, or both items say `periodMismatch: true`.
+- A foreign filer (20-F / 40-F, `ifrs-full`) is read from its annual filings only.
 """
 
 import json
@@ -18,11 +24,18 @@ FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 TICKERS_TTL = 7 * 86400
 FACTS_TTL = 86400
 STALE_FILING_DAYS = 200
+ANNUAL_FORMS = ("10-K", "20-F", "40-F")
+
+# Successor CIK -> predecessor CIK. SEC `submissions` has `formerNames` (names only, no CIK),
+# so a successor cannot be found by a rule: add a row here when `extract` warns about it.
+PREDECESSOR_CIKS = {2115436: 34088}  # ExxonMobil Holdings Corp -> Exxon Mobil Corp
 
 CASH = ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
 LONG_DEBT = "LongTermDebt"
 LONG_DEBT_NONCURRENT = "LongTermDebtNoncurrent"
 LONG_DEBT_CURRENT = "LongTermDebtCurrent"
+LONG_DEBT_LEASE = "LongTermDebtAndCapitalLeaseObligations"  # XOM tags its long-term debt with this
+DEBT_CURRENT = "DebtCurrent"
 SHORT_DEBT = ("ShortTermBorrowings", "CommercialPaper")
 REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
 SHARES = "EntityCommonStockSharesOutstanding"
@@ -33,8 +46,26 @@ OPERATING_CASH_FLOW = (
 )
 CAPEX = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets")
 
+# Debt recipes: (concepts that add up). The recipe whose newest period end is latest wins; a tie goes to the earlier recipe.
+DEBT_RECIPES = ((LONG_DEBT,), (LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT), (LONG_DEBT_LEASE, DEBT_CURRENT))
+
+IFRS = "ifrs-full:"
+IFRS_CASH = (IFRS + "CashAndCashEquivalents",)
+IFRS_REVENUE = (IFRS + "Revenue",)
+IFRS_NET_INCOME = (IFRS + "ProfitLossAttributableToOwnersOfParent", IFRS + "ProfitLoss")
+IFRS_OPERATING_CASH_FLOW = (IFRS + "CashFlowsFromUsedInOperatingActivities",)
+IFRS_CAPEX = (IFRS + "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",)
+IFRS_DEBT_RECIPES = (
+    (IFRS + "Borrowings",),
+    (IFRS + "LongtermBorrowings", IFRS + "CurrentPortionOfLongtermBorrowings"),
+)
+IFRS_NEEDED = (
+    *IFRS_CASH, *IFRS_REVENUE, *IFRS_NET_INCOME, *IFRS_OPERATING_CASH_FLOW, *IFRS_CAPEX,
+    *(n for recipe in IFRS_DEBT_RECIPES for n in recipe),
+)
+
 US_GAAP_NEEDED = (
-    *CASH, LONG_DEBT, LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT, *SHORT_DEBT, *REVENUE,
+    *CASH, LONG_DEBT, LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT, LONG_DEBT_LEASE, DEBT_CURRENT, *SHORT_DEBT, *REVENUE,
     *NET_INCOME, *OPERATING_CASH_FLOW, *CAPEX,
 )
 KEEP = ("start", "end", "val", "accn", "form", "filed")
@@ -76,15 +107,42 @@ def load_ticker_map(ctx: Context) -> tuple[dict[str, int], CacheInfo]:
     return mapping, info
 
 
-def _slim_entries(units: dict, unit: str) -> list[dict]:
+def _slim_entries(units: dict, unit: str, annual_only: bool = False) -> list[dict]:
     out = []
     for entry in units.get(unit) or []:
         if not isinstance(entry, dict) or "end" not in entry or not isinstance(entry.get("val"), (int, float)):
             continue
         row = {k: entry.get(k) for k in KEEP}
         if row["end"] and row["filed"] and row["accn"] and row["form"]:
+            if annual_only and not str(row["form"]).startswith(ANNUAL_FORMS):
+                continue
             out.append(row)
     return out
+
+
+def _ifrs_unit(ifrs: dict) -> str | None:
+    """One currency for a whole foreign filer: USD when the filer reports revenue and cash in USD, else its main currency."""
+    def units_of(name):
+        node = ifrs.get(name.removeprefix(IFRS))
+        units = node.get("units") if isinstance(node, dict) else None
+        return {u: len(v) for u, v in units.items() if isinstance(v, list) and len(u) == 3 and u.isalpha()} if isinstance(units, dict) else {}
+
+    revenue, cash = units_of(IFRS_REVENUE[0]), units_of(IFRS_CASH[0])
+    if "USD" in revenue and "USD" in cash:
+        return "USD"
+    return max(revenue, key=revenue.get) if revenue else (max(cash, key=cash.get) if cash else None)
+
+
+def _slim_ifrs(ifrs: dict) -> tuple[dict, str | None]:
+    unit = _ifrs_unit(ifrs)
+    out: dict = {}
+    for name in IFRS_NEEDED if unit else ():
+        node = ifrs.get(name.removeprefix(IFRS))
+        if isinstance(node, dict) and isinstance(node.get("units"), dict):
+            entries = _slim_entries(node["units"], unit, annual_only=True)
+            if entries:
+                out[name] = entries
+    return out, unit
 
 
 def _slim(raw) -> dict:
@@ -93,7 +151,12 @@ def _slim(raw) -> dict:
         raise SourceError("SEC company facts have a different shape")
     gaap = facts.get("us-gaap") if isinstance(facts.get("us-gaap"), dict) else {}
     dei = facts.get("dei") if isinstance(facts.get("dei"), dict) else {}
-    slim = {"entityName": raw.get("entityName"), "hasUsGaap": bool(gaap), "usGaap": {}, "dei": {}}
+    ifrs_raw = facts.get("ifrs-full") if isinstance(facts.get("ifrs-full"), dict) else {}
+    ifrs, ifrs_unit = _slim_ifrs(ifrs_raw)
+    slim = {
+        "entityName": raw.get("entityName"), "hasUsGaap": bool(gaap), "hasIfrs": bool(ifrs_raw),
+        "usGaap": {}, "ifrs": ifrs, "ifrsUnit": ifrs_unit, "dei": {},
+    }
     for name in US_GAAP_NEEDED:
         node = gaap.get(name)
         if isinstance(node, dict) and isinstance(node.get("units"), dict):
@@ -110,7 +173,7 @@ def _slim(raw) -> dict:
 
 def load_facts(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None]:
     """Return (slim facts, cache info). (None, None) when the CIK has no company facts (HTTP 404)."""
-    key = f"sec_facts_slim2:{cik:010d}"
+    key = f"sec_facts_slim3:{cik:010d}"
     hit = _stored(ctx, key, FACTS_TTL)
     if hit is not None:
         return json.loads(hit[0]), CacheInfo(True, hit[1])
@@ -122,6 +185,42 @@ def load_facts(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None]:
     fetched = ctx.now()
     ctx.cache.put_response(key, SOURCE, json.dumps(slim), fetched)
     return slim, CacheInfo(False, fetched)
+
+
+def _merge_entries(first: list[dict], second: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for e in [*first, *second]:
+        key = (e["start"], e["end"], e["val"], e["accn"])
+        if key not in seen:
+            seen.add(key)
+            out.append(e)
+    return out
+
+
+def merge_slim(slim: dict | None, old: dict) -> dict:
+    """Join the facts of a successor registrant (`slim`, may be None) with its predecessor (`old`). Same concept: entries are united."""
+    if slim is None:
+        return {**old, "mergedFrom": []}
+    merged = {**slim}
+    for section in ("usGaap", "ifrs", "dei"):
+        node = {**(slim.get(section) or {})}
+        for name, entries in (old.get(section) or {}).items():
+            node[name] = _merge_entries(node.get(name, []), entries)
+        merged[section] = node
+    merged["hasUsGaap"] = bool(slim.get("hasUsGaap") or old.get("hasUsGaap"))
+    return merged
+
+
+def load_company(ctx: Context, cik: int) -> tuple[dict | None, CacheInfo | None, list[int]]:
+    """Facts of `cik`, joined with its predecessor from `PREDECESSOR_CIKS`. Return (slim, cache info, predecessor CIKs used)."""
+    slim, info = load_facts(ctx, cik)
+    old_cik = PREDECESSOR_CIKS.get(cik)
+    if old_cik is None:
+        return slim, info, []
+    old, old_info = load_facts(ctx, old_cik)
+    if old is None:
+        return slim, info, []
+    return merge_slim(slim, old), info or old_info, [old_cik]
 
 
 # ---- extraction (pure) ---------------------------------------------------------------
@@ -150,21 +249,31 @@ def _item(value, unit: str, concept: str, entry: dict, **more) -> dict:
     }
 
 
+def _c(name: str) -> str:
+    """The concept label: a name with a taxonomy prefix stays as it is; a bare name is us-gaap."""
+    return name if ":" in name else f"us-gaap:{name}"
+
+
 def _stale(field: str, item: dict, today: date, warnings: list[str]) -> None:
     age = (today - _d(item["filed"])).days
-    if age > STALE_FILING_DAYS:
+    item["asOf"] = item["periodEnd"]
+    item["stale"] = age > STALE_FILING_DAYS
+    if item["stale"]:
         warnings.append(f"stale data: {field} comes from a filing of {item['filed']} ({age} days old)")
 
 
-def pick_cash(gaap: dict, warnings: list[str]) -> dict | None:
-    present = [n for n in CASH if n in gaap]
+def pick_cash(gaap: dict, warnings: list[str], names: tuple = CASH, end: str | None = None) -> dict | None:
+    """Latest cash. With `end`, only a value for that period end counts (the same-period rule)."""
+    present = [n for n in names if n in gaap and (end is None or _at(gaap[n], end))]
     if not present:
-        warnings.append("cash: no cash concept in the SEC facts; set to null")
+        if end is None:
+            warnings.append("cash: no cash concept in the SEC facts; set to null")
         return None
-    # The concept with the newest period end wins; a tie goes to the earlier name in CASH.
-    name = max(present, key=lambda n: (latest(gaap[n])["end"], -CASH.index(n)))
-    entry = latest(gaap[name])
-    return _item(entry["val"], "USD", f"us-gaap:{name}", entry)
+    # The concept with the newest period end wins; a tie goes to the earlier name in `names`.
+    pick = (lambda n: latest(gaap[n])) if end is None else (lambda n: _at(gaap[n], end))
+    name = max(present, key=lambda n: (pick(n)["end"], -names.index(n)))
+    entry = pick(name)
+    return _item(entry["val"], "USD", _c(name), entry)
 
 
 def _at(entries: list[dict] | None, end: str) -> dict | None:
@@ -173,15 +282,18 @@ def _at(entries: list[dict] | None, end: str) -> dict | None:
     return max(found, key=lambda e: e["filed"]) if found else None
 
 
-def build_debt(gaap: dict, warnings: list[str]) -> dict | None:
-    """Total debt from the latest period end that the long-term concepts have."""
+def build_debt(
+    gaap: dict, warnings: list[str], recipes: tuple = DEBT_RECIPES, shorts: tuple = SHORT_DEBT, anchor: str | None = None
+) -> dict | None:
+    """Total debt from the latest period end that a debt recipe has. With `anchor`, only that period end counts."""
     options = []
-    if LONG_DEBT in gaap:
-        options.append((latest(gaap[LONG_DEBT])["end"], 0, [LONG_DEBT]))
-    if LONG_DEBT_NONCURRENT in gaap:
-        options.append((latest(gaap[LONG_DEBT_NONCURRENT])["end"], 1, [LONG_DEBT_NONCURRENT, LONG_DEBT_CURRENT]))
+    for rank, recipe in enumerate(recipes):
+        if recipe[0] in gaap and (anchor is None or _at(gaap[recipe[0]], anchor)):
+            end = latest(gaap[recipe[0]])["end"] if anchor is None else anchor
+            options.append((end, rank, list(recipe)))
     if not options:
-        warnings.append("debt: no long-term debt concept in the SEC facts; set to null (not 0)")
+        if anchor is None:
+            warnings.append("debt: no long-term debt concept in the SEC facts; set to null (not 0)")
         return None
     anchor, _, names = max(options, key=lambda o: (o[0], -o[1]))
     parts = []
@@ -191,7 +303,7 @@ def build_debt(gaap: dict, warnings: list[str]) -> dict | None:
             warnings.append(f"debt: {name} has no value for {anchor}; total may be understated")
             continue
         parts.append((name, entry))
-    for name in SHORT_DEBT:
+    for name in shorts:
         if name not in gaap:
             continue
         entry = _at(gaap[name], anchor)
@@ -207,10 +319,40 @@ def build_debt(gaap: dict, warnings: list[str]) -> dict | None:
     return _item(
         total,
         "USD",
-        "+".join(f"us-gaap:{n}" for n, _ in parts),
+        "+".join(_c(n) for n, _ in parts),
         newest,
-        parts=[{"concept": f"us-gaap:{n}", "value": e["val"], "accession": e["accn"], "filed": e["filed"]} for n, e in parts],
+        parts=[{"concept": _c(n), "value": e["val"], "accession": e["accn"], "filed": e["filed"]} for n, e in parts],
     )
+
+
+def align_cash_debt(
+    gaap: dict, cash: dict | None, debt: dict | None, cash_names: tuple, debt_args: dict, warnings: list[str]
+) -> tuple[dict | None, dict | None]:
+    """Cash and debt must describe the same period end. Try cash at the debt date, then debt at the cash date, else flag both."""
+    if cash is None or debt is None:
+        return cash, debt
+    if cash["periodEnd"] != debt["periodEnd"]:
+        same_cash = pick_cash(gaap, [], cash_names, end=debt["periodEnd"])
+        if same_cash is not None:
+            cash = same_cash
+        else:
+            found: list[str] = []
+            same_debt = build_debt(gaap, found, anchor=cash["periodEnd"], **debt_args)
+            if same_debt is not None:
+                debt = same_debt
+                warnings.extend(found)
+    if cash["periodEnd"] != debt["periodEnd"]:
+        ends = {"cash": cash["periodEnd"], "debt": debt["periodEnd"]}
+        for item in (cash, debt):
+            item["periodMismatch"] = True
+            item["periodEnds"] = ends
+        warnings.append(
+            f"cash and debt: no common period end; cash is for {ends['cash']}, debt is for {ends['debt']} (periodMismatch: true)"
+        )
+        return cash, debt
+    for item in (cash, debt):
+        item["periodMismatch"] = False
+    return cash, debt
 
 
 def build_shares(dei: dict, warnings: list[str]) -> dict | None:
@@ -235,7 +377,7 @@ def _ttm(entries: list[dict]) -> tuple[str, dict] | None:
     """Return (basis, parts) for one revenue concept. None when it has no full fiscal year."""
     years = [
         e for e in entries
-        if e["start"] and e["form"].startswith("10-K") and 350 <= (_d(e["end"]) - _d(e["start"])).days <= 380
+        if e["start"] and e["form"].startswith(ANNUAL_FORMS) and 350 <= (_d(e["end"]) - _d(e["start"])).days <= 380
     ]
     if not years:
         return None
@@ -268,7 +410,7 @@ def _flow(name: str, entries: list[dict], label: str = "revenueTtm") -> tuple[di
     if built is None:
         return None
     basis, parts = built
-    concept = f"us-gaap:{name}"
+    concept = _c(name)
     periods = {k: _period(v) for k, v in parts.items()}
     if basis == "TTM":
         value = parts["fy"]["val"] + parts["ytd"]["val"] - parts["priorYtd"]["val"]
@@ -324,22 +466,70 @@ def build_free_cash_flow(ocf: dict | None, capex: dict | None, warnings: list[st
     }
 
 
+def _gaap_profile() -> dict:
+    return {
+        "cash": CASH, "debt": {"recipes": DEBT_RECIPES, "shorts": SHORT_DEBT}, "revenue": REVENUE,
+        "netIncome": NET_INCOME, "ocf": OPERATING_CASH_FLOW, "capex": CAPEX,
+    }
+
+
+def _ifrs_profile() -> dict:
+    return {
+        "cash": IFRS_CASH, "debt": {"recipes": IFRS_DEBT_RECIPES, "shorts": ()}, "revenue": IFRS_REVENUE,
+        "netIncome": IFRS_NET_INCOME, "ocf": IFRS_OPERATING_CASH_FLOW, "capex": IFRS_CAPEX,
+    }
+
+
+def is_foreign(slim: dict) -> bool:
+    """A filer with IFRS facts and no US GAAP facts (20-F / 40-F)."""
+    return bool(slim.get("hasIfrs")) and not slim.get("hasUsGaap")
+
+
+def _no_annual_warning(slim: dict) -> list[str]:
+    """A US GAAP filer with no annual report in its facts is probably a successor registrant."""
+    gaap = slim.get("usGaap") or {}
+    if slim.get("mergedFrom") or not gaap:
+        return []
+    if any(e["form"].startswith(ANNUAL_FORMS) for entries in gaap.values() for e in entries):
+        return []
+    return [
+        "no annual report (10-K) in the SEC facts: this may be a successor registrant; "
+        "add its predecessor CIK to PREDECESSOR_CIKS in sources/sec.py"
+    ]
+
+
 def extract(slim: dict, today: date) -> tuple[dict, list[str]]:
     """Return ({cash, debt, sharesOutstanding, revenueTtm, netIncomeTtm, operatingCashFlowTtm, capexTtm, freeCashFlowTtm}, warnings)."""
     warnings: list[str] = []
-    gaap, dei = slim["usGaap"], slim["dei"]
-    ocf = build_flow(gaap, OPERATING_CASH_FLOW, "operatingCashFlowTtm", "operating cash flow", warnings)
-    capex = build_flow(gaap, CAPEX, "capexTtm", "capex", warnings)
+    foreign = is_foreign(slim)
+    gaap = (slim.get("ifrs") or {}) if foreign else slim["usGaap"]
+    dei = slim["dei"]
+    profile = _ifrs_profile() if foreign else _gaap_profile()
+    ocf = build_flow(gaap, profile["ocf"], "operatingCashFlowTtm", "operating cash flow", warnings)
+    capex = build_flow(gaap, profile["capex"], "capexTtm", "capex", warnings)
+    cash = pick_cash(gaap, warnings, profile["cash"])
+    debt = build_debt(gaap, warnings, **profile["debt"])
+    cash, debt = align_cash_debt(gaap, cash, debt, profile["cash"], profile["debt"], warnings)
     values = {
-        "cash": pick_cash(gaap, warnings),
-        "debt": build_debt(gaap, warnings),
+        "cash": cash,
+        "debt": debt,
         "sharesOutstanding": build_shares(dei, warnings),
-        "revenueTtm": build_revenue(gaap, warnings),
-        "netIncomeTtm": build_flow(gaap, NET_INCOME, "netIncomeTtm", "net income", warnings),
+        "revenueTtm": build_flow(gaap, profile["revenue"], "revenueTtm", "revenue", warnings),
+        "netIncomeTtm": build_flow(gaap, profile["netIncome"], "netIncomeTtm", "net income", warnings),
         "operatingCashFlowTtm": ocf,
         "capexTtm": capex,
         "freeCashFlowTtm": build_free_cash_flow(ocf, capex, warnings),
     }
+    if foreign:
+        unit = slim.get("ifrsUnit")
+        for item in values.values():
+            if item is not None and item["unit"] == "USD":
+                item["unit"] = unit
+        warnings.append(
+            f"foreign filer (IFRS, 20-F / 40-F): annual figures in {unit}; shares are the ordinary-share count, not ADS"
+        )
+    else:
+        warnings.extend(_no_annual_warning(slim))
     for field, item in values.items():
         if item is not None:
             _stale(field, item, today, warnings)
@@ -347,8 +537,15 @@ def extract(slim: dict, today: date) -> tuple[dict, list[str]]:
 
 
 def not_applicable_reason(slim: dict | None) -> str | None:
-    if slim is None or not slim.get("hasUsGaap"):
+    if slim is None or not (slim.get("hasUsGaap") or slim.get("hasIfrs")):
         return "no SEC company facts (fund or not an SEC operating company)"
+    return None
+
+
+def foreign_without_values_reason(slim: dict, values: dict) -> str | None:
+    """A foreign filer whose annual IFRS facts give nothing is not applicable (with the reason)."""
+    if is_foreign(slim) and all(item is None for item in values.values()):
+        return "foreign filer (20-F / 40-F, IFRS): no usable annual facts in the SEC company facts"
     return None
 
 
