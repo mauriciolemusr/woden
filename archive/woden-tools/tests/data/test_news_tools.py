@@ -20,6 +20,7 @@ TICKERS = r"www\.sec\.gov/files/company_tickers\.json"
 SUBM = r"data\.sec\.gov/submissions/CIK0001000001"
 ATOM = r"www\.sec\.gov/cgi-bin/browse-edgar"
 INDEX = r"000100000126000030/0001000001-26-000030-index\.htm"
+EX99 = r"000100000126000030/acme_ex99-1\.htm"
 FORM4_BUY = r"data/1000001/0001000001-26-000010\.txt"
 FORM4_GRANT = r"data/1000001/0001000001-26-000011\.txt"
 YAHOO_RSS = r"feeds\.finance\.yahoo\.com/rss/2\.0/headline"
@@ -188,6 +189,7 @@ def fake_etrade(monkeypatch, last, ah="true"):
 def test_earnings_results_has_eps_vs_consensus_exhibit_link_and_after_hours(web, run, sec_contact, monkeypatch):
     sec_routes(web, with_form4=False)
     web.add(INDEX, R(200, text("sec_index_acme.htm"), "text/html"))
+    web.add(EX99, R(200, text("sec_ex99_acme.htm"), "text/html"))
     web.add(SURPRISE, reply("nasdaq_surprise_acme.json"))
     close = acme_bars(web)
     fake_etrade(monkeypatch, last=round(close * 0.95, 2))
@@ -198,6 +200,10 @@ def test_earnings_results_has_eps_vs_consensus_exhibit_link_and_after_hours(web,
     assert row["sec"]["filing"]["exhibit99_1"].endswith("/000100000126000030/acme_ex99-1.htm")
     assert row["surprise"]["row"] == {"fiscalQtrEnd": "Sep 2026", "dateReported": "2026-10-09", "epsActual": 0.31, "epsConsensus": 0.3,
                                       "surprisePct": 3.33, "matchesFiling": True}
+    res = row["results"]  # acc7 item 2: revenue and gross margin from the exhibit 99.1 text
+    assert res["source"] == "sec_8k_ex99_1" and res["url"].endswith("/acme_ex99-1.htm")
+    assert res["revenue"]["amount"] == 2563053000 and res["revenue"]["prior"] == 2197139000 and res["revenue"]["yoyPct"] == 16.7
+    assert res["grossMargin"]["pct"] == 54.7 and res["grossMargin"]["grossProfit"] == 1400735000
     ah = row["afterHours"]
     assert ah["available"] and ah["ahFlag"] is True and ah["regularClose"]["date"] == "2026-10-09" and ah["afterHoursPct"] == -5.0
 
@@ -207,6 +213,7 @@ def test_earnings_results_force_fallback_and_no_blanket_pull(web, run, sec_conta
     web.add(TICKERS, reply("company_tickers_acme.json"))
     web.add(ATOM, reply("sec_atom_acme.xml", "application/atom+xml"))
     web.add(INDEX, R(200, text("sec_index_acme.htm"), "text/html"))
+    web.add(EX99, R(200, text("sec_ex99_acme.htm"), "text/html"))
     web.add(NASDAQ_DAY, R(200, json.dumps({"data": {"rows": [
         {"symbol": "ACME", "name": "Acme", "time": "time-after-hours", "epsForecast": "$0.30", "noOfEsts": "5",
          "lastYearEPS": "$0.25", "fiscalQuarterEnding": "Sep/2026", "marketCap": "$1,000,000"}]}})))
@@ -216,6 +223,7 @@ def test_earnings_results_force_fallback_and_no_blanket_pull(web, run, sec_conta
     assert code == 0 and row["sec"]["source"] == "sec_edgar_atom" and row["afterHours"] is None
     assert row["surprise"]["source"] == "nasdaq_earnings" and row["surprise"]["fallback"]["from"] == "nasdaq_earnings_surprise"
     assert row["surprise"]["row"]["epsActual"] is None and row["surprise"]["row"]["epsConsensus"] == 0.3
+    assert row["results"]["revenue"]["amount"] == 2563053000 and row["results"]["grossMargin"]["pct"] == 54.7  # acc7 item 2
     assert web.count("earnings-surprise") == 0 and web.count(r"data\.sec\.gov") == 0
 
 

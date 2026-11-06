@@ -4,6 +4,8 @@ Only for names you pass in (or `--held`: held and plan names). There is no blank
 Per symbol:
 - SEC: the newest 8-K with item 2.02 in the last `--days` days, with the link to exhibit 99.1 (the press release).
   A foreign filer that files 6-K has no item 2.02: the block says so.
+- Results: revenue (net sales) and gross margin read from the exhibit 99.1 text (the income statement table, then the prose).
+  A company that states no gross profit gets `grossMargin: null` and a note.
 - Nasdaq earnings surprise: EPS reported against the consensus forecast. Backup (`--force-fallback` or on failure):
   the Nasdaq earnings calendar day, which has the consensus forecast only (`epsActual` null).
 - E*TRADE: the last trade and the `ahFlag` (after-hours flag) of a read-only quote, when the token is ACTIVE.
@@ -16,7 +18,7 @@ from datetime import date, timedelta, timezone, datetime
 from .. import bardata, etrade_bridge, output
 from ..core import Context, Result
 from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
-from ..sources import nasdaq, nasdaq_surprise, sec_filings
+from ..sources import earnings_release, nasdaq, nasdaq_surprise, sec_filings
 from ..sources._cal import to_ct
 from ..sources._util import attempt
 from . import _calendar
@@ -80,6 +82,15 @@ def sec_block(ctx: Context, symbol: str, cik: int, days: int, today: date, force
         **({"exhibitNote": f"filing index not read ({error.reason})"} if error is not None else {}),
     }
     return block
+
+
+def results_block(ctx: Context, exhibit_url: str) -> dict:
+    """Revenue and gross margin from the exhibit 99.1 press release (raises on a fetch error)."""
+    page = ctx.http.get(exhibit_url, expect="text", accept="text/html, */*")
+    parsed = earnings_release.parse(page)
+    asof = output.as_of()
+    return {"source": earnings_release.SOURCE, "asOf": asof, "url": exhibit_url, "fallback": None,
+            "revenue": parsed["revenue"], "grossMargin": parsed["grossMargin"], "notes": parsed["notes"]}
 
 
 def surprise_block(ctx: Context, symbol: str, filed: str | None, force: bool, today: date, days: int) -> dict:
@@ -169,7 +180,7 @@ def run(args, ctx: Context) -> Result:
         if ctx.deadline.remaining() < 4:
             missing.extend({"symbol": s, "source": "all", "reason": "not read: the command deadline was near"} for s in symbols[index:])
             break
-        row = {"symbol": symbol, "sec": None, "surprise": None, "afterHours": None}
+        row = {"symbol": symbol, "sec": None, "results": None, "surprise": None, "afterHours": None}
         if ticker_map is None:
             from ..sources import sec
             ticker_map, _i = sec.load_ticker_map(ctx)
@@ -185,6 +196,19 @@ def run(args, ctx: Context) -> Result:
                 if got.get("fallback"):
                     warnings.append(f"{symbol}: SEC PRIMARY {sec_filings.SOURCE} not used ({got['fallback']['reason']}); data from {got['source']}")
         filed = (row["sec"] or {}).get("filing", {}) and row["sec"]["filing"]["filed"]
+        exhibit = ((row["sec"] or {}).get("filing") or {}).get("exhibit99_1")
+        if exhibit:
+            got, error = attempt(results_block, ctx, exhibit)
+            if error is not None:
+                missing.append({"symbol": symbol, "source": earnings_release.SOURCE, "reason": error.reason})
+            else:
+                row["results"] = got
+                if not got["revenue"]:
+                    warnings.append(f"{symbol}: no revenue found in {exhibit}")
+                if not got["grossMargin"]:
+                    warnings.append(f"{symbol}: no gross margin in the release ({'; '.join(got['notes'])})")
+        elif row["sec"] and row["sec"].get("filing"):
+            warnings.append(f"{symbol}: no exhibit 99.1 link on the 8-K index; revenue and gross margin not read")
         got, error = attempt(surprise_block, ctx, symbol, filed or None, args.force_fallback, today, args.days)
         if error is not None:
             missing.append({"symbol": symbol, "source": nasdaq_surprise.SOURCE, "reason": error.reason})
