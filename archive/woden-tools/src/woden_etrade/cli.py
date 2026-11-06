@@ -19,6 +19,7 @@ from . import (
     login,
     orders,
     output,
+    portfolio_state,
     procs,
     snapshots,
     straddle,
@@ -90,6 +91,15 @@ def build_parser() -> argparse.ArgumentParser:
     add("accounts", "List accounts.")
     add("balance", "Account balance, buying power and option level.", account=True)
     add("portfolio", "Positions with greeks and IV (all pages).", account=True)
+    p = add(
+        "portfolio-state",
+        "80/20 tracker: options share, stock share, cash vs cushion, slots vs plan, options headroom. Read only; writes the state file.",
+        account=True,
+    )
+    p.add_argument("--plan", metavar="PATH", help=f"slot plan JSON (default {portfolio_state.DEFAULT_PLAN}; sample: docs/portfolio-plan.sample.json)")
+    p.add_argument("--out", metavar="PATH", help=f"state file to write (default {portfolio_state.DEFAULT_OUT})")
+    p.add_argument("--no-write", action="store_true", help="do not write the state file")
+    p.add_argument("--text", action="store_true", help="print 5 text lines instead of the JSON (warnings go to stderr)")
     p = add("quotes", "Quotes for one or more symbols (25 per call).")
     p.add_argument("symbols", nargs="+", metavar="SYM")
     p = add("expirations", "Option expiration dates, weeklies included.")
@@ -326,6 +336,8 @@ def _place(args, deadline) -> api.Result:
     return _with_client(deadline, lambda c: orders.place_stored_preview(c, args.preview_id))
 
 
+NL = chr(10)
+
 HANDLERS = {
     "login": _login,
     "status": _status,
@@ -333,6 +345,9 @@ HANDLERS = {
     "accounts": lambda a, d: _with_client(d, api.accounts),
     "balance": lambda a, d: _on_account(a, d, api.balance),
     "portfolio": lambda a, d: _on_account(a, d, api.portfolio),
+    "portfolio-state": lambda a, d: _on_account(
+        a, d, lambda c, acct: portfolio_state.run(c, acct, a.plan, a.out, not a.no_write, clock.now())
+    ),
     "quotes": lambda a, d: _with_client(d, lambda c: api.quotes(c, a.symbols)),
     "expirations": lambda a, d: _with_client(d, lambda c: api.expirations(c, a.symbol)),
     "chains": lambda a, d: _with_client(
@@ -389,6 +404,12 @@ def main(argv: list[str] | None = None) -> int:
         result = HANDLERS[args.command](args, deadline)
         if result.missing:
             raise PartialData(f"no data for: {', '.join(result.missing)}")
+        if getattr(args, "text", False):  # portfolio-state --text: 5 plain lines, warnings on stderr
+            watchdog.disarm()
+            sys.stdout.write(NL.join(result.data["lines"]) + NL)
+            for text in result.warnings:
+                sys.stderr.write(f"WARN: {text}" + NL)
+            return config.EXIT_OK
         body = output.envelope(args.command, result.data, result.warnings, **result.extra)
         watchdog.disarm()
         output.write_ok(body)
