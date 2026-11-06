@@ -126,6 +126,9 @@ class FakeEtrade(HTTPAdapter):
 def isolate(monkeypatch, tmp_path):
     # Never touch the real preview store (var/etrade-previews.sqlite) from a test.
     monkeypatch.setenv("WODEN_ETRADE_PREVIEW_DB", str(tmp_path / "previews.sqlite"))
+    # Never write the real Woden portfolio_state.json from a test.
+    monkeypatch.setenv("WODEN_PORTFOLIO_STATE_FILE", str(tmp_path / "portfolio_state.json"))
+    monkeypatch.setenv("WODEN_PORTFOLIO_PLAN_FILE", str(tmp_path / "portfolio_plan.json"))
     store: dict[tuple[str, str], str] = {}
     monkeypatch.setattr(keyring, "get_password", lambda s, n: store.get((s, n)))
     monkeypatch.setattr(keyring, "set_password", lambda s, n, v: store.__setitem__((s, n), v))
