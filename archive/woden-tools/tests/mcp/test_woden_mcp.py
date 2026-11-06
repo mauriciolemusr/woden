@@ -89,6 +89,7 @@ def test_initialize_falls_back_to_a_supported_version():
 
 def test_whitelist_is_at_most_nine_and_all_read_only():
     assert 1 <= len(tools.TOOLS) <= 9
+    assert "bottom_pack" in tools.TOOLS
     listing = [t.listing() for t in tools.TOOLS.values()]
     assert all(t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False for t in listing)
     bad = [n for n in tools.TOOLS if any(w in n for w in ("order", "place", "preview", "cancel", "login", "write", "store"))]
@@ -184,15 +185,32 @@ def test_arguments_are_validated_and_cannot_add_flags(monkeypatch):
     assert not any("--store-db" in part or "--workspace" in part for call in seen for part in call)
 
 
+def test_bottom_pack_never_records_or_refreshes(monkeypatch):
+    seen = []
+    monkeypatch.setattr(tools, "_woden_data", lambda *a, ok_codes=(0,): seen.append((a[0], ok_codes)) or "{}")
+    assert tools.call("bottom_pack", {})[1] is False
+    assert seen == [("bottom-pack", (0, 10))]
+    for args in ({"record": True}, {"refresh_breadth": 400}, {"db": "x"}):
+        assert tools.call("bottom_pack", args)[1] is True
+    assert len(seen) == 1
+
+
+def test_bottom_pack_partial_exit_10_keeps_the_rows(monkeypatch):
+    code = "import sys; print('{\"ok\": false, \"data\": {\"indexes\": []}, \"error\": \"partial_data\"}'); sys.exit(10)"
+    assert tools.run_command([sys.executable, "-c", code], ok_codes=(0, 10)).startswith('{"ok"')
+    with pytest.raises(tools.ToolError):
+        tools.run_command([sys.executable, "-c", code])
+
+
 def test_every_tool_command_name_exists_in_woden_data(monkeypatch):
     from woden_data import cli
     commands, _ = cli.discover()
     seen = []
-    monkeypatch.setattr(tools, "_woden_data", lambda *a: seen.append(a[0]) or "{}")
+    monkeypatch.setattr(tools, "_woden_data", lambda *a, **k: seen.append(a[0]) or "{}")
     for name, args in [("macro", {}), ("quote", {"symbols": ["AAPL"]}), ("company_news", {"symbol": "BE"}),
-                       ("sec_filings", {}), ("econ_calendar", {})]:
+                       ("sec_filings", {}), ("econ_calendar", {}), ("bottom_pack", {})]:
         assert tools.call(name, args)[1] is False
-    assert len(seen) == 5 and all(c in commands for c in seen), (seen, sorted(commands))
+    assert len(seen) == 6 and all(c in commands for c in seen), (seen, sorted(commands))
 
 
 # ---------- file tools and stale ----------
