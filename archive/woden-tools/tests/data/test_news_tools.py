@@ -257,8 +257,22 @@ def test_market_headlines_backup_when_primaries_fail_and_force_fallback(web, run
     assert any("PRIMARY sources gave no rows" in w for w in out["warnings"])
     before = len(web.calls)
     code, out, _ = run("market-headlines", "--force-fallback", "--no-cache")
-    assert code == 0 and [s["source"] for s in out["data"]["sources"]] == ["prnewswire_rss"]
+    assert code == 0 and [s["source"] for s in out["data"]["sources"]] == ["prnewswire_rss", "prnewswire_rss:earnings"]
     assert all("prnewswire" in c["host"] for c in web.calls[before:])
+
+
+def test_market_headlines_backup_keeps_english_market_news_only(web, run):
+    """acc7 item 6: the wire backup drops other languages, law-firm alerts and awards or ceremony news."""
+    web.add(PRN_FINANCE, reply("prn_mixed_feed.xml"))
+    code, out, _ = run("market-headlines", "--force-fallback", "--no-cache")
+    titles = sorted(r["title"] for r in out["data"]["rows"])
+    assert code == 0
+    assert titles == ["Acme Corp Reports Third Quarter 2026 Financial Results",
+                      "Beta Trust Announces Fourth-Quarter Dividend on Class A Shares"]
+    status = out["data"]["sources"][0]
+    assert status["returned"] == 2 and status["dropped"] == {"notEnglish": 3, "notMarket": 1, "legalSpam": 2}
+    assert news_feeds.is_english("ASSAI REPORTS 55% PROFIT SURGE AND DELEVERAGES IN Q3")
+    assert not news_feeds.is_english("La société Flutterwave désignée Meilleur fournisseur de paiement")
 
 
 # ---- chart import guard -----------------------------------------------------------------------
