@@ -110,6 +110,7 @@ def test_forced_bad_path_job_is_named_and_streaks(cron):
     assert lines[0] == "**🚨 Job failure · 04:55 PM CT**"
     bullets = [l for l in lines if l.startswith("• ")]
     assert len(bullets) == 1 and "woden-bad-path-test: 2 failed runs in a row" in bullets[0]
+    assert lines[2] == "**Failing jobs**"  # format_check: a bold section heading before the first bullet
 
 
 def test_single_failure_is_no_change_for_alert_and_streak_resets(cron):
