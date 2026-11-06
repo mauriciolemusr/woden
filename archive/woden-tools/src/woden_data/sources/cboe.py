@@ -14,6 +14,7 @@ from ._util import fetch_checked
 
 SOURCE = "cboe_vix_history"
 VIX_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
+VIX9D_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX9D_History.csv"
 VIX3M_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX3M_History.csv"
 TTL = 3600
 
@@ -47,6 +48,7 @@ def read(ctx: Context, url: str, label: str) -> dict:
         "asOf": day.isoformat(),
         "date": day.isoformat(),
         "close": round(close, 4),
+        "basis": "prior_close",
         "_close": close,  # full precision for the ratio; the command removes this key
         "cache": info.to_dict(),
     }

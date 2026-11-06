@@ -88,8 +88,10 @@ Three separate blocks. There is no blended score. Each block has its own `source
 
 `woden-data macro`
 
-- `vix`, `vix3m`: `https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv` and `VIX3M_History.csv`. Cache 1 hour. Last close and its date.
-- `vixRegime`: `ratio` = VIX / VIX3M, only when both dates are equal (else `null` plus a warning). `regime` is `backwardation` when the ratio is above 1, else `contango`. The regime uses the full-precision ratio; the output rounds to 2 decimals.
+- `vix`, `vix9d`, `vix3m`: live `^VIX`, `^VIX9D`, `^VIX3M` from the Yahoo v7 quote (crumb; one call; no cache; the feed is 15 min late). Each block has `asOf` (time of the quote, New York), `basis` (`live` = session open and quote fresh; else `prior_close`), `previousClose`, `marketState`, `delayMinutes`, `ageMinutes`.
+- Fail loud: in an open session (09:30-16:00 ET, Yahoo `marketState` REGULAR) a quote older than 30 min goes to `missing` (exit 10, `ok:false`, data still printed with `basis: prior_close`). If Yahoo fails, the named backup is the CBOE history files (`https://cdn.cboe.com/api/global/us_indices/daily_prices/{VIX,VIX9D,VIX3M}_History.csv`, cache 1 hour, `basis: prior_close` always). In an open session the backup also exits 10, because a prior close is not live.
+- Root cause of the 11/05 miss (VIX shown 16.61, live 28.18): `macro` read only the CBOE history file. That file ends at the prior session close (11/04 = 16.61). The output had no `asOf` time and no `basis`, and the only stale check was 5 days, so nothing warned.
+- `vixRegime`: `ratio` = VIX / VIX3M, only when both dates are equal (else `null` plus a warning). `regime` is `backwardation` when the ratio is above 1, else `contango`. `ratio9dVix` = VIX9D / VIX. `basis` is `live` only when both are live.
 - `treasury`: the daily par yield curve CSV of the current year from `https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all?type=daily_treasury_yield_curve&field_tdr_date_value={year}&page&_format=csv`. Cache 6 hours. If the file has no rows (early January), the last year is used. `y2`, `y10`, `spread10y2y` (percentage points), `date`.
 - A warning appears when a value is dated more than 5 calendar days ago.
 
