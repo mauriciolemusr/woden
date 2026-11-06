@@ -15,12 +15,13 @@ dependencies = [
 [project.scripts]
 woden-etrade = "woden_etrade.cli:main"
 woden-data = "woden_data.cli:main"
+woden-mcp = "woden_mcp.server:main"
 
 [dependency-groups]
 dev = ["pytest"]
 
 [tool.uv.build-backend]
-module-name = ["woden_etrade", "woden_data"]
+module-name = ["woden_etrade", "woden_data", "woden_mcp"]
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]
