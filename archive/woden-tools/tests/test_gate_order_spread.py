@@ -100,3 +100,19 @@ def test_stale_quote_fails_closed(go, tmp_path, monkeypatch, capsys):
     root = _setup(tmp_path, go)
     rc, out, _ = _run(go, root, monkeypatch, capsys, q(10.0, 10.1, age=900.0), 10.05)
     assert rc == 3 and "stale" in out
+
+
+# ---- p0x 2026-11-06: one-cent spread (live MNST 46.51 / 46.52) ----
+@pytest.mark.parametrize("bid,ask,lim,side,ok", [
+    (46.51, 46.52, 46.51, "BUY", True),    # resting at the bid is allowed on a one-cent spread
+    (46.51, 46.52, 46.52, "BUY", False),   # never buy at the ask
+    (46.52, 46.53, 46.53, "BUY", False),   # was a float accident that passed
+    (46.52, 46.53, 46.53, None, False),    # same, with no side given
+    (46.51, 46.52, 46.52, "SELL", True),   # a sale rests at the ask
+    (46.51, 46.52, 46.51, "SELL", False),  # a sale at the bid gives the spread away
+    (46.51, 46.52, 46.515, "BUY", True),   # the mid still passes
+    (10.00, 10.05, 10.00, "BUY", False),   # a five-cent spread has room inside: the bid alone is not enough
+])
+def test_check_spread_one_cent(go, bid, ask, lim, side, ok):
+    r, prob = go.check_spread(bid, ask, lim, side)
+    assert prob is None and r["ok"] is ok
