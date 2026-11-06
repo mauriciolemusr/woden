@@ -1,7 +1,7 @@
 """Revenue and gross margin from an 8-K exhibit 99.1 (the earnings press release).
 
 Pure parsing, no network. `parse(html)` returns a dict, or None fields where the release does not say.
-Order of trust:
+Sources, best first:
 1. The income-statement table row ("Net sales  $ 2,563,053  $ 2,197,139 ...", units from the table header).
 2. The prose ("Net sales ... increased 16.7 percent to $2.56 billion").
 Gross margin: the release's own "Gross profit as a percentage of net sales ... 54.7 %" first; else gross profit / sales
