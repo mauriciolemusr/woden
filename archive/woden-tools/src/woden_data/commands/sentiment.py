@@ -1,6 +1,9 @@
 """`sentiment SYM [--reddit-wait | --no-reddit]`: three separate retail blocks (ApeWisdom, StockTwits, Reddit).
 
 There is no blended score. Each block has its own `source`, `asOf` and `cache`.
+
+`--force-fallback` skips ApeWisdom (the first source) and reads the other two, StockTwits and Reddit. The `apewisdom`
+block is null, `fallback` names the two sources used, and a warning says so. Under `--no-reddit` only StockTwits is read.
 """
 
 import argparse
@@ -34,6 +37,11 @@ def add_arguments(parser) -> None:
         help=f"wait for the Reddit limit (one request per 65 s) and read all 3 feeds; deadline {reddit.WAIT_TIMEOUT:g} s",
     )
     parser.add_argument(
+        "--force-fallback",
+        action="store_true",
+        help="skip ApeWisdom; read the other two sources (StockTwits, Reddit)",
+    )
+    parser.add_argument(
         "--no-reddit",
         action="store_true",
         help="do not read Reddit: all 3 feeds are SKIPPED (not_requested); no request, no cache read",
@@ -51,14 +59,20 @@ def run(args, ctx: Context) -> Result:
     errors = []
     data = {"symbol": symbol, "apewisdom": None, "stocktwits": None, "reddit": None}
 
-    got, error = attempt(apewisdom.read, ctx, symbol)
-    if error is not None:
-        errors.append(error)
-        missing.append({"source": apewisdom.SOURCE, "reason": error.reason})
+    forced = bool(getattr(args, "force_fallback", False))
+    if forced:
+        used = [stocktwits.SOURCE] + ([] if skip else [reddit.SOURCE])
+        data["fallback"] = {"from": apewisdom.SOURCE, "reason": "forced by --force-fallback", "to": used}
+        warnings.append(f"PRIMARY {apewisdom.SOURCE} skipped (--force-fallback); sentiment comes from backup sources {', '.join(used)}")
     else:
-        data["apewisdom"] = got[0]
-        warnings.extend(got[1])
-        missing.extend(got[2])
+        got, error = attempt(apewisdom.read, ctx, symbol)
+        if error is not None:
+            errors.append(error)
+            missing.append({"source": apewisdom.SOURCE, "reason": error.reason})
+        else:
+            data["apewisdom"] = got[0]
+            warnings.extend(got[1])
+            missing.extend(got[2])
 
     got, error = attempt(stocktwits.read, ctx, symbol)
     if error is not None:

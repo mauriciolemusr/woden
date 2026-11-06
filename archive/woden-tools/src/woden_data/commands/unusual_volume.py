@@ -4,6 +4,7 @@ Raw rows only. The Finviz signal is the filter; this tool adds none and ranks no
 as Finviz lists them (relative volume, high to low). Optional flags: --limit, --min-rel-volume, --min-price.
 Backup when Finviz fails: Yahoo daily bars for the symbols you pass with --symbols (relative volume
 = last session volume / mean of the 20 sessions before it), always named in the output.
+`--force-fallback` skips Finviz and uses that backup. It needs --symbols; without them it fails ("no backup source").
 """
 
 import argparse
@@ -11,7 +12,7 @@ import re
 
 from .. import bardata, output
 from ..core import Context, Result
-from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
+from ..errors import ConfigError, DataError, DeadlineExceeded, SourceError, UsageError
 from ..sources import finviz_screener as fs
 from ..sources._util import fetch_checked
 
@@ -46,6 +47,7 @@ def add_arguments(parser) -> None:
     parser.add_argument("--min-rel-volume", type=_nonneg, help="keep rows with relative volume at or above this (rows without it are dropped)")
     parser.add_argument("--min-price", type=_nonneg, help="keep rows with a price at or above this")
     parser.add_argument("--symbols", help="comma list: backup symbols for Yahoo bars if Finviz fails")
+    parser.add_argument("--force-fallback", action="store_true", help="skip Finviz; use Yahoo bars for --symbols (needs --symbols)")
 
 
 def fetch_pages(ctx: Context, limit: int | None) -> tuple[list[dict], int | None, str, list[str]]:
@@ -120,7 +122,12 @@ def run(args, ctx: Context) -> Result:
     warnings: list[str] = []
     missing: list = []
     fallback = None
+    forced = bool(getattr(args, "force_fallback", False))
+    if forced and not symbols:
+        raise UsageError("no backup source without --symbols: the backup is Yahoo bars for the symbols you pass")
     try:
+        if forced:
+            raise SourceError("forced by --force-fallback")
         rows, total, as_of, w = fetch_pages(ctx, args.limit)
         warnings.extend(w)
         source = fs.SOURCE
@@ -137,7 +144,8 @@ def run(args, ctx: Context) -> Result:
         total, source = None, "yahoo_bars"
         for r in rows:
             r["source"], r["asOf"] = "yahoo_bars", as_of
-        warnings.append(f"PRIMARY FAILED ({primary.reason}); data comes from backup source yahoo_bars for the {len(symbols)} symbol(s) you passed")
+        why = f"PRIMARY {fs.SOURCE} skipped (--force-fallback)" if forced else f"PRIMARY FAILED ({primary.reason})"
+        warnings.append(f"{why}; data comes from backup source yahoo_bars for the {len(symbols)} symbol(s) you passed")
     before = len(rows)
     if args.min_rel_volume is not None:
         rows = [r for r in rows if r.get("relativeVolume") is not None and r["relativeVolume"] >= args.min_rel_volume]
