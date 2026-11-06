@@ -55,7 +55,7 @@ data = ctx.http.get(url, accept="application/json")  # a different Accept header
 - To add a host, add one row to `HOSTS`. That is a change of the security model: ask the main first.
 - Pacing is automatic and holds across processes (the last request time per host is in the SQLite file). You do not sleep yourself.
 - Retries are automatic: HTTP 429 or a "too many requests" body: 2 retries with backoff, then `RateLimited` (exit 4). HTTP 5xx: 2 retries, then `Unavailable` (exit 5). Network error or timeout: 1 retry, then `NetworkError` (exit 7). A 200 that is not JSON when you asked for JSON: `SourceError` (exit 6). HTTP 404: `NotFound` (a `SourceError`, exit 6): catch it if 404 has a meaning for you (for example an unknown symbol).
-- SEC hosts need a contact. The client builds the user agent from `config.sec_contact()`. If the setting is missing it raises `ConfigError` (exit 9, reason "set WODEN_DATA_SEC_CONTACT (an email) for the SEC user agent"). Do not catch it.
+- SEC hosts need a contact. The client builds the user agent from `config.sec_contact()`. If the setting is missing it raises `ConfigError` (exit 9, reason "set WODEN_DATA_SEC_CONTACT for the SEC user agent: use the @woden.local placeholder, never a personal email"). Do not catch it.
 - Ask without waiting: `ctx.http.may_call("www.reddit.com")` is True when a call is allowed now. `ctx.http.wait_needed(host)` gives the seconds to wait. Neither takes a slot. Reddit has a 65 s gap: a command can skip Reddit when `may_call` is False and add a warning.
 - `ctx.http.requests_made` counts the requests sent (retries included).
 

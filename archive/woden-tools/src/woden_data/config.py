@@ -6,6 +6,7 @@ Settings: env `WODEN_DATA_<NAME>` first, then the JSON file `var/woden-data.json
 
 import json
 import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]  # the repo root (src/woden_data/config.py)
@@ -59,11 +60,23 @@ def setting(name: str) -> str | None:
     return None
 
 
+PLACEHOLDER_DOMAIN = "woden.local"
+_EMAIL = re.compile(r"[^\s@<>()\[\],;]+@([^\s@<>()\[\],;]+)")
+_NEED_PLACEHOLDER = "use the @woden.local placeholder, never a personal email"
+
+
+def contact_is_safe(value: str) -> bool:
+    """True when the contact has no email, or only emails at the placeholder domain."""
+    return all(m.group(1).lower().rstrip(".") == PLACEHOLDER_DOMAIN for m in _EMAIL.finditer(value))
+
+
 def sec_contact() -> str:
-    """The contact for the SEC user agent. Missing = the config error (exit 9)."""
+    """The contact for the SEC user agent. Missing or a real email = the config error (exit 9)."""
     from .errors import ConfigError
 
     value = setting("SEC_CONTACT")
     if value is None:
-        raise ConfigError("set WODEN_DATA_SEC_CONTACT (an email) for the SEC user agent")
+        raise ConfigError(f"set WODEN_DATA_SEC_CONTACT for the SEC user agent: {_NEED_PLACEHOLDER}")
+    if not contact_is_safe(value):
+        raise ConfigError(f"WODEN_DATA_SEC_CONTACT holds a real email: {_NEED_PLACEHOLDER}")
     return value
