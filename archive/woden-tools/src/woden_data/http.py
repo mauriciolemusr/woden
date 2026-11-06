@@ -70,6 +70,12 @@ HOSTS: dict[str, HostPolicy] = {
     "openinsider.com": HostPolicy("browser", "text/html, */*", 1.0, scheme="http"),  # backup for `insiders`; no https
     "finviz.com": HostPolicy("browser", "text/html, */*", 1.0),  # backup for `insiders`; needs browser UA
     "fc.yahoo.com": HostPolicy("browser", "*/*", 0.5),  # answers 404 and sets the cookie for the Yahoo crumb
+    # T8 calendar hosts. BLS refuses a browser UA (403) and accepts a plain bot UA with a contact: use the "sec" UA.
+    "www.bls.gov": HostPolicy("sec", "text/calendar, text/plain, */*", 1.0),
+    "www.federalreserve.gov": HostPolicy("browser", "text/html, */*", 1.0),
+    "www.bea.gov": HostPolicy("browser", "text/html, */*", 1.0),
+    "nfs.faireconomy.media": HostPolicy("browser", JSON_ACCEPT, 1.0),  # ForexFactory week JSON; unofficial backup
+    "efts.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.25),  # EDGAR full-text search; at most 4 requests per second
 }
 
 _REDIRECTS = (301, 302, 303, 307, 308)

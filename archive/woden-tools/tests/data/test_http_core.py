@@ -28,6 +28,7 @@ HOSTS = [
     "api.nasdaq.com", "www.nasdaq.com", "www.sec.gov", "data.sec.gov", "apewisdom.io",
     "api.stocktwits.com", "www.reddit.com", "cdn.cboe.com", "cdn-api.cboe.com", "home.treasury.gov",
     "www.nasdaqtrader.com", "openinsider.com", "finviz.com", "fc.yahoo.com",
+    "www.bls.gov", "www.federalreserve.gov", "www.bea.gov", "nfs.faireconomy.media", "efts.sec.gov",  # T8 calendar hosts
 ]
 
 
@@ -58,7 +59,7 @@ def test_allowlist_rejects_other_host_non_get_and_plain_http(web, client):
         http.check_allowed("GET", f"https://{host}/x")
 
 
-def test_host_table_has_the_17_hosts_and_the_paces():
+def test_host_table_has_the_22_hosts_and_the_paces():
     assert sorted(http.HOSTS) == sorted(HOSTS)
     gaps = {h: p.min_gap for h, p in http.HOSTS.items()}
     assert gaps["query1.finance.yahoo.com"] == 0.5
