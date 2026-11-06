@@ -48,7 +48,7 @@ def test_values_with_their_filings(web, run, sec_contact):
         12345678, "shares", "2026-07-31", "dei:EntityCommonStockSharesOutstanding")
     assert data["asOf"] == "2026-08-05" and data["cache"]["facts"]["hit"] is False
     ua = [c["headers"]["User-Agent"] for c in web.calls]
-    assert all("tester@example.com" in a for a in ua) and len(web.calls) == 2
+    assert all("tester@woden.local" in a for a in ua) and len(web.calls) == 2
 
 
 def test_revenue_ttm_is_fy_plus_ytd_minus_year_ago_ytd(web, run, sec_contact):

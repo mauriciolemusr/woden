@@ -56,7 +56,7 @@ def test_rows_keep_every_code_with_source_and_asof(web, run, sec_contact):
 def test_sec_requests_use_the_sec_user_agent_and_pacing(web, run, sec_contact):
     sec_routes(web)
     run("insiders", "--days", "2")
-    assert all(c["headers"]["User-Agent"].endswith("(tester@example.com)") for c in web.calls)
+    assert all(c["headers"]["User-Agent"].endswith("(tester@woden.local)") for c in web.calls)
     assert {c["host"] for c in web.calls} == {"www.sec.gov"}
 
 

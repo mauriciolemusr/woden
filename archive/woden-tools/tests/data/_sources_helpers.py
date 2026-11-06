@@ -32,8 +32,8 @@ def unavailable() -> R:
 
 @pytest.fixture
 def sec_contact(monkeypatch):
-    monkeypatch.setenv("WODEN_DATA_SEC_CONTACT", "tester@example.com")
-    return "tester@example.com"
+    monkeypatch.setenv("WODEN_DATA_SEC_CONTACT", "tester@woden.local")
+    return "tester@woden.local"
 
 
 @pytest.fixture
