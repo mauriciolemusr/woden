@@ -313,6 +313,12 @@ def run(args, ctx: Context) -> Result:
             failed.add(nasdaq.SOURCE)
         sources.append({"source": nasdaq.SOURCE, "status": "failed" if er_missing else "ok", "symbols": symbols})
         items += [earnings_item(r) for r in er_rows]
+    # an event that is already over (earlier today, or an earlier day) is not a calendar item; filings keep their own rule
+    clock_now = now_ct.strftime("%H:%M")
+    items = [
+        i for i in items
+        if i.get("time_ct") is None or (i["date"], i["time_ct"]) >= (today.isoformat(), clock_now)
+    ]
     # one item per event id (two sources can give the same one)
     unique: dict[str, dict] = {}
     for item in items:

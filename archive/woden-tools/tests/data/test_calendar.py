@@ -273,6 +273,7 @@ def test_calendar_write_end_to_end_second_run_adds_zero(web, run, sec_contact, t
     cal = json.loads((ws / "state" / "calendar.json").read_text(encoding="utf-8"))
     ids = {e["event_id"]: e for e in cal["events"]}
     assert {"CPI_2026-11-10", "PPI_2026-11-13", "FOMC_MIN_2026-11-18", "ER_GME_2026-11-12", "ANT_S1A_0001628280-26-068676"} <= set(ids)
+    assert "JOBS_2026-11-06" not in ids and "ER_GME_2026-11-06" not in ids  # 07:30 CT today is already over at 12:00 CT
     assert all(e["source"] and e["asOf"] for e in cal["events"]) and cal["count"] == len(cal["events"])
     assert ids["ER_GME_2026-11-12"]["part"] == "AMC" and ids["ER_GME_2026-11-12"]["time_ct"] == "15:30"
     day10 = (ws / "actions" / "2026-11-10.md").read_bytes()
