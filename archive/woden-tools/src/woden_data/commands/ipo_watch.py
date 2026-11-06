@@ -7,6 +7,8 @@ and Anduril when missing). EDGAR full-text search is the primary source. When it
 (CIK unknown) as the named backup. The Nasdaq IPO calendar has no backup: a failure goes to `missing`.
 
 Filing row: `form, filed, accn, url, company, cik, match` plus `watch`, `key`, `event_id`, `source`, `asOf`.
+IPO calendar row event ids: `<KEY>_LISTING_<date>` (priced), `<KEY>_PRICING_<date>` (expected pricing date), else `<KEY>_IPO<STATUS>_<deal>`.
+For Anthropic (key ANT) these are `ANT_LISTING_<YYYY-MM-DD>` and `ANT_PRICING_<YYYY-MM-DD>`.
 `match` is `fts_company_name`, `cik` or `company_search`.
 """
 
@@ -40,6 +42,19 @@ def _stamp(ctx: Context) -> str:
 
 def filing_event_id(key: str, row: dict) -> str:
     return f"{key}_{_calendar.form_key(row['form'])}_{row['accn']}"
+
+
+def ipo_event_id(key: str, row: dict) -> str:
+    """Event id of a Nasdaq IPO calendar row.
+
+    `<KEY>_LISTING_<date>` when the deal is priced (listed) and `<KEY>_PRICING_<date>` when it has an expected pricing date.
+    The memory register matches `ANT_LISTING*`. A filed deal, or a row with no date, keeps `<KEY>_IPO<STATUS>_<deal>`.
+    """
+    if row.get("date") and row["status"] == "priced":
+        return f"{key}_LISTING_{row['date']}"
+    if row.get("date") and row["status"] == "upcoming":
+        return f"{key}_PRICING_{row['date']}"
+    return f"{key}_IPO{row['status'].upper()}_{row['dealId'] or row['company']}"
 
 
 def collect(
@@ -108,8 +123,7 @@ def collect(
         for row in month_rows:
             for name, key in names:
                 if name.lower() in row["company"].lower() and row["status"] in ("priced", "upcoming", "filed"):
-                    deal = row["dealId"] or row["company"]
-                    event_id = f"{key}_IPO{row['status'].upper()}_{deal}"
+                    event_id = ipo_event_id(key, row)
                     if event_id in seen:
                         continue
                     seen.add(event_id)
