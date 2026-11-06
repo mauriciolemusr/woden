@@ -20,14 +20,14 @@ ETRADE_BATCH = 25
 
 
 def add_arguments(parser) -> None:
-    parser.add_argument("symbols", nargs="?", metavar="A,B,C", help="comma list of symbols (at most %d)" % yahoo_quote.MAX_SYMBOLS)
+    parser.add_argument("symbols", nargs="*", metavar="A,B,C", help="symbols, space or comma separated (at most %d)" % yahoo_quote.MAX_SYMBOLS)
     parser.add_argument("--symbols-file", metavar="PATH", help="text file, one symbol per line; # comments skipped")
 
 
 def _symbols(args) -> list[str]:
     out: list[str] = []
-    if args.symbols:
-        out.extend(p.strip() for p in args.symbols.split(",") if p.strip())
+    for token in args.symbols or []:
+        out.extend(p.strip() for p in token.split(",") if p.strip())
     if args.symbols_file:
         try:
             text = Path(args.symbols_file).read_text(encoding="utf-8-sig")
@@ -111,5 +111,7 @@ def run(args, ctx: Context) -> Result:
     rows.sort(key=lambda r: position.get(r["symbol"], 10**6))
     if any((r.get("delayMinutes") or 0) > 0 for r in rows):
         warnings.append("some quotes are delayed; see delayMinutes per row")
+    if source == yahoo_quote.SOURCE:
+        warnings.append("Yahoo quotes can be delayed 15-20 minutes: check priceTime and delayMinutes before you trade on a price")
     data = {"source": source, "fallback": fallback, "asOf": {source: as_of}, "counts": {"asked": len(symbols), "rows": len(rows)}, "rows": rows}
     return Result(data, warnings=warnings, missing=missing)

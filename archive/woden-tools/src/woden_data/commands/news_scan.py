@@ -3,23 +3,26 @@
 Raw data only. A catalyst tag is a keyword match on the headline text, a label and not a verdict.
 `spike3x` is a plain flag: mentions today / mentions 24 h ago is 3 or more. Nothing is ranked or dropped
 by a hidden rule; the only window is --days (shown in `filters`).
-News source: Yahoo v1 search. Named backup per symbol when it fails: Yahoo RSS, then Nasdaq RSS.
+News source: Yahoo RSS `headline?s=SYM` (company items by ticker). Named backup per symbol when it fails: Yahoo v1 search,
+then Nasdaq RSS. SEC filings of the company (8-K with a watch item, 6-K, S-1 family) are added as rows with `kind: "filing"`,
+and Google News items whose title names the company (`"<Company>" stock when:Nd`) as rows with `kind: "name_search"`,
+unless `--no-filings` or `--market-top`; a failed filings or name read is a warning, not a missing symbol.
 Mentions: ApeWisdom (one read of all pages per run).
 """
 
 import argparse
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import bardata, mentions, output
 from ..core import Context, Result
 from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
-from ..sources import rss, yahoo_search
+from ..sources import news_feeds, rss, sec_filings, yahoo_search
 from ..sources._util import attempt, fetch_checked
 
 NAME = "news-scan"
-HELP = "Headlines (Yahoo search; RSS backup) with catalyst labels and ApeWisdom mention counts for given symbols or the top mentioned."
+HELP = "Headlines (Yahoo RSS; Yahoo search backup) + SEC filings with catalyst labels and ApeWisdom mention counts for given symbols or the top mentioned."
 DEFAULT_TIMEOUT = 300.0
 MAX_SYMBOLS = 300
 SPIKE_RATIO = 3.0
@@ -55,7 +58,7 @@ def _bounded(low: int, high: int):
 
 
 def add_arguments(parser) -> None:
-    parser.add_argument("--symbols", help="comma list of symbols")
+    parser.add_argument("--symbols", "--symbol", dest="symbols", help="comma list of symbols (--symbol is the same option)")
     parser.add_argument("--symbols-file", metavar="PATH", help="text file, one symbol per line; # comments skipped")
     parser.add_argument("--market-top", type=_bounded(1, MAX_SYMBOLS), metavar="N",
                         help="use the N most mentioned symbols on ApeWisdom (by rank) as the symbol set")
@@ -63,6 +66,8 @@ def add_arguments(parser) -> None:
     parser.add_argument("--news-count", type=_bounded(1, yahoo_search.MAX_NEWS), default=10,
                         help=f"headlines asked per symbol, 1-{yahoo_search.MAX_NEWS} (default 10)")
     parser.add_argument("--no-mentions", action="store_true", help="skip ApeWisdom")
+    parser.add_argument("--no-filings", action="store_true", help="skip the SEC filings rows (they are skipped with --market-top)")
+    parser.add_argument("--force-fallback", action="store_true", help="skip Yahoo RSS; use the backups (Yahoo search, then Nasdaq RSS; EDGAR atom for filings)")
 
 
 def _symbols(args) -> list[str]:
@@ -102,45 +107,131 @@ def mention_block(row: dict | None, board_as_of: str) -> dict:
 
 
 def _search(ctx: Context, symbol: str, count: int):
-    return fetch_checked(
+    data, info = fetch_checked(
         ctx, yahoo_search.URL, yahoo_search.params(symbol, count), source=yahoo_search.SOURCE,
         ttl=yahoo_search.TTL, parse=yahoo_search.check,
     )
+    return yahoo_search.items(data), yahoo_search.SOURCE, info.fetched_at
 
 
-def _rss(ctx: Context, symbol: str):
-    """Backup: Yahoo RSS then Nasdaq RSS. Return (items, source name, fetched_at) or raise the last error."""
-    last = None
-    for source, url, params in (
-        (rss.YAHOO, rss.YAHOO_URL, {"s": symbol, "region": "US", "lang": "en-US"}),
-        (rss.NASDAQ, rss.NASDAQ_URL, {"symbol": symbol}),
-    ):
-        got, error = attempt(
-            fetch_checked, ctx, url, params, source=source, ttl=rss.TTL, expect="text",
-            parse=lambda text, s=source: rss.parse_items(text, s),
-        )
+def _feed(ctx: Context, source: str, url: str, params: dict):
+    items, info = fetch_checked(
+        ctx, url, params, source=source, ttl=rss.TTL, expect="text", parse=lambda text: rss.parse_items(text, source)
+    )
+    return items, source, info.fetched_at
+
+
+def _yahoo_rss(ctx: Context, symbol: str, count: int):
+    items, source, fetched = _feed(ctx, rss.YAHOO, rss.YAHOO_URL, {"s": symbol, "region": "US", "lang": "en-US"})
+    return sorted(items, key=lambda i: i["published"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:count], source, fetched
+
+
+def _nasdaq_rss(ctx: Context, symbol: str, count: int):
+    return _feed(ctx, rss.NASDAQ, rss.NASDAQ_URL, {"symbol": symbol})
+
+
+# Yahoo RSS is the primary (company items by ticker). Yahoo search is the named backup, then Nasdaq RSS.
+SOURCES = (
+    (rss.YAHOO, _yahoo_rss),
+    (yahoo_search.SOURCE, lambda ctx, symbol, count: _search(ctx, symbol, count)),
+    (rss.NASDAQ, _nasdaq_rss),
+)
+
+
+def _read_headlines(ctx: Context, symbol: str, count: int, force: bool, status: dict, warnings: list[str]):
+    chain = SOURCES[1:] if force else SOURCES
+    if force:
+        status["fallbackFrom"] = {"source": rss.YAHOO, "reason": "forced by --force-fallback"}
+        status["source"] = chain[0][0]
+    first_error = None
+    for index, (name, call) in enumerate(chain):
+        got, error = attempt(call, ctx, symbol, count)
         if error is None:
-            items, info = got
-            return items, source, info.fetched_at
-        last = error
-    raise last
+            items, source, fetched = got
+            status["source"], status["asOf"] = source, output.iso_ny(fetched)
+            if index and not force:
+                status["fallbackFrom"] = {"source": rss.YAHOO, "reason": first_error.reason}
+                warnings.append(f"{symbol}: PRIMARY FAILED ({first_error.reason}); headlines come from backup source {source}")
+            elif force:
+                warnings.append(f"{symbol}: PRIMARY {rss.YAHOO} skipped (--force-fallback); headlines come from backup source {source}")
+            return items, source
+        if isinstance(error, DeadlineExceeded):
+            raise error
+        first_error = first_error or error
+    raise first_error
 
 
-def news_for(ctx: Context, symbol: str, count: int, cutoff, warnings: list[str]) -> tuple[list[dict], dict]:
-    """Return (rows, status). status: source, asOf, fallbackFrom (reason or None), found, kept."""
-    status = {"source": yahoo_search.SOURCE, "asOf": None, "fallbackFrom": None}
+def filing_rows(ctx: Context, symbol: str, cutoff, force: bool, warnings: list[str]) -> tuple[list[dict], str | None]:
+    """SEC filings of the company as news rows: 8-K with a watch item, 6-K, and S-1 family. A failure is a warning.
+
+    Return (rows, cleaned company name or None). The name feeds the Google News name search.
+    """
     try:
-        data, info = _search(ctx, symbol, count)
-        items = yahoo_search.items(data)
-        status["asOf"] = output.iso_ny(info.fetched_at)
-        source = yahoo_search.SOURCE
+        cik = sec_filings.find_cik(ctx, symbol)
+        if cik is None:
+            return [], None
+        loaded = sec_filings.load(ctx, cik, force)
     except (ConfigError, UsageError, DeadlineExceeded):
         raise
-    except DataError as primary:
-        status["fallbackFrom"] = {"source": yahoo_search.SOURCE, "reason": primary.reason}
-        items, source, fetched = _rss(ctx, symbol)  # raises if the backups fail too
-        status["source"], status["asOf"] = source, output.iso_ny(fetched)
-        warnings.append(f"{symbol}: PRIMARY FAILED ({primary.reason}); headlines come from backup source {source}")
+    except DataError as error:
+        warnings.append(f"{symbol}: SEC filings not read ({error.reason})")
+        return [], None
+    asof = output.iso_ny(loaded["fetched_at"])
+    out = []
+    for row in loaded["rows"]:
+        if sec_filings.category(row["form"]) not in ("8-K", "6-K", "offering") or not sec_filings.wanted_by_form(row):
+            continue
+        when = datetime.fromisoformat(row["accepted_at"]) if row.get("accepted_at") else None
+        if when is None or when < cutoff:
+            continue
+        title = sec_filings.describe(row)
+        out.append(
+            {
+                "title": title, "link": row["url"], "publisher": "SEC EDGAR", "published": output.iso_ny(when),
+                "relatedTickers": [symbol], "mentionsSymbol": True, "catalysts": tag(title), "kind": "filing",
+                "source": loaded["source"], "asOf": asof, "form": row["form"], "items": row["items"],
+            }
+        )
+    return out, news_feeds.clean_name(loaded["company"])
+
+
+def name_rows(ctx: Context, symbol: str, company: str, days: int, count: int, cutoff, have: list[dict], warnings: list[str]) -> list[dict]:
+    """Google News `"<Company>" stock when:Nd`: items whose title names the company and that no other row has (by link or title)."""
+    got, error = attempt(
+        fetch_checked, ctx, news_feeds.GOOGLE_URL, news_feeds.google_params(news_feeds.company_query(company, days)),
+        source=news_feeds.GOOGLE, ttl=news_feeds.TTL, expect="text", parse=lambda text: rss.parse_items(text, news_feeds.GOOGLE),
+    )
+    if isinstance(error, DeadlineExceeded):
+        raise error
+    if error is not None:
+        warnings.append(f"{symbol}: Google News name search failed ({error.reason})")
+        return []
+    items, info = got
+    seen_links = {rss.link_key(r["link"]) for r in have}
+    seen_titles = {rss.title_key(r["title"]) for r in have}
+    out = []
+    for item in (news_feeds.tidy_title(i) for i in items):
+        if item["published"] is None or item["published"] < cutoff or not news_feeds.mentions_name(item, company):
+            continue
+        if rss.link_key(item["link"]) in seen_links or rss.title_key(item["title"]) in seen_titles:
+            continue
+        out.append(
+            {
+                "title": item["title"], "link": item["link"], "publisher": item.get("publisher"),
+                "published": output.iso_ny(item["published"]), "relatedTickers": [], "mentionsSymbol": None,
+                "catalysts": tag(item["title"]), "kind": "name_search", "source": news_feeds.GOOGLE, "asOf": output.iso_ny(info.fetched_at),
+            }
+        )
+    out.sort(key=lambda r: r["published"], reverse=True)
+    return out[:count]
+
+
+def news_for(
+    ctx: Context, symbol: str, count: int, cutoff, warnings: list[str], force: bool = False, filings: bool = True, days: int = 7
+) -> tuple[list[dict], dict]:
+    """Return (rows, status). status: source, asOf, fallbackFrom (reason or None), found, kept, filings."""
+    status = {"source": rss.YAHOO, "asOf": None, "fallbackFrom": None}
+    items, source = _read_headlines(ctx, symbol, count, force, status, warnings)
     status["found"] = len(items)
     rows = []
     for it in items:
@@ -160,6 +251,15 @@ def news_for(ctx: Context, symbol: str, count: int, cutoff, warnings: list[str])
                 "asOf": status["asOf"],
             }
         )
+    status["filings"] = status["nameSearch"] = None
+    if filings:
+        extra, company = filing_rows(ctx, symbol, cutoff, force, warnings)
+        status["filings"] = len(extra)
+        rows.extend(extra)
+        if company:
+            named = name_rows(ctx, symbol, company, days, count, cutoff, rows, warnings)
+            status["nameSearch"] = {"company": company, "added": len(named)}
+            rows.extend(named)
     rows.sort(key=lambda r: r["published"], reverse=True)
     status["kept"] = len(rows)
     return rows, status
@@ -195,7 +295,10 @@ def run(args, ctx: Context) -> Result:
     rows = []
     for symbol in symbols:
         try:
-            news, status = news_for(ctx, symbol, args.news_count, cutoff, warnings)
+            news, status = news_for(
+                ctx, symbol, args.news_count, cutoff, warnings, force=args.force_fallback,
+                filings=not (args.no_filings or args.market_top), days=args.days,
+            )
         except (ConfigError, UsageError):
             raise
         except DeadlineExceeded as stop:

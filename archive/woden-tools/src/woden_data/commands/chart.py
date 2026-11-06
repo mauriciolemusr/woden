@@ -4,13 +4,15 @@ matplotlib is imported inside `run` only, so the other commands (and `--help`) s
 """
 
 import argparse
+import importlib
 import os
+import sys
 from pathlib import Path
 
 from .. import bardata, config, output
 from .. import indicators as ind
 from ..core import Context, Result
-from ..errors import UsageError
+from ..errors import ConfigError, UsageError
 
 NAME = "chart"
 HELP = "PNG chart: candles, volume, SMA 20/50/200, support and resistance."
@@ -37,6 +39,28 @@ def add_arguments(parser) -> None:
         "--days", type=_days, default=DEFAULT_DAYS, help=f"sessions to draw, {MIN_DAYS} to {MAX_DAYS} (default %(default)s)"
     )
     parser.add_argument("--out", metavar="PATH", help="output file, must end with .png (default var/charts/SYM-<time>.png)")
+
+
+def drop_foreign_pythonpath() -> list[str]:
+    """Remove PYTHONPATH `site-packages` folders of another Python from `sys.path` before matplotlib loads.
+
+    A PYTHONPATH that points at the site-packages of another Python (for example 3.14) puts its Pillow or numpy in
+    front of this venv's copy. The compiled files do not fit this Python and the import fails. A folder inside this
+    interpreter's own prefix, and any folder without `site-packages` in its name (the repo `src`), stays. Return what was removed.
+    """
+    own = [os.path.normcase(os.path.abspath(p)) for p in {sys.prefix, sys.base_prefix, sys.exec_prefix}]
+    from_env = {os.path.normcase(os.path.abspath(p)) for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p}
+    removed = []
+    for entry in list(sys.path):
+        if not entry:
+            continue
+        norm = os.path.normcase(os.path.abspath(entry))
+        if norm in from_env and "site-packages" in norm and not any(norm.startswith(prefix) for prefix in own):
+            sys.path.remove(entry)
+            removed.append(entry)
+    if removed:
+        importlib.invalidate_caches()
+    return removed
 
 
 def _target(args, symbol: str, ctx: Context) -> Path:
@@ -95,7 +119,15 @@ def run(args, ctx: Context) -> Result:
     dates_done = [r["date"] for r in done]
     levels = ind.levels(dates_done, [r["high"] for r in done], [r["low"] for r in done], done[-1]["close"])
 
-    from .. import charting  # imports matplotlib
+    ignored = drop_foreign_pythonpath()
+    try:
+        from .. import charting  # imports matplotlib
+    except (ImportError, OSError) as error:
+        hint = f" (ignored PYTHONPATH entries: {len(ignored)})" if ignored else ""
+        raise ConfigError(
+            f"chart cannot import matplotlib ({type(error).__name__}){hint}. A PYTHONPATH or PYTHONHOME of another Python is the usual cause: "
+            "run with `env -u PYTHONPATH -u PYTHONHOME woden-data chart ...`"
+        ) from None
 
     ymin, ymax = charting.price_limits([r["low"] for r in window], [r["high"] for r in window])
     inside = {side: [lv["price"] for lv in levels[side] if ymin <= lv["price"] <= ymax] for side in levels}

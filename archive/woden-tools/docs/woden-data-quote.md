@@ -3,7 +3,7 @@
 Current quote fields for up to 100 symbols in one call. Values are passed as the source sends them.
 
 ```
-woden-data quote AMD,GME,... [--symbols-file PATH] [--timeout 60]
+woden-data quote AMD GME,MNST ... [--symbols-file PATH] [--timeout 60]   # space or comma separated
 ```
 
 - Primary: Yahoo v7 quote (`query1.finance.yahoo.com/v7/finance/quote`). Yahoo needs a cookie and a "crumb" for this call.
@@ -19,7 +19,7 @@ woden-data quote AMD,GME,... [--symbols-file PATH] [--timeout 60]
   delayMinutes, quoteSource, priceTime, postMarketTime, preMarketTime, relativeVolume3m, source, asOf`.
   `relativeVolume3m` = `volume / avgVolume3m` is the only computed value (`null` when the average is 0 or missing).
 - A symbol that the source does not return goes to `missing` (exit 10).
-- Yahoo quotes can be delayed 15 to 20 minutes: see `delayMinutes` per row; a warning says so.
+- Yahoo quotes can be delayed 15 to 20 minutes: see `delayMinutes` per row. A Yahoo run always prints a warning that says so.
 
 ## Barchart (unusual options page)
 

@@ -34,6 +34,15 @@ def test_rows_carry_source_asof_and_the_one_computed_ratio(web, run):
     assert any("delayed" in w for w in out["warnings"])
 
 
+def test_symbols_may_be_space_or_comma_separated_and_yahoo_rows_carry_the_delay_warning(web, run):
+    crumb_routes(web)
+    web.add(QUOTE, reply("yahoo_quote.json"))
+    code, out, _ = run("quote", "amd", "gme,nope", "--timeout", "30")
+    assert code == 10 and [r["symbol"] for r in out["data"]["rows"]] == ["AMD", "GME"]
+    assert out["missing"][0]["symbol"] == "NOPE" and web.calls[-1]["query"]["symbols"] == "AMD,GME,NOPE"
+    assert any("delayed 15-20 minutes" in w for w in out["warnings"])
+
+
 def test_the_crumb_is_fetched_once_and_sent_with_the_cookie_session(web, run):
     crumb_routes(web)
     web.add(QUOTE, reply("yahoo_quote.json"))
