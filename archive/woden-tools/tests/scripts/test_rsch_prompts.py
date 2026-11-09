@@ -135,8 +135,5 @@ def test_every_script_named_in_the_prompts_exists():
     for f in files:
         names |= set(re.findall(r"scripts/([A-Za-z0-9_]+\.py)", f.read_text(encoding="utf-8")))
     assert names, "no scripts named"
-    # scC: scout_data.py (lane scA) and merge_scouts.py (lane scB) are named by the 3-round prompt;
-    # they may land after this lane merges. Every other script must exist.
-    later = {"scout_data.py", "merge_scouts.py"}
-    missing = sorted(n for n in names if not (SCRIPTS / n).exists() and n not in later)
+    missing = sorted(n for n in names if not (SCRIPTS / n).exists())
     assert not missing, missing
