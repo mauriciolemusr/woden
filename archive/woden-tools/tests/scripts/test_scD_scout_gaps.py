@@ -294,3 +294,15 @@ def test_universe_freshness_limit_equals_the_woden_data_cache_ttl():
     universe = pytest.importorskip("woden_data.commands.universe")
     ws = _load("woden_store")
     assert int(ws.FRESHNESS["universe"][0][4:]) * 86400 == universe.TTL
+
+
+def test_ticker_with_optional_earnings_edge_passes(tmp_path):
+    vr = _load("validate_report")
+    text = (FIX / "MSFT.md").read_text(encoding="utf-8")
+    assert '"no_reason"' in text or '"armed"' in text
+    anchor = '"source":"S1",'
+    assert anchor in text
+    text = text.replace(anchor, anchor + '"earnings_edge":"IV prices a 4% move; the last 4 reports moved 7% on average",', 1)
+    f = tmp_path / "MSFT.md"
+    f.write_text(text, encoding="utf-8")
+    assert vr.validate_report("ticker", str(f), now=NOW)[0] == []
