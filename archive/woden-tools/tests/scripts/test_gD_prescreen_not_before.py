@@ -153,4 +153,5 @@ def test_prompt_wires_prescreen_minus_items_sector_catalysts_and_keeps_the_switc
     assert "SECTOR CATALYSTS" in text and "NVDA earnings 11-17" in text and "CT date" in text
     assert "HERMES OUTPUT_SCHEMA SWITCH = OFF" in text and "NEVER pass output_schema to delegate_task" in text
     assert "research/dryrun/<YYYY-MM-DD>/" in text and "A dry run NEVER writes ticker" in text
+    assert 'trigger.not_before "09:15"' in text and "vehicle.limit_cap" in text and "limit_cap null" in text
     assert "no gate_order" in text and "send nothing" in text
