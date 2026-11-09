@@ -74,7 +74,7 @@ def pick(sym, n_ind=1, direction="LONG", usd=1_000_000):
 
 
 def run(picks, series, stance):
-    return ps.prescreen({"picked": picks}, {"prescreen": True, "min_strike_oi": 100, "max_spread_pct_mid": 30,
+    return ps.prescreen({"picked": picks}, {"prescreen": True, "min_strike_oi": 100,
                                             "skip_after_no_runs": 2}, {"options": {"newOptionsAllowed": True, "headroomUsd": 500}},
                         lambda s: [], TODAY, quotes_fn=lambda syms: {}, expirations_fn=lambda s: (None, "x"),
                         chain_fn=lambda *a: (None, "x"), now=dt.datetime(2026, 11, 9, 5, 0, tzinfo=ps.CT),

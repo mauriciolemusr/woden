@@ -42,14 +42,15 @@ def run_vc(vc, tmp_path, monkeypatch, spot=58.35, bid=3.5, ask=4.7, oi=344, iv=0
     return vc.check("MCHP", right, strike, "2026-12-18", qty, trigger, vc.g.root_paths(str(root)), NOW)
 
 
-def test_mchp_case_models_about_one_at_the_trigger_and_the_spread_at_entry_blocks_armed(vc, tmp_path, monkeypatch):
+def test_mchp_case_models_about_one_at_the_trigger_and_the_spread_at_entry_is_data_only(vc, tmp_path, monkeypatch):
     r = run_vc(vc, tmp_path, monkeypatch)
     assert r["spot"] == pytest.approx(58.35) and r["mid"] == pytest.approx(4.1)
     assert 0.8 < r["model_at_trigger"] < 1.6 and r["planned_entry"] == r["model_at_trigger"] and r["planned_entry_src"] == "model_at_trigger"
     assert r["cap_now"] == pytest.approx(min(4.1, r["model_now"])) and r["model_now"] > r["model_at_trigger"]
     assert r["spread_pct_mid"] == pytest.approx(29.27, abs=0.01) and r["spread_pct_entry"] > 30
     assert r["spread_pct_entry"] == pytest.approx(1.2 / r["planned_entry"] * 100, abs=0.05)
-    assert r["armed_ok"] is False and any("spread at planned entry" in s for s in r["reasons"])
+    assert r["armed_ok"] is True and r["reasons"] == []   # sA: was armed_ok False on the spread at the planned entry
+    assert r["spread_cost_usd"] == pytest.approx(120.0)
     assert r["cost_entry"] == pytest.approx(r["planned_entry"] * 100, abs=0.01)
 
 
