@@ -49,8 +49,9 @@ PREV_BREAK = {"bottom_state": "BREAK-CONFIRMED", "changed_from": None, "changed_
 
 def test_up_at_highs_leaves_break_confirmed(bs):
     r = bs.evaluate(pack(), macro(), PREV_BREAK, NOW)
+    # lane bb: the old "B7 reclaim + contango -> BOTTOM-FORMING" path is gone (blueprint 4.2 needs 2 of B3/B6/B9).
     assert r["state"] != "BREAK-CONFIRMED"
-    assert r["state"] == "BOTTOM-FORMING"
+    assert r["state"] == "SELLING"
     assert r["changed"] and r["changed_from"] == "BREAK-CONFIRMED"
     assert r["state_basis"] == "intraday"
     rows = {x["row"]: x for x in r["rows"]}
@@ -83,10 +84,12 @@ def test_missing_data_is_partial_never_unchanged(bs):
 
 def test_capitulation_then_forming_path_uses_previous_state(bs):
     # SPY below the reclaim level (no B7 reclaim), contango back and low put/call: only the CAPITULATION path can reach BOTTOM-FORMING
+    # lane bb: B6 met needs 2 days (prior close ratio < 1.0 and VIX < 22), so the fixture gives a calm prior close.
     args = dict(spy=735.0, qqq=655.0, pc_qqq=0.9)
-    r = bs.evaluate(pack(**args), macro(), {"bottom_state": "CAPITULATION"}, NOW)
+    calm = macro(vix_prev=20.0, vix3m_prev=21.0)
+    r = bs.evaluate(pack(**args), calm, {"bottom_state": "CAPITULATION"}, NOW)
     assert r["state"] == "BOTTOM-FORMING"
-    r = bs.evaluate(pack(**args), macro(), {"bottom_state": "SELLING"}, NOW)
+    r = bs.evaluate(pack(**args), calm, {"bottom_state": "SELLING"}, NOW)
     assert r["state"] == "SELLING"
 
 
