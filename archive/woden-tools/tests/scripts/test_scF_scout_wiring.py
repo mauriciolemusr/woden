@@ -54,7 +54,8 @@ def si_row(sym, si, dtc=6.0, price=10.0):
 
 def test_squeeze_uses_short_interest_rows_and_keeps_the_gates(sd):
     sd.FAKE["universe"] = {"symbols": ["AAA", "BBB", "CCC"]}
-    sd.FAKE["unusual-volume"] = {"rows": [{"symbol": "AAA", "relativeVolume": 4.0, "change": 3.0, "price": 10}], "asOf": {}}
+    uvr = lambda s: {"symbol": s, "relativeVolume": 4.0, "change": 3.0, "gap": 6.0, "price": 10, "marketCap": 1e9, "averageVolume": 900000}  # fxB: the squeeze gates need these
+    sd.FAKE["unusual-volume"] = {"rows": [uvr("AAA"), uvr("BBB"), uvr("CCC")], "asOf": {}}
     sd.FAKE["short-interest"] = {"rows": [si_row("BBB", 60.0), si_row("AAA", 25.0), si_row("ZZZ", 90.0), si_row("CCC", 40.0, price=0.5)]}
     r = run(sd, "squeeze")
     assert [c["symbol"] for c in r["candidates"]] == ["BBB", "AAA"]  # ZZZ not optionable, CCC under the price floor; highest short float first
@@ -70,7 +71,7 @@ def test_squeeze_uses_short_interest_rows_and_keeps_the_gates(sd):
 def test_squeeze_falls_back_to_the_proxy_and_names_the_failed_tool(sd):
     sd.FAKE.update({"universe": {"symbols": ["AAA"]}, "quote": {"rows": [{"symbol": "AAA", "sharesOutstanding": 20e6}]},
                     "unusual-volume": {"rows": [{"symbol": "AAA", "relativeVolume": 8, "price": 5, "averageVolume": 900000,
-                                                 "marketCap": 1e8, "change": 30, "gap": 12, "asOf": "t"}], "asOf": {}}})
+                                                 "marketCap": 1e9, "change": 30, "gap": 12, "asOf": "t"}], "asOf": {}}})
     r = run(sd, "squeeze")  # no fake for short-interest
     assert any("short-interest" in e["tool"] for e in r["errors"])  # never a silent fallback
     assert r["candidates"][0]["values"]["float_proxy_small"] is True and any("proxy" in s for s in r["source_tools"])
