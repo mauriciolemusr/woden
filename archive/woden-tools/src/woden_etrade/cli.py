@@ -164,9 +164,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--term", required=True, choices=sorted(orders.TERMS))
     p = add(
         "place",
-        "Place the order of a stored preview. It takes a preview id and nothing else.",
+        "Place the order of a stored preview. Refused unless scripts/gate_order.py authorised it: "
+        "it takes the preview id and the one-use gate token that gate_order logged.",
     )
     p.add_argument("--preview-id", required=True, help="the id that `preview` returned")
+    p.add_argument("--gate-token", help="one-use token from scripts/gate_order.py; without it place is refused")
     p = add("orders", "List orders with status and fills (all pages).", account=True)
     p.add_argument("--status", choices=orders.STATUSES)
     p.add_argument("--from", dest="start", type=_date, help="YYYY-MM-DD, needs --to")
@@ -333,7 +335,9 @@ def _preview(args, deadline) -> api.Result:
 
 
 def _place(args, deadline) -> api.Result:
-    return _with_client(deadline, lambda c: orders.place_stored_preview(c, args.preview_id))
+    return _with_client(
+        deadline, lambda c: orders.place_stored_preview(c, args.preview_id, args.gate_token)
+    )
 
 
 NL = chr(10)

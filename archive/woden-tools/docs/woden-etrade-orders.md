@@ -11,7 +11,7 @@ All four need a live E*TRADE token. Run as `uv run woden-etrade <command>`.
 * `--term DAY` (good for day) or `GTC` (good until cancelled). Session is `REGULAR`. All-or-none is off.
 * Quantity: whole number, 1 to 10 for `OPTN`, 1 to 1000 for `EQ` (`config.MAX_ORDER_QTY`). Above the cap is a usage error.
 * `--limit` has at most 2 decimals for `OPTN` and at most 4 for `EQ`. A price with more decimals is refused. It is never rounded.
-* `place` takes `--preview-id` and `--timeout`. It has no other option.
+* `place` takes `--preview-id`, `--gate-token` and `--timeout`. It has no other option. Without a gate token that `scripts/gate_order.py` logged for this preview, `place` is refused before any network call (`src/woden_etrade/gate.py`, lane fB 2026-11-09, after order #229 was placed by hand). Order tests go through `gate_order.py --test-order --decision <id>`.
 * Two steps only. `place` sends a stored preview made by `preview`. There is no "preview and place" command, flag, environment variable or function.
 * `place` and `cancel` are sent once. They never retry.
 * No change-order endpoint, no multi-leg order types, no market, stop or all-or-none option.
@@ -42,7 +42,7 @@ previewId, previewCreatedAt, expiresAt, clientOrderId, account ("****1234"),
 order: {symbol, type, right, strike, expiry, action, quantity, limitPrice, priceType: "LIMIT", term},
 estimate: {total, commission, totalOrderValue, [totalCommission]}   each: {value, source: "etrade", asOf}
 messages: [{code, type, description}, ...]   every E*TRADE message, warnings included
-placeCommand: "woden-etrade place --preview-id <id>"
+placeCommand: "scripts/gate_order.py (same order, no --dry-run); preview <id> is placed only with a gate token"
 ```
 
 `warnings` (top level) repeats each E*TRADE message as one line. A missing estimate field is `null`, never 0.
@@ -50,7 +50,7 @@ placeCommand: "woden-etrade place --preview-id <id>"
 ### `place`
 
 ```
-woden-etrade place --preview-id ID [--timeout S]
+woden-etrade place --preview-id ID --gate-token TOKEN [--timeout S]
 ```
 
 Checks, in this order, all local (no network call):
@@ -58,6 +58,7 @@ Checks, in this order, all local (no network call):
 | Stored state | Result |
 |---|---|
 | id not found | exit 2 `unknown preview id (preview first)` |
+| no gate token, or no `PLACE_AUTHORIZED` record in the gate log for this preview id and token, or a stale record (over preview life + 60 s), or a record for a different order (symbol, type, action, qty, limit) | exit 2 `place refused: ...` (preview stays `unused`) |
 | status `placed`, `placed_mismatch`, `failed` | exit 2 `preview already used` |
 | status `placing` or `unknown` | exit 2 `place state unknown: run `woden-etrade orders` before any new preview` |
 | older than 170 s (`PREVIEW_TTL_SECONDS`) or status `expired` | exit 2 `preview expired, re-preview`. No call, no new quote. |
@@ -133,7 +134,7 @@ Show every field before the question. Take them from the `preview` output. Never
 
 Answers:
 
-* **yes**: run `place --preview-id <previewId>` once. Report `orderId`. Then run `orders --account LAST4 --status OPEN` to confirm.
+* **yes**: run `scripts/gate_order.py` with the same order and no `--dry-run` (it previews, logs the gate record and runs `place --preview-id <previewId> --gate-token <token>` once). A bare `place` is refused. Report `orderId`. Then run `orders --account LAST4 --status OPEN` to confirm.
 * **no**: do nothing. The preview dies by itself. Do not run `place`.
 * **edit**: ask which field changes (strike, expiry, quantity, limit price). Never guess. Then run `preview` again and ask again.
 

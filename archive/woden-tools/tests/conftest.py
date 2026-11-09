@@ -126,6 +126,8 @@ class FakeEtrade(HTTPAdapter):
 def isolate(monkeypatch, tmp_path):
     # Never touch the real preview store (var/etrade-previews.sqlite) from a test.
     monkeypatch.setenv("WODEN_ETRADE_PREVIEW_DB", str(tmp_path / "previews.sqlite"))
+    # Never read the real gate log (Woden profile) from a test.
+    monkeypatch.setenv("WODEN_GATE_LOG", str(tmp_path / "gate-log.jsonl"))
     # Never write the real Woden portfolio_state.json from a test.
     monkeypatch.setenv("WODEN_PORTFOLIO_STATE_FILE", str(tmp_path / "portfolio_state.json"))
     monkeypatch.setenv("WODEN_PORTFOLIO_PLAN_FILE", str(tmp_path / "portfolio_plan.json"))
@@ -218,9 +220,43 @@ def live(store, etrade):
     return etrade
 
 
+def authorize_preview(preview_id: str, token: str = "TESTTOKEN0001", **over) -> str:
+    """Write the PLACE_AUTHORIZED record that scripts/gate_order.py writes. Fake data only."""
+    import os
+
+    from woden_etrade import previews
+
+    request = previews.get(preview_id).request
+    order = request["Order"][0]  # a tampered store may hold two; the gate tests do not care
+    leg = order["Instrument"][0]
+    row = {
+        "gate": "order",
+        "result": "PLACE_AUTHORIZED",
+        "previewId": preview_id,
+        "place_token": token,
+        "epoch": clock.now().timestamp(),
+        "order": {
+            "symbol": leg["Product"]["symbol"],
+            "type": request["orderType"],
+            "action": leg["orderAction"],
+            "qty": str(leg["quantity"]),
+            "limit": order["limitPrice"],
+        },
+    }
+    row.update(over)
+    with open(os.environ["WODEN_GATE_LOG"], "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+    return token
+
+
 @pytest.fixture
 def run(capsys):
-    def runner(*argv):
+    """Runs the CLI. A bare `place --preview-id X` is first authorised in the fake gate log.
+
+    `run.raw(...)` runs the CLI as given (no authorisation): the gate tests use it.
+    """
+
+    def raw(*argv):
         code = cli.main(list(argv))
         captured = capsys.readouterr()
         out = json.loads(captured.out) if captured.out.strip() else None
@@ -229,4 +265,16 @@ def run(capsys):
             assert secret not in captured.out + captured.err
         return code, out, err
 
+    def runner(*argv):
+        argv = list(argv)
+        if argv[:1] == ["place"] and "--gate-token" not in argv and "--preview-id" in argv:
+            pid = argv[argv.index("--preview-id") + 1]
+            from woden_etrade import previews
+
+            if previews.get(pid) is None:  # only a stored preview can be authorised
+                return raw(*argv)  # unknown id: let the CLI say so
+            argv += ["--gate-token", authorize_preview(pid)]
+        return raw(*argv)
+
+    runner.raw = raw
     return runner

@@ -235,7 +235,7 @@ def test_usage_errors_are_json_on_stderr_with_exit_2(run):
 
 
 # Modules that may name orders, previews and cancels. Every other module must not.
-ORDER_MODULES = {"orders.py", "previews.py", "http.py", "cli.py", "config.py"}
+ORDER_MODULES = {"orders.py", "previews.py", "http.py", "cli.py", "config.py", "gate.py"}
 
 
 def test_modules_outside_the_order_code_have_no_order_words():

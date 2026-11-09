@@ -130,7 +130,7 @@ def test_option_preview_returns_the_full_envelope_and_stores_it(run, world):
     assert est["totalOrderValue"]["value"] == 5.0 and est["totalCommission"]["value"] == 0.65
     for block in est.values():
         assert block["source"] == "etrade" and block["asOf"].endswith("-04:00")
-    assert data["placeCommand"] == "woden-etrade place --preview-id 3429001"
+    assert "gate_order.py" in data["placeCommand"] and "gate token" in data["placeCommand"]  # lane fB
     assert len(data["messages"]) == 3  # two warnings in the order, one info in the list
     assert {m["code"] for m in data["messages"]} == {1042, 5001, 9001}
     assert any("concentrated" in m["description"] for m in data["messages"])

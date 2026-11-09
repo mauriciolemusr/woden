@@ -104,12 +104,12 @@ def test_no_env_var_or_flag_can_skip_the_stored_preview():
     assert "PREVIEW_DB_ENV" in (SRC / "previews.py").read_text(encoding="utf-8")  # a path only
 
 
-def test_the_place_command_takes_only_a_preview_id_and_a_timeout():
+def test_the_place_command_takes_only_a_preview_id_a_gate_token_and_a_timeout():
     parser = cli.build_parser()
     sub = next(a for a in parser._actions if a.choices and "place" in a.choices)  # noqa: SLF001
     place = sub.choices["place"]
     options = {s for a in place._actions for s in a.option_strings}  # noqa: SLF001
-    assert options == {"-h", "--help", "--timeout", "--preview-id"}
+    assert options == {"-h", "--help", "--timeout", "--preview-id", "--gate-token"}  # lane fB: token added
 
 
 # ---- 2. the allowlist --------------------------------------------------------
