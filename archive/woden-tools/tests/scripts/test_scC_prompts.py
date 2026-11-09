@@ -106,7 +106,7 @@ def _format_check():
 def render_overview(merge: dict) -> str:
     """Build a sample 07:55 overview whose Radar section follows the prompt: top 3-4 picked names."""
     top = sorted(merge["picked"], key=lambda r: -r["n_angles"])[:4]
-    radar = [f"• {r['symbol']} ({r['name']}): {r['n_angles']} angles · {', '.join(r['angles'])} · {r['reason']}" for r in top]
+    radar = [f"• {r['symbol']} ({r['name']}): {r['n_angles']} screens · {', '.join(r['angles'])} · {r['reason']}" for r in top]
     return "\n".join([
         "**☀️ Morning · 07:55 AM CT**",
         "**DEFEND · still SELLING**",
@@ -131,11 +131,11 @@ def test_sample_overview_with_radar_from_fixture_merge_passes_format_check():
     assert res["ok"], res["failures"]
     assert text.count("• ") <= 10
     assert re.search(r"^\*\*Radar\*\*$", text, re.M)
-    assert "NVDA (NVIDIA): 3 angles" in text
+    assert "NVDA (NVIDIA): 3 screens" in text
 
 
 def test_radar_over_the_bullet_cap_fails_format_check():
     fc = _format_check()
     merge = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    bad = render_overview(merge) + "\n".join(f"• X{i} (Name): 1 angles · news · why" for i in range(8)) + "\n"
+    bad = render_overview(merge) + "\n".join(f"• X{i} (Name): 1 screens · news · why" for i in range(8)) + "\n"
     assert not fc.check(bad)["ok"]
