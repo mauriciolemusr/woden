@@ -9,8 +9,11 @@ URLs and of known secret values.
 import json
 import re
 import sys
+from zoneinfo import ZoneInfo
 
 from . import secrets, tokens
+
+_CT = ZoneInfo("America/Chicago")
 
 _account_ids: set[str] = set()
 _account_keys: set[str] = set()
@@ -61,7 +64,8 @@ def mask(obj):
 
 
 def as_of() -> str:
-    return tokens.now_ny().isoformat(timespec="seconds")
+    """Central Time, the user's clock (hD / R3FIX-D7). Token expiry in tokens.py stays New York."""
+    return tokens.now_ny().astimezone(_CT).isoformat(timespec="seconds")
 
 
 def envelope(command: str, data, warnings: list[str] | None = None, **extra) -> dict:

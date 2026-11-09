@@ -176,6 +176,7 @@ def build_row(symbol: str, today: date, vol: dict | None, si: dict | None, fv: d
         "float_shares": (f or {}).get("float_shares"),
         "price": (f or {}).get("price"),
         "sector": (f or {}).get("sector"),
+        "industry": (f or {}).get("industry"),
         "source": "+".join(sources) if sources else None,
         "asOf": max(dates) if dates else None,
         "asOfParts": parts,

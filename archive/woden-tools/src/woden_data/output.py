@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from . import clock
 
 NY = ZoneInfo("America/New_York")
+CT = ZoneInfo("America/Chicago")
 
 
 def now_ny() -> datetime:
@@ -21,8 +22,14 @@ def iso_ny(moment: datetime) -> str:
     return moment.astimezone(NY).isoformat(timespec="seconds")
 
 
+def iso_ct(moment: datetime) -> str:
+    return moment.astimezone(CT).isoformat(timespec="seconds")
+
+
 def as_of() -> str:
-    return iso_ny(clock.now())
+    """The envelope `asOf` and the data blocks that call this: Central Time, the user's clock (hD / R3FIX-D7).
+    Other stamps still use `iso_ny` (source times, cache times): they stay New York."""
+    return iso_ct(clock.now())
 
 
 def envelope(command: str, data, warnings: list[str] | None = None, **extra) -> dict:
