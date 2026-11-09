@@ -193,7 +193,7 @@ def test_ipo_watch_primary_then_backup_then_forced_backup(web, run, sec_contact,
     web.calls.clear()
     code, out, _ = run("ipo-watch", "--workspace", ws, "--force-fallback", "--no-cache")
     assert code == 0 and web.count("efts") == 0 and web.count("data.sec.gov/submissions/CIK0002130357") == 1
-    assert any("FORCED FALLBACK" in w for w in out["warnings"]) and web.count("browse-edgar") == 1  # Anduril has no CIK: company search
+    assert any("FORCED FALLBACK" in w for w in out["warnings"]) and web.count("action=getcompany") == 1  # Anduril has no CIK: company search (the current-filings feed also uses browse-edgar: lane scF)
     assert all(c["headers"]["User-Agent"].startswith("woden-tools/") for c in web.calls if c["host"].endswith("sec.gov"))
 
 

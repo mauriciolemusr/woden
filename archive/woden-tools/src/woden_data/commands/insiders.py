@@ -4,6 +4,10 @@ Primary source: SEC daily index + current Atom feed + the Form 4 XML of each fil
 Backups, used only when the primary fails and always named in the output: OpenInsider, then Finviz.
 `--force-fallback` skips the SEC read and goes straight to those backups (OpenInsider, then Finviz).
 Filters are optional flags: --code, --min-value, --symbol. Without a flag, no row is dropped.
+Value outliers (lane scF, 2026-11-09): a row whose value is above $5 billion, or above the market cap of its company, gets
+`value_suspect: true`, `value_suspect_reasons` and `value_check` (shares x price next to the reported value and the market cap).
+The row is never dropped. The market cap comes from one Yahoo quote call for the symbols with a value of $100 million or more;
+if that call fails the $5 billion rule still runs and a warning says the market cap check did not run.
 Scope: filings whose issuer has no ticker in the SEC ticker file are not parsed unless
 --include-unlisted is given. The count of skipped filings is in `coverage`.
 """
@@ -25,7 +29,7 @@ from ..errors import (
     SourceError,
     UsageError,
 )
-from ..sources import finviz_insiders, form4, openinsider, sec
+from ..sources import finviz_insiders, form4, openinsider, sec, yahoo_quote
 from ..sources._util import fetch_checked
 
 NAME = "insiders"
@@ -36,6 +40,8 @@ HELP = (
 DEFAULT_TIMEOUT = 1800.0
 MAX_DAYS = 30
 ERROR_SAMPLE = 10
+VALUE_CAP_USD = 5_000_000_000.0  # a Form 4 value above this is a parse error until shown otherwise
+MCAP_CHECK_MIN_VALUE = 100_000_000.0  # only rows at or above this value get a market cap lookup
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS insider_filings(
@@ -217,6 +223,52 @@ def apply_filters(rows: list[dict], codes: list[str], min_value: float | None, s
     return out
 
 
+def _usd(value: float) -> str:
+    return f"${value / 1e9:,.2f}B" if abs(value) >= 1e9 else f"${value:,.0f}"
+
+
+def flag_value_outliers(ctx: Context, rows: list[dict], warnings: list[str]) -> int:
+    """Set `value_suspect` on every row. Add `value_check` and `value_suspect_reasons` to a suspect row. Return the suspect count.
+
+    Suspect = value above VALUE_CAP_USD, or above the market cap of the company. No row is dropped or changed otherwise.
+    """
+    big = sorted({r["symbol"] for r in rows if r.get("symbol") and isinstance(r.get("value"), (int, float)) and abs(r["value"]) >= MCAP_CHECK_MIN_VALUE})
+    caps: dict[str, float] = {}
+    if big:
+        try:
+            for i in range(0, len(big), yahoo_quote.MAX_SYMBOLS):
+                for raw in yahoo_quote.check(ctx.http.get_crumbed(yahoo_quote.URL, yahoo_quote.params(big[i : i + yahoo_quote.MAX_SYMBOLS]))):
+                    cap = raw.get("marketCap")
+                    if isinstance(cap, (int, float)) and cap > 0:
+                        caps[str(raw["symbol"]).upper()] = float(cap)
+        except (ConfigError, UsageError, DeadlineExceeded):
+            raise
+        except DataError as error:
+            warnings.append(f"insider value check: market cap lookup failed ({error.reason}); only the {_usd(VALUE_CAP_USD)} rule ran")
+    suspects = 0
+    for r in rows:
+        value = r.get("value")
+        reasons: list[str] = []
+        if isinstance(value, (int, float)):
+            cap = caps.get((r.get("symbol") or "").upper())
+            if abs(value) > VALUE_CAP_USD:
+                reasons.append(f"value {_usd(value)} is above the {_usd(VALUE_CAP_USD)} limit")
+            if cap is not None and abs(value) > cap:
+                reasons.append(f"value {_usd(value)} is above the market cap {_usd(cap)}")
+        r["value_suspect"] = bool(reasons)
+        if not reasons:
+            continue
+        suspects += 1
+        shares, price = r.get("shares"), r.get("price")
+        product = f"{shares:,.0f} shares x ${price:,.4f} = {_usd(shares * price)}" if isinstance(shares, (int, float)) and isinstance(price, (int, float)) else "shares x price not available"
+        cap = caps.get((r.get("symbol") or "").upper())
+        r["value_suspect_reasons"] = reasons
+        r["value_check"] = f"{product}; reported value {_usd(value)}; market cap {_usd(cap) if cap is not None else 'not available'}"
+    if suspects:
+        warnings.append(f"{suspects} row(s) have value_suspect: true (value above {_usd(VALUE_CAP_USD)} or above the market cap); check value_check before you use the value")
+    return suspects
+
+
 def sort_rows(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=lambda r: (r.get("filedAt") or "", r.get("accession") or "", r.get("line") or 0), reverse=True)
 
@@ -338,6 +390,7 @@ def run(args, ctx: Context) -> Result:
 
     total = len(rows)
     kept = sort_rows(apply_filters(rows, codes, args.min_value, symbols))
+    suspects = flag_value_outliers(ctx, kept, warnings)
     by_code: dict[str, int] = {}
     for r in kept:
         by_code[r.get("code") or "?"] = by_code.get(r.get("code") or "?", 0) + 1
@@ -347,6 +400,7 @@ def run(args, ctx: Context) -> Result:
         "fallback": fallback,
         "filters": {"code": [c.upper() for c in codes] or None, "minValue": args.min_value, "symbol": [s.upper() for s in symbols] or None},
         "counts": {"rowsBeforeFilters": total, "rows": len(kept), "byCode": dict(sorted(by_code.items()))},
+        "valueSuspectCount": suspects,
         "asOf": as_of_by_source,
         "coverage": coverage,
         "stored": store,

@@ -1,6 +1,6 @@
 """EDGAR filings by company name: full-text search (primary) and per-CIK submissions (named backup).
 
-Primary: `efts.sec.gov/LatestSearch/rest/search-index` with the company name as a phrase and the forms
+Primary: `efts.sec.gov/LATEST/search-index` with the company name as a phrase and the forms
 S-1, S-1/A, F-1, F-1/A, 424B4. A full-text hit can be a filing of ANOTHER company that only mentions the
 name, so a hit counts only when a display name of the filer holds the watched name (`match: "fts_company_name"`).
 The other hits are counted in `mentionOnly` and never become rows.
@@ -21,7 +21,7 @@ from ._util import fetch_checked, xml_root
 
 SOURCE = "sec_edgar_fts"
 SOURCE_BACKUP = "sec_edgar_submissions"
-FTS_URL = "https://efts.sec.gov/LatestSearch/rest/search-index"
+FTS_URL = "https://efts.sec.gov/LATEST/search-index"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 COMPANY_SEARCH_URL = "https://www.sec.gov/cgi-bin/browse-edgar"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{doc}"
