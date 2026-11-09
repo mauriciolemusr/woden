@@ -95,7 +95,7 @@ def test_touch_hit_writes_one_event_and_the_second_run_adds_none(root):
     rc, lines = run(root, "2026-11-06T13:16:00-06:00", q)
     assert rc == 0 and len(events(root)) == 1 and "hit already logged today" in " ".join(lines)
     put_verdict(root, "2026-11-09", "SPY", trig=TOUCH)                 # a new day, a new file: it may fire again
-    run(root, "2026-11-09T09:00:00-06:00", q)
+    run(root, "2026-11-09T09:20:00-06:00", q)   # gD: not_before 09:15 CT, so 09:00 no longer fires
     assert len(events(root)) == 2
 
 
