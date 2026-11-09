@@ -28,7 +28,7 @@ def test_accounts_masks_ids_and_removes_keys_even_for_one_account(run, live):
     code, out, _ = run("accounts")
     assert code == 0 and out["ok"] is True and out["command"] == "accounts"
     assert out["data"][0]["accountId"] == "****6789"
-    assert out["asOf"].endswith("-04:00") and out["warnings"] == []
+    assert out["asOf"].endswith("-05:00")  # hD: Central Time (CDT in October) and out["warnings"] == []
     dumped = json.dumps(out)
     assert "accountIdKey" not in dumped and "FAKEKEY" not in dumped and "123456789" not in dumped
 

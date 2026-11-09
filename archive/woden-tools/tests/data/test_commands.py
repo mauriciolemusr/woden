@@ -22,7 +22,7 @@ def test_bars_envelope_and_shape(yahoo, run):
     assert code == 0 and err is None
     assert list(out)[:4] == ["ok", "command", "asOf", "data"] and out["ok"] is True
     assert out["command"] == "bars" and out["warnings"] == []
-    assert out["asOf"] == "2026-10-10T12:00:00-04:00"
+    assert out["asOf"] == "2026-10-10T11:00:00-05:00"  # hD: envelope asOf is Central Time (same instant as 12:00 -04:00)
     data = out["data"]
     assert list(data) == [
         "symbol", "source", "asOf", "range", "count", "firstDate", "lastDate", "meta", "bars", "cache",
