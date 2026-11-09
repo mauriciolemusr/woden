@@ -6,6 +6,13 @@ and Anduril when missing). EDGAR full-text search is the primary source. When it
 `--force-fallback`, the command uses the per-CIK submissions feed (CIK known) or the EDGAR company search
 (CIK unknown) as the named backup. The Nasdaq IPO calendar has no backup: a failure goes to `missing`.
 
+Lane scF (2026-11-09): the full-text search now uses the working path `efts.sec.gov/LATEST/search-index` (the old
+`LatestSearch/rest/search-index` path answered 403 for every user agent). Two lists are new:
+`currentFilings` = the newest S-1, S-1/A, F-1, 424B4 filings of ANY company (EDGAR current-filings atom feed, 4 requests;
+`watch` is set when a watched name matches), and `ipoUpcoming` / `ipoPricedRecent` = every Nasdaq calendar deal that is
+upcoming or priced in the last 30 days, not only the watched names. `ipoCalendar` stays the watched-name rows only, so
+it is empty when no watched company has a deal on the calendar.
+
 Filing row: `form, filed, accn, url, company, cik, match` plus `watch`, `key`, `event_id`, `source`, `asOf`.
 IPO calendar row event ids: `<KEY>_LISTING_<date>` (priced), `<KEY>_PRICING_<date>` (expected pricing date), else `<KEY>_IPO<STATUS>_<deal>`.
 For Anthropic (key ANT) these are `ANT_LISTING_<YYYY-MM-DD>` and `ANT_PRICING_<YYYY-MM-DD>`.
@@ -19,14 +26,15 @@ from pathlib import Path
 from .. import output
 from ..core import Context, Result
 from ..errors import DataError, UsageError
-from ..sources import edgar_fts, nasdaq_ipo
+from ..sources import edgar_current, edgar_fts, nasdaq_ipo
 from ..sources._cal import CT, to_ct
 from ..sources._util import attempt
 from . import _calendar
 
 NAME = "ipo-watch"
-HELP = "IPO watch: EDGAR S-1/F-1/424B4 filings by company name (full-text search; backup submissions) + Nasdaq IPO calendar."
+HELP = "IPO watch: EDGAR S-1/F-1/424B4 filings by company name (full-text search; backup submissions), the newest S-1/F-1/424B4 of any company, + Nasdaq IPO calendar."
 DEFAULT_SINCE_DAYS = 120
+RECENT_PRICED_DAYS = 30
 
 
 def add_arguments(parser) -> None:
@@ -61,7 +69,7 @@ def collect(
     ctx: Context, watch: list[dict], since: date, today: date, *,
     force_fallback: bool = False, planted: list[dict] | None = None, nasdaq: bool = True,
 ) -> dict:
-    """Return {filings, ipoRows, warnings, missing, sources, errors}.
+    """Return {filings, ipoRows, ipoUpcoming, ipoPricedRecent, currentFilings, warnings, missing, sources, errors}.
 
     `planted` is a list of full-text hit objects (test mode): they go through the same parser and no request is sent.
     """
@@ -70,6 +78,9 @@ def collect(
     errors: list[DataError] = []
     filings: list[dict] = []
     ipo_rows: list[dict] = []
+    ipo_upcoming: list[dict] = []
+    ipo_priced_recent: list[dict] = []
+    current_filings: list[dict] = []
     sources: list[dict] = []
     stamp = _stamp(ctx)
     start, end = since.isoformat(), today.isoformat()
@@ -128,7 +139,39 @@ def collect(
                         continue
                     seen.add(event_id)
                     ipo_rows.append({**row, "watch": name, "key": key, "event_id": event_id, "asOf": stamp})
-    return {"filings": filings, "ipoRows": ipo_rows, "warnings": warnings, "missing": missing, "sources": sources, "errors": errors}
+        recent_from = (today - timedelta(days=RECENT_PRICED_DAYS)).isoformat()
+        listed: set[tuple] = set()
+        for row in month_rows:
+            ident = (row["status"], row.get("dealId") or row["company"], row.get("date"))
+            if ident in listed:
+                continue
+            listed.add(ident)
+            if row["status"] == "upcoming":
+                ipo_upcoming.append({**row, "asOf": stamp})
+            elif row["status"] == "priced" and row.get("date") and row["date"] >= recent_from:
+                ipo_priced_recent.append({**row, "asOf": stamp})
+        ipo_upcoming.sort(key=lambda r: r.get("date") or "")
+        ipo_priced_recent.sort(key=lambda r: r.get("date") or "", reverse=True)
+        # EDGAR current-filings feed: S-1 / F-1 / 424B4 of any company; works when the full-text search is down.
+        got, error = attempt(edgar_current.collect, ctx)
+        if error is not None:
+            errors.append(error)
+            missing.append({"source": edgar_current.SOURCE, "item": "current filings", "reason": error.reason})
+            sources.append({"source": edgar_current.SOURCE, "status": "failed", "reason": error.reason})
+        else:
+            current_filings, failures = got
+            for f in failures:
+                warnings.append(f"{edgar_current.SOURCE}: form {f['form']} failed ({f['reason']})")
+            for row in current_filings:
+                row.update({"source": edgar_current.SOURCE, "asOf": stamp, "watch": None})
+                for name, key in names:
+                    if name.lower() in row["company"].lower():
+                        row["watch"], row["key"] = name, key
+            sources.append({"source": edgar_current.SOURCE, "status": "ok", "asOf": stamp, "rows": len(current_filings)})
+    return {
+        "filings": filings, "ipoRows": ipo_rows, "ipoUpcoming": ipo_upcoming, "ipoPricedRecent": ipo_priced_recent,
+        "currentFilings": current_filings, "warnings": warnings, "missing": missing, "sources": sources, "errors": errors,
+    }
 
 
 def run(args, ctx: Context) -> Result:
@@ -155,7 +198,7 @@ def run(args, ctx: Context) -> Result:
             warnings.append(f"watch file {_calendar.WATCH_FILE} was missing; created with {', '.join(e['name'] for e in watch)}")
     got = collect(ctx, watch, since, today, force_fallback=args.force_fallback)
     warnings.extend(got["warnings"])
-    if not got["filings"] and not got["ipoRows"] and not got["missing"]:
+    if not got["filings"] and not got["ipoRows"] and not got["currentFilings"] and not got["missing"]:
         warnings.append("no filing and no IPO calendar row matched the watch list")
     if got["errors"] and not any(s["status"] == "ok" for s in got["sources"]):
         raise got["errors"][0]
@@ -168,6 +211,10 @@ def run(args, ctx: Context) -> Result:
         "filingCount": len(got["filings"]),
         "filings": got["filings"],
         "ipoCalendar": got["ipoRows"],
+        "ipoUpcoming": got["ipoUpcoming"],
+        "ipoPricedRecent": got["ipoPricedRecent"],
+        "currentFilingCount": len(got["currentFilings"]),
+        "currentFilings": got["currentFilings"],
         "sources": got["sources"],
     }
     return Result(data, warnings, got["missing"])

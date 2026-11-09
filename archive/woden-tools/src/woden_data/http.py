@@ -79,6 +79,8 @@ HOSTS: dict[str, HostPolicy] = {
     "news.google.com": HostPolicy("browser", FEED_ACCEPT, 1.0),
     "www.prnewswire.com": HostPolicy("browser", FEED_ACCEPT, 1.0),
     "efts.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.25),  # EDGAR full-text search; at most 4 requests per second
+    # lane scF (2026-11-09): FINRA Reg SHO daily short volume + bi-monthly short interest files (public CDN, browser UA)
+    "cdn.finra.org": HostPolicy("browser", "text/plain, text/csv, */*", 0.5),
 }
 
 _REDIRECTS = (301, 302, 303, 307, 308)

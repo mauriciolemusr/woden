@@ -18,7 +18,7 @@ Rules that hold for all three:
 | BEA schedule | `www.bea.gov/news/schedule` | GDP estimates, Personal Income and Outlays (PCE) | 200 |
 | Fed FOMC page | `www.federalreserve.gov/monetarypolicy/fomccalendars.htm` | decision (1:00 pm CT) and minutes | 200 |
 | ForexFactory | `nfs.faireconomy.media/ff_calendar_thisweek.json` | consensus and prior; backup rows. **Unofficial. Current week only.** | 200 |
-| EDGAR full-text | `efts.sec.gov/LatestSearch/rest/search-index` | primary for `ipo-watch` | **403 from this PC on 2026-11-06 (any user agent)**. The backup answered. The parser was built from the documented reply shape and tested on a synthetic fixture. |
+| EDGAR full-text | `efts.sec.gov/LATEST/search-index` | primary for `ipo-watch` | **Fixed 2026-11-09 (lane scF): 200.** The old path `LatestSearch/rest/search-index` answered 403 for every user agent. See `woden-data-scout-gaps.md`. |
 | SEC submissions | `data.sec.gov/submissions/CIK##########.json` | backup (CIK known) | 200 |
 | EDGAR company search | `www.sec.gov/cgi-bin/browse-edgar?...&output=atom` | backup (CIK unknown) | 200 |
 | Nasdaq IPO calendar | `api.nasdaq.com/api/ipo/calendar?date=YYYY-MM` | priced / upcoming / filed | 200 |
