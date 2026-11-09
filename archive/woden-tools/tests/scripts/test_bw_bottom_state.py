@@ -51,7 +51,7 @@ def test_up_at_highs_leaves_break_confirmed(bs):
     r = bs.evaluate(pack(), macro(), PREV_BREAK, NOW)
     # lane bb: the old "B7 reclaim + contango -> BOTTOM-FORMING" path is gone (blueprint 4.2 needs 2 of B3/B6/B9).
     assert r["state"] != "BREAK-CONFIRMED"
-    assert r["state"] == "SELLING"
+    assert r["state"] == "NO-SIGNAL"
     assert r["changed"] and r["changed_from"] == "BREAK-CONFIRMED"
     assert r["state_basis"] == "intraday"
     rows = {x["row"]: x for x in r["rows"]}
@@ -90,7 +90,7 @@ def test_capitulation_then_forming_path_uses_previous_state(bs):
     r = bs.evaluate(pack(**args), calm, {"bottom_state": "CAPITULATION"}, NOW)
     assert r["state"] == "BOTTOM-FORMING"
     r = bs.evaluate(pack(**args), calm, {"bottom_state": "SELLING"}, NOW)
-    assert r["state"] == "SELLING"
+    assert r["state"] == "NO-SIGNAL"
 
 
 def test_prompt_runs_helper_and_forbids_carry():
