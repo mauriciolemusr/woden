@@ -74,11 +74,12 @@ def prompt():
 
 def test_prompt_names_the_three_option_vehicle_checks_and_the_fallback():
     t = prompt()
-    for s in ("OPTION VEHICLE CHECKS", "strike OI", "pitch.min_strike_oi (100)", "spread % of mid", "pitch.flag_spread_pct_mid (20%)",
-              "pitch.max_spread_pct_mid (30%)", "1-contract cost", "mid x 100 x qty", "options headroom", "portfolio_state.json",
+    for s in ("OPTION VEHICLE CHECKS", "strike OI", "pitch.min_strike_oi (100)", "spread % of mid", "spread is DATA, not a test",
+              "1-contract cost", "mid x 100 x qty", "options headroom", "portfolio_state.json",
               "fall back to SHARES", "else the verdict is NO"):
         assert s in t, s
     assert "no spread/OI rejects" not in t  # the old rule contradicted the checks
+    assert "pitch.max_spread_pct_mid" not in t and "pitch.flag_spread_pct_mid" not in t  # sB: spread is data, no limit
 
 
 def test_prompt_has_the_thin_edge_rule():
