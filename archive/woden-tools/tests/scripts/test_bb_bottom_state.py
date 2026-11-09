@@ -65,9 +65,9 @@ def test_two_of_b3_b6_b9_after_capitulation_is_forming(bs):
 
 
 def test_one_row_after_capitulation_is_not_forming(bs):
-    # B6 met, B9 not met (QQQ put/call 1.15) -> only 1 of 3 -> falls to SELLING and the reason names the gap
+    # B6 met, B9 not met (QQQ put/call 1.15) -> only 1 of 3 -> falls to NO-SIGNAL and the reason names the gap
     r = bs.evaluate(pack(pc_qqq=1.15), macro(), PREV_CAP, NOW)
-    assert r["state"] == "SELLING"
+    assert r["state"] == "NO-SIGNAL"
     assert any("only 1 of B3/B6/B9" in x for x in r["reasons"])
 
 
@@ -76,7 +76,7 @@ def test_contango_plus_reclaim_alone_is_not_forming(bs):
     p, m = pack(pc_qqq=1.15), macro(vix_prev=25.6, vix3m_prev=24.6)
     for prev in ("SELLING", "BREAK-CONFIRMED", "BOTTOM-FORMING", "CAPITULATION"):
         r = bs.evaluate(p, m, {"bottom_state": prev}, NOW)
-        assert r["state"] == "SELLING", prev
+        assert r["state"] == "NO-SIGNAL", prev
     rows = {x["row"]: x for x in bs.evaluate(p, m, PREV_CAP, NOW)["rows"]}
     assert rows["B7"]["met"] is True and rows["B6"]["met"] is False
 
@@ -84,7 +84,7 @@ def test_contango_plus_reclaim_alone_is_not_forming(bs):
 def test_forming_needs_a_prior_capitulation(bs):
     # 2 of B3/B6/B9 met, but the previous state is SELLING: not after a CAPITULATION.
     r = bs.evaluate(pack(), macro(), {"bottom_state": "SELLING"}, NOW)
-    assert r["state"] == "SELLING"
+    assert r["state"] == "NO-SIGNAL"
     assert any("prior CAPITULATION" in x for x in r["reasons"])
 
 
@@ -107,7 +107,7 @@ def test_b4_needs_higher_volume_and_day_window_and_closed_bar(bs):
     # same +1.27% close on the same day but volume not higher -> not met
     b = {"SPY": bars(FTD_CLOSES, FLAT_VOLS), "QQQ": bars(FTD_CLOSES, FLAT_VOLS)}
     r = bs.evaluate(pack(), macro(), {"bottom_state": "SELLING"}, NOW, b)
-    assert {x["row"]: x for x in r["rows"]}["B4"]["met"] is False and r["state"] == "SELLING"
+    assert {x["row"]: x for x in r["rows"]}["B4"]["met"] is False and r["state"] == "NO-SIGNAL"
     # the +1.27% bar is today's partial bar: volume not final, never confirms intraday
     c = FTD_CLOSES[:9] + [716]
     v = FTD_VOLS[:9] + [120]
@@ -128,7 +128,7 @@ def test_b4_without_bars_is_nodata_and_listed_missing(bs):
     row = {x["row"]: x for x in r["rows"]}["B4"]
     assert row["nodata"] is True and row["met"] is False
     assert any("B4" in m for m in r["missing_signals"]) and "B4" in r["not_computed"]
-    assert r["state"] == "SELLING" and any("undecidable" in x for x in r["reasons"])
+    assert r["state"] == "NO-SIGNAL" and any("undecidable" in x for x in r["reasons"])
 
 
 def test_break_case_unchanged(bs):
