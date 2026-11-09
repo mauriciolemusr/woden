@@ -44,7 +44,7 @@ Unknown arguments are an error. Commands run without a shell.
 
 ```
 python -m woden_mcp.server            # or the console script: woden-mcp
-python -m pytest tests/mcp            # 16 tests, offline
+python -m pytest tests/mcp            # 20 tests, offline
 hermes mcp test woden                 # exit 0 = connected, 1 = failed, 3 = not in config
 ```
 
@@ -76,3 +76,27 @@ mcp_servers:
 - Job health: run `hermes mcp test woden`. Exit 0 = OK. Any other exit = alert.
 - Prompt line (exact): `Use the woden MCP tools first; on an MCP error use the CLI.`
 - Fallback: every tool maps to a CLI command (table above). If the server crashes, the CLI works with no change.
+
+## First-call failure `NoneType ... call_tool` (lane scG, 2026-11-09)
+
+**Symptom:** `mcp__woden__quote` failed once with `'NoneType' object has no attribute 'call_tool'` (agent.log 2026-11-08 23:43:18, 0.35 s).
+
+**Cause: the Hermes client, not this server.**
+
+- The server idle-recycled at 23:25:36 (`idle_timeout_seconds: 1800`). The failing turn then sent `quote` and `register_active` in parallel.
+- Each parallel caller finds the recycled server and runs its own wake (`mcp_tool_discovery.py` `_request_lazy_reconnect`, `_wake`: `_ready.clear()` then `_reconnect_event.set()`).
+- The first wake builds a session. A later wake hits that live session and tears it down. The call then reads `server.session` as `None` (`mcp_tool_handlers.py` `_call_tool_racing_stdio_death`, `server.session.call_tool`).
+- It is not the `lazy: true` first connect. That path is single-flight (`_server_connecting`).
+
+**Proof:**
+
+- Server alone: `initialize` + `tools/call quote` sent in one write, no `tools/list`. The `initialize` reply came in 0.08 s and the quote result in 1.35 s. Test: `tests/mcp/test_scG_first_call.py`.
+- Hermes client with this unchanged server, scratch `HERMES_HOME`, `idle_timeout_seconds: 2`, 2 to 4 parallel calls after each idle recycle: 9 of 24 calls failed with the exact error. Failing calls return in 0.12 to 0.23 s. The same run with `idle_timeout_seconds` removed: 0 of 28 failed.
+- Repro scripts: `C:/Users/you/.claude/lanes/briefs/woden-rebuild-main/scG.hermes_repro.py` and `scG.hermes_repro_noidle.py`. Run them with a Hermes venv python (`python -E script.py <idle seconds>`).
+
+**Server side:** no fix needed. The server answers `initialize` in about 0.1 s and loads no data or trade code at start (tested).
+
+**Workaround (bot-master):** in the `woden` block of `config.yaml`, remove `idle_timeout_seconds: 1800`. Without a recycle there is no wake race. The server is a small idle stdlib process. `lazy: true` can stay.
+
+**Client fix (Hermes code, optional):** make the wake single-flight. In `_request_lazy_reconnect`, skip `_wake` when `server.session is not None` or `server._reconnect_event.is_set()`.
+A caller that arrives late then waits for the session and does not tear it down.
