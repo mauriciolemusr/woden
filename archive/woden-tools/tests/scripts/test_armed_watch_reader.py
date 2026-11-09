@@ -58,7 +58,7 @@ def put_register(root, items):
 
 def quote(px, low=None, high=None, age=5):
     return {"delayed": False, "dateTimeUTC": dt.datetime.now().timestamp() - age,
-            "All": {"lastTrade": px, "low": low if low is not None else px - 1, "high": high if high is not None else px + 1}}
+            "All": {"lastTrade": px, "bid": px - 0.01, "ask": px + 0.01, "low": low if low is not None else px - 1, "high": high if high is not None else px + 1}}
 
 
 def quotes_of(**qs):

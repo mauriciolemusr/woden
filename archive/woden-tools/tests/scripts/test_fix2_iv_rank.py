@@ -28,7 +28,8 @@ def ivr(monkeypatch, tmp_path):
     chain = {"nearPrice": 100.2, "timeStamp": 1793991377, "pairs": [
         {"Call": {"strikePrice": k, "bid": 2.0, "ask": 2.2, "OptionGreeks": {"iv": 0.30}},
          "Put": {"strikePrice": k, "bid": 1.8, "ask": 2.0, "OptionGreeks": {"iv": 0.32}}} for k in (99.0, 100.0, 101.0)]}
-    m.get_chain = lambda sym, ex: (chain, "2026-11-06T10:00:00-06:00")
+    m.get_chain = lambda sym, ex, spot=None: (chain, "2026-11-06T10:00:00-06:00")
+    m.get_quote = lambda sym: {"quoteStatus": "REALTIME", "All": {"bid": 100.1, "ask": 100.3, "lastTrade": 100.2}}   # px lane: spot = bid/ask mid
     m.get_earnings_nasdaq = lambda syms, a, b: {}
     db = tmp_path / "t.db"
     import woden_store as ws
@@ -59,7 +60,7 @@ def test_math_helpers(ivr):
 def test_atm_implied_move_from_chain(ivr):
     m, _, _ = ivr
     chain = m.get_chain("X", "2026-11-13")[0]
-    a = m.atm_from_chain(chain)
+    a = m.atm_from_chain(chain, 100.2)
     assert a["strike"] == 100.0 and a["iv"] == 31.0
     assert a["straddleMid"] == pytest.approx(4.0)       # (2.0+2.2)/2 + (1.8+2.0)/2
     assert round(a["straddleMid"] / a["price"] * 100, 2) == 3.99
