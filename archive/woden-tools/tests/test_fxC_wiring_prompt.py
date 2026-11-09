@@ -42,7 +42,7 @@ def test_option_pitch_with_a_liquid_cheap_contract_passes_with_the_new_lines(gp,
     rc, out, rec = e.run(gp, root, capsys)
     bars = {b["check"]: b["result"] for b in rec["facts"]["bar"]}
     assert bars["liquidity"] == "PASS" and bars["premium"] == "PASS"
-    assert [b["check"] for b in rec["facts"]["bar"]][-2:] == ["liquidity", "premium"]  # after the scE lines; conviction 58 prints no thin_edge line
+    assert [b["check"] for b in rec["facts"]["bar"]][-3:] == ["liquidity", "limit_cap", "premium"]  # after the scE lines; conviction 58 prints no thin_edge line
 
 
 def test_shares_pitch_gets_no_liquidity_or_premium_line(gp, tmp_path, monkeypatch, capsys):
