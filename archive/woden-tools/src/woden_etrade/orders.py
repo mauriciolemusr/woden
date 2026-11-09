@@ -4,8 +4,9 @@ Hard rules (each one is also a test in tests/test_orders_gate.py):
 * Equity and single-leg option orders only. One leg.
 * Price type is LIMIT. It is written once, in `_PRICE_TYPE`. No command takes it.
 * `place_stored_preview` is the only code that reaches the place endpoint. It takes a
-  preview id and nothing else. It rebuilds nothing: the body is the request JSON that
+  preview id and a gate token. It rebuilds nothing: the body is the request JSON that
   `preview` stored, plus the preview id.
+* It refuses unless `gate_order.py` logged a matching `PLACE_AUTHORIZED` record (gate.py).
 * A place call is sent once. It never retries. If its result is unknown, the stored
   preview is marked `unknown` and a new place is refused.
 """
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from . import api, clock, config, output, previews, tokens
+from . import api, clock, config, gate, output, previews, tokens
 from .api import Result, dig
 from .errors import (
     ApiError,
@@ -401,7 +402,7 @@ def preview(client: Client, account: dict, spec: OrderSpec) -> Result:
         "order": describe_order(request),
         "estimate": estimate,
         "messages": messages,
-        "placeCommand": f"woden-etrade place --preview-id {preview_id}",
+        "placeCommand": f"scripts/gate_order.py (same order, no --dry-run); preview {preview_id} is placed only with a gate token",
         "source": SOURCE,
         "asOf": as_of,
     }
@@ -480,11 +481,17 @@ def _refuse_stored(record: previews.Record) -> None:
         raise ApiError(STORED_INVALID)
 
 
-def place_stored_preview(client: Client, preview_id: str) -> Result:
-    """Place the order of one stored, unused, fresh preview. Sent once, never retried."""
+def place_stored_preview(client: Client, preview_id: str, gate_token: str | None) -> Result:
+    """Place the order of one stored, unused, fresh preview. Sent once, never retried.
+
+    `gate_token` is the one-use token that scripts/gate_order.py logged for this preview.
+    Without a matching gate record the call is refused before any network call (see gate.py).
+    """
     if not _PREVIEW_ID.fullmatch(preview_id or ""):
         raise UsageError("--preview-id has characters that are not allowed")
-    _refuse_stored(previews.check(preview_id))  # refusals first; no network call so far
+    checked = previews.check(preview_id)
+    _refuse_stored(checked)  # an invalid stored preview is marked failed, token or not
+    gate.verify_place(preview_id, checked.request, gate_token)  # no gate_order record: refused here
     tokens.require_live()  # a dead token must not burn the preview
     record = previews.claim(preview_id)  # unused -> placing, atomic
     _refuse_stored(record)  # the row that will be sent, as claimed
