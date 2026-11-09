@@ -21,6 +21,12 @@ PITCH = (
     "• Buy 1 PUT $55, limit $4.10 (mid) · **-1.2%** today\n"
     "{extra}"
     "\n"
+    "**PITCH CARD**\n"
+    "• Hold: 3 weeks, exit 2026-12-18\n"
+    "• Why: Breakdown below the 200d with sector rotation out.\n"
+    "• Catalysts: 2026-11-18 peer report\n"
+    "• Setup: entry $54-56, trigger close below 54 (-2.0%), exit $58, failed retest\n"
+    "\n"
     "**👉 Action:** Yes or no?\n"
 )
 SPREAD = "• spread 73.6%, $120\n"
