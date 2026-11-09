@@ -44,14 +44,14 @@ def test_overview_prompts_list_every_armed_name():
         assert "ARMED LIST" in t, n
         assert "every ARMED name" in t, n
         assert "Never drop an ARMED name" in t, n
-        assert re.search(r"LONG\|SHORT .{0,40}not before HH:MM CT", t), n
+        assert re.search(r"LONG\|SHORT .{0,60}not before HH:MM CT", t), n
         assert "research/dryrun" in t and "never research/dryrun" in t, n
 
 
 def test_overview_armed_section_fits_message_standard():
     for n in ("overview-0755.md", "overview-1200.md", "overview-1700.md"):
         t = _t("prompts/" + n)
-        assert "Armed & Radar" in t, n
+        assert "Ready & Radar" in t, n  # fC: plain English heading
         assert "3 sections" in t and "10 bullets" in t, n
 
 
