@@ -29,8 +29,7 @@ def paths_of(gp, root):
     return gp.g.root_paths(str(root))
 
 
-REAL_PITCH = {"min_angles_agree": 2, "min_strike_oi": 100, "flag_spread_pct_mid": 20, "max_spread_pct_mid": 30,
-              "max_premium_usd": "options_headroom_at_gate", "thin_edge_max_conviction_pct": 40,
+REAL_PITCH = {"min_angles_agree": 2, "min_strike_oi": 100, "max_premium_usd": "options_headroom_at_gate", "thin_edge_max_conviction_pct": 40,
               "thin_edge_min_independent_sources": 2}
 
 

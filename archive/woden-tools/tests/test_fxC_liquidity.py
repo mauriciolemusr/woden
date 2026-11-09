@@ -31,21 +31,19 @@ def test_oi_floor_comes_from_the_config(gp, tmp_path, monkeypatch):
     assert lines["liquidity"]["result"] == "REFUSE" and "min_strike_oi 1000" in lines["liquidity"]["text"]
 
 
-def test_spread_over_the_flag_warns_and_does_not_refuse(gp, tmp_path, monkeypatch):
-    # bid 3.5 ask 4.5 -> mid 4.0, spread 25% of mid
+def test_spread_is_data_only_a_25_pct_spread_passes(gp, tmp_path, monkeypatch):
+    # bid 3.5 ask 4.5 -> mid 4.0, spread 25% of mid. sA: was WARN over the flag 20%; now PASS with the spread printed as data.
     lines, refs, _ = x.run_option_bar(gp, tmp_path, monkeypatch, x.contract(bid=3.5, ask=4.5))
-    assert lines["liquidity"]["result"] == "WARN" and "spread 25.0% of mid is over the flag 20%" in lines["liquidity"]["text"]
+    assert lines["liquidity"]["result"] == "PASS" and "spread 25.0% of mid, $100.00" in lines["liquidity"]["text"]
+    assert "over the flag" not in lines["liquidity"]["text"]
     assert not any("[liquidity]" in r for r in refs)
 
 
-def test_spread_over_the_max_refuses_and_exactly_the_max_does_not(gp, tmp_path, monkeypatch):
-    # bid 3.4 ask 4.6 -> mid 4.0, spread 30.0%: not over the max -> WARN
-    lines, _, _ = x.run_option_bar(gp, tmp_path / "a", monkeypatch, x.contract(bid=3.4, ask=4.6))
-    assert lines["liquidity"]["result"] == "WARN"
-    # bid 7.1 ask 10.5 (the IRTC 95P at the 11/06 close) -> 38.6%
+def test_wide_spread_never_refuses(gp, tmp_path, monkeypatch):
+    # sA: was REFUSE at 38.6% (> max 30). bid 7.1 ask 10.5 (the IRTC 95P at the 11/06 close) -> 38.6%, now PASS with the data printed.
     lines, refs, _ = x.run_option_bar(gp, tmp_path / "b", monkeypatch, x.contract(bid=7.1, ask=10.5))
-    assert lines["liquidity"]["result"] == "REFUSE" and "spread 38.6% of mid > max_spread_pct_mid 30" in lines["liquidity"]["text"]
-    assert any("[liquidity]" in r for r in refs)
+    assert lines["liquidity"]["result"] == "PASS" and "spread 38.6% of mid, $340.00" in lines["liquidity"]["text"]
+    assert not any("[liquidity]" in r for r in refs)
 
 
 def test_unreadable_chain_and_bad_quotes_fail_closed(gp, tmp_path, monkeypatch):
