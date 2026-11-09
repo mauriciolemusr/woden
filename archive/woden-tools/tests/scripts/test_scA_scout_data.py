@@ -156,19 +156,20 @@ def test_smallcap_band_oi_and_swing_hit(sd, monkeypatch):
     sd.FAKE.update({"universe": {"symbols": ["SML", "BIG", "THN"]},
                     "unusual-volume": {"rows": [fv("SML", 1e9, 4.0), fv("BIG", 9e9, 4.0), fv("THN", 1e9, 5.0)], "asOf": {}},
                     "earnings-window": {"rows": [], "asOf": "t"},
-                    "unusual-options": {"rows": [{"symbol": "SML", "expiries": [{"callOpenInterest": 800, "putOpenInterest": 700}]},
+                    "unusual-options": {"rows": [{"symbol": "SML", "expiries": [{"callOpenInterest": 4000, "putOpenInterest": 3500}]},
                                                  {"symbol": "THN", "expiries": [{"callOpenInterest": 10, "putOpenInterest": 5}]}]},
                     "technicals": {"asOf": "d"}})
     monkeypatch.setattr(sd, "swing_results", lambda c, cap=300: {"hits": [], "stats": {}})
+    monkeypatch.setattr(sd, "near_money_oi", lambda c, items, **k: {s: {"oi": 500, "expiry": "2026-12-18"} for s, _ in items})  # fxB: chains faked
     r = run(sd, "smallcap", cfg_for(sd))
     assert [c["symbol"] for c in r["candidates"]] == ["SML"]  # BIG over $5B, THN has no real OI
-    assert r["candidates"][0]["values"]["option_open_interest"] == 1500
+    assert r["candidates"][0]["values"]["option_open_interest"] == 7500
 
 
 def test_squeeze_says_it_is_a_proxy(sd):
     sd.FAKE.update({"universe": {"symbols": ["AAA"]}, "quote": {"rows": [{"symbol": "AAA", "sharesOutstanding": 20e6}]},
                     "unusual-volume": {"rows": [{"symbol": "AAA", "relativeVolume": 8, "price": 5, "averageVolume": 900000,
-                                                 "marketCap": 1e8, "change": 30, "gap": 12, "asOf": "t"}], "asOf": {}}})
+                                                 "marketCap": 1e9, "change": 30, "gap": 12, "asOf": "t"}], "asOf": {}}})
     r = run(sd, "squeeze", cfg_for(sd))
     v = r["candidates"][0]["values"]
     assert v["float_proxy_small"] is True and "no short-interest" in v["basis"]
