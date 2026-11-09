@@ -181,6 +181,8 @@ def stub_tools(monkeypatch, value, tx=(), fail_tx=False):
     def fake(exe, args, timeout=90):
         if args[0] == "balance":
             return {"totalAccountValue": value}
+        if args[0] == "portfolio-state":  # live day return (fA): all-cash day = 0
+            return {"accountValue": value, "day": {"gainUsd": 0.0, "startValueUsd": value, "returnPct": 0.0, "source": "no positions"}}
         if args[0] == "transactions":
             if fail_tx:
                 raise RuntimeError("login needed")

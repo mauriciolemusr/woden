@@ -100,6 +100,32 @@ def deposits_this_month(transactions: list, now: datetime) -> dict:
     return {"month": f"{local.year}-{local.month:02d}", "totalUsd": round(total, 2), "count": count}
 
 
+def day_return(port: dict, account_value: float) -> tuple[dict, list[str]]:
+    """Day return from the BROKER's own day gain, never from account-value differences.
+
+    gain = sum of position `daysGain` (the broker's day P&L per position); if a position has no `daysGain`, the portfolio
+    `totals.todaysGainLoss` is used. Start value = account value now - gain (a deposit posts at 02:00 CT, before the open,
+    so it is in the start value and is never a gain). Cash, the money-market sweep and deposits have no day gain: an
+    all-cash account is 0.00%. Known gap: a position sold today leaves the portfolio list, so its gain is not counted."""
+    warnings: list[str] = []
+    positions = port.get("positions") or []
+    gains = [_num(p.get("daysGain")) for p in positions]
+    totals = port.get("totals") if isinstance(port.get("totals"), dict) else {}
+    if not positions:
+        gain, source = 0.0, "no positions"
+    elif all(g is not None for g in gains):
+        gain, source = sum(gains), "position daysGain"
+    elif _num(totals.get("todaysGainLoss")) is not None:
+        gain, source = _num(totals.get("todaysGainLoss")), "totals.todaysGainLoss"
+        warnings.append("a position has no daysGain: day gain taken from the portfolio totals")
+    else:
+        warnings.append("no day gain from the broker: day return is null")
+        return {"gainUsd": None, "startValueUsd": None, "returnPct": None, "source": "none"}, warnings
+    start = account_value - gain
+    ret = round(gain / start * 100, 2) if start > 0 else None
+    return {"gainUsd": round(gain, 2), "startValueUsd": round(start, 2), "returnPct": ret, "source": source}, warnings
+
+
 def same_bet(plan: dict | None, options: list[dict], stocks: list[dict], account_value: float) -> dict | None:
     """Theme groups from the plan: how many distinct names are held in each theme (a theme with 2+ names is one bet repeated)."""
     themes = (plan or {}).get("themes")
@@ -220,10 +246,14 @@ def compute(bal: dict, port: dict, plan: dict | None, now: datetime, cushion: fl
     if deposits is not None:
         deposits = {**deposits, "minUsd": dep_min, "metMin": None if dep_min is None else deposits["totalUsd"] >= dep_min}
 
+    day, day_warnings = day_return(port, account_value)
+    warnings += day_warnings
+
     state = {
         "asOf": now.astimezone(tokens.NY).isoformat(timespec="seconds"),
         "accountId": None if bal.get("accountId") is None else output.mask_id(bal["accountId"]),
         "accountValue": round(account_value, 2),
+        "day": day,
         "options": {"marketValue": round(option_mv, 2), "pct": pct(option_mv), "capPct": cap,
                     "headroomUsd": round(headroom, 2), "newOptionsAllowed": headroom > 0,
                     "byUnderlying": by_underlying, "positions": options},
@@ -271,8 +301,10 @@ def text_lines(s: dict) -> list[str]:
     else:
         dup = [f"{t['name']} {t['count']} ({','.join(t['names'])})" for t in sb["themes"] if t["count"] >= 2]
         bet = "same bet max " + str(sb["maxCount"]) + (": " + "; ".join(dup) if dup else " (none repeated)")
+    dr = (s.get("day") or {}).get("returnPct")
+    today = "n/a" if dr is None else f"{dr:+.2f}% (${s['day']['gainUsd']:+,.2f})"
     return [
-        f"Account ${s['accountValue']:,.2f} as of {s['asOf']}",
+        f"Account ${s['accountValue']:,.2f} as of {s['asOf']} | today {today}",
         f"Options {o['pct']:.1f}% (${o['marketValue']:,.2f}, cap {o['capPct']:g}%, GME in) | Stock {st['pct']:.1f}% (${st['marketValue']:,.2f})",
         f"Cash {cash} + cash-like ${cl['marketValue']:,.2f} | cushion ${c['cushionUsd']:,.0f}: {ok} | {dep}",
         slots,
