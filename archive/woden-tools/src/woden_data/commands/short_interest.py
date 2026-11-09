@@ -32,7 +32,7 @@ from ..sources._cal import CT
 from ..sources._util import attempt, fetch_checked
 
 NAME = "short-interest"
-HELP = "Short data: FINRA daily short-volume ratio, FINRA short interest (days to cover), Finviz short float % (squeeze candidates)."
+HELP = "Short data: FINRA daily short-volume ratio, FINRA short interest (days to cover), Finviz short float %% (squeeze candidates)."
 DEFAULT_TIMEOUT = 180.0
 DEFAULT_MIN_SI_PCT = 15.0
 DEFAULT_LIMIT = 50

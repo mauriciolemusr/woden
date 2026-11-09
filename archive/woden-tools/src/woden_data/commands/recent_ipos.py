@@ -24,7 +24,7 @@ from ..sources._util import attempt, parse_number
 from . import quote as quote_cmd
 
 NAME = "recent-ipos"
-HELP = "Nasdaq IPO calendar priced deals of the last N months (default 12) with IPO price, current price, % vs IPO and days since listing."
+HELP = "Nasdaq IPO calendar priced deals of the last N months (default 12) with IPO price, current price, %% vs IPO and days since listing."
 DEFAULT_TIMEOUT = 240.0
 MAX_MONTHS = 24
 PAST_MONTH_TTL = 86400.0
