@@ -3,7 +3,7 @@
 Senders to Mauricio (jobs.json read-only, 2026-11-09):
   send_checked.py  <- overview-0755, overview-1200, overview-1700, bottom-watch, weekly  (full format_check)
   job_health.py --alert (job_health_alert.py, cron deliver telegram)                    (format_check via guard_text)
-  earnings_recap.py (earnings-pre / earnings-post, direct `hermes send`)                (plain_english via guard_text)
+  earnings_recap.py (earnings-pre / earnings-post, direct `hermes send`)                (full check via guard_text, earnfmt 11/10)
 Not wired here (hand-off, see the lane report): governance_audit.py one-liner (lane fB), cron jobs that deliver the
 agent reply straight to Telegram (jobs.json only).
 """
@@ -196,6 +196,10 @@ def test_jobs_json_every_enabled_telegram_job_is_known():
     known = {
         "woden-job-health": "job_health_alert.py: checked in-process (guard_text)",
         "woden-overnight-build": "agent reply to Telegram: jobs.json only (BM hand-off); window 11/09 00:00-07:59 only",
+        # earnfmt 11/10: no_agent jobs, Hermes sends stdout; each script runs the full format_check before it prints
+        "woden-earnings-pre": "earnings_recap.py --print: emit_checked (full check, blocked = [SILENT])",
+        "woden-earnings-post": "earnings_recap.py --print: emit_checked (full check, blocked = [SILENT])",
+        "woden-earnings-week": "ew_calendar.py: emit_checked (full check, blocked = [SILENT])",
     }
     live = {j["name"] for j in data if j.get("enabled") and j.get("deliver") == "telegram"}
     assert live <= set(known), f"new Telegram sender without a plain-English check: {sorted(live - set(known))}"
@@ -264,9 +268,10 @@ def test_earnings_recap_blocks_jargon_before_the_send(tmp_path, monkeypatch):
     er = _load("earnings_recap")
     calls = []
     monkeypatch.setattr(er.subprocess, "run", lambda *a, **k: calls.append(a) or None)
-    bad = "Earnings pre-market (8:20 AM CT)\n- NVDA (Nvidia) +2.0% to $180.00, before open [WE HOLD] · 2 angles"
+    head = "**⏰ Earnings pre-market · 8:20 AM CT**\n\n**Tue Nov 10 · before the open**\n"  # v1 text since earnfmt 11/10
+    bad = head + "• Nvidia (NVDA) · **+2.0%** to $180.00 · 2 angles"
     assert er.deliver(bad, "pre") is False and calls == []
-    good = "Earnings pre-market (8:20 AM CT)\n- NVDA (Nvidia) +2.0% to $180.00, before open [WE HOLD]"
+    good = head + "• Nvidia (NVDA) · **+2.0%** to $180.00 · you hold it"
     assert er.deliver(good, "pre") is True and len(calls) == 1 and calls[0][0][-1] == good
     row = json.loads((tmp_path / "fmt.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     assert row["label"] == "earnings-recap-pre"
