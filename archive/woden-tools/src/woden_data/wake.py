@@ -2,7 +2,7 @@
 
 A watcher (tape-watch, watch-sweep, news-watch) calls `write_wake(...)`. The launcher
 (`launch_pending`, run by the tape-watch script) starts ONE Woden analysis per file, in its own
-session. A wake file never places an order, never sells, and never messages Mauricio by itself.
+session. A wake file never trades, never sells, and never messages Mauricio by itself.
 
 Folder:  <workspace>/state/wake/                one JSON file per event, written atomically
          <workspace>/state/wake/launched/       files the launcher has taken (kept for the 6 h dedupe)
@@ -166,15 +166,21 @@ PROMPT_HEAD = (
     "Data (every number carries asOf + source):\n{data}\n\n"
     "Rules:\n"
     "- Analyse this event with scripts/position_manager_prompt.md (re-pull live numbers first).\n"
-    "- NEVER place, preview or cancel an order. NEVER sell. At a cut level the standard answer is CUT; "
+    "- NEVER send any broker instruction (no buy, no sale, no test run of one). NEVER sell. At a cut level the standard answer is CUT; "
     "a HOLD needs a fact that is new since entry.\n"
     "- GME is Mauricio's: give your view only; he places his own GME trades.\n"
     "- Send ONE message with your own call (cut, hold, trim or add; the reason; the new cut level on a hold).\n"
 )
 
 
+TEST_NOTE = (
+    "\nTEST EVENT (data.test is true): do NOT run the position manager and do NOT message anyone. "
+    "Reply with the single line `wake test received` and stop.\n"
+)
+
+
 def build_prompt(event: dict) -> str:
-    return PROMPT_HEAD.format(
+    text = PROMPT_HEAD.format(
         source=event.get("source"),
         kind=event.get("kind"),
         symbol=event.get("symbol") or "MARKET",
@@ -182,6 +188,9 @@ def build_prompt(event: dict) -> str:
         summary=event.get("summary"),
         data=json.dumps(event.get("data"), ensure_ascii=False, indent=1, default=str),
     )
+    if isinstance(event.get("data"), dict) and event["data"].get("test"):
+        text += TEST_NOTE
+    return text
 
 
 HERMES_EXE = "hermes"
@@ -191,7 +200,7 @@ PROMPT_DIR = Path(os.environ.get("TEMP", ".")) / "woden-wake"
 
 def hermes_command(prompt_file: Path) -> list[str]:
     """The Woden-session start command: one-shot, its own new session (no --resume, no --continue)."""
-    return [HERMES_EXE, "-p", PROFILE, "chat", "--query-file", str(prompt_file), "--oneshot", "-Q", "--source", "wake"]
+    return [HERMES_EXE, "-p", PROFILE, "chat", "--query-file", str(prompt_file), "--oneshot", "-Q"]
 
 
 def start_hermes(command: list[str]) -> int:
@@ -213,7 +222,7 @@ def launch_pending(
     """Start ONE Woden analysis per pending wake file (at most `limit` per pass).
 
     `start(command) -> pid` is injected so tests start nothing. Returns one record per file.
-    The launcher never places an order and never sends a message.
+    The launcher never trades and never sends a message.
     """
     out = []
     pdir = Path(prompt_dir or PROMPT_DIR)
