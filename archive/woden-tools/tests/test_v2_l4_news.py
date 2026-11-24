@@ -116,7 +116,7 @@ def test_watchsets_load_and_match(tmp_path):
 def test_primary_source_alerts_once_and_followups_stay_quiet():
     s, e = make()
     a = e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP", form="8-K", items=["5.02"], cik=1045810), T0)
-    assert len(a) == 1 and a[0]["confirmed"] and a[0]["symbol"] == "NVDA" and "Woden analysis started" in a[0]["text"]
+    assert len(a) == 1 and a[0]["confirmed"] and a[0]["symbol"] == "NVDA" and a[0]["text"].startswith("**🚨 Nvidia (NVDA)")
     assert e.ingest(item("b1", "bsky:wsj.com", "outlet", "Nvidia CEO resigns", age=-30), T0 + 30) == []
     assert e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP"), T0 + 60) == []  # same key
     assert s.counts()["alerts"] == 1
@@ -126,7 +126,7 @@ def test_relay_on_held_name_tier1_alerts_unconfirmed_then_confirmed_update():
     w = watch(held={"NVDA": "5 shares"})
     s, e = make(w)
     a = e.ingest(item("f1", "fj", "relay", "BREAKING: Nvidia CEO resigns"), T0)
-    assert len(a) == 1 and not a[0]["confirmed"] and "UNCONFIRMED" in a[0]["text"] and "held (5 shares)" in a[0]["text"]
+    assert len(a) == 1 and not a[0]["confirmed"] and "Not confirmed yet" in a[0]["text"] and "you hold 5 shares" in a[0]["text"]
     up = e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP", form="8-K", items=["5.02"], cik=1045810, age=-60), T0 + 60)
     assert [u["kind"] for u in up] == ["confirmed"]
     assert e.ingest(item("s2", "sec_8k", "filing", "8-K/A NVIDIA", form="8-K", items=["5.02"], cik=1045810), T0 + 70) == []
@@ -175,7 +175,7 @@ def test_halt_on_watched_name_and_resumed_halt():
     s, e = make()
     h = item("h1", "halts_nasdaq", "halt", "GME trading halt T1", symbol="GME", halt={"code": "T1", "resumed": False})
     a = e.ingest(h, T0)
-    assert len(a) == 1 and a[0]["event"] == "halt" and "held" in a[0]["text"]
+    assert len(a) == 1 and a[0]["event"] == "halt" and "you hold" in a[0]["text"]
     s2, e2 = make()
     assert e2.ingest(item("h2", "halts_nyse", "halt", "GME trading halt", symbol="GME", halt={"code": "T1", "resumed": True}), T0) == []
 

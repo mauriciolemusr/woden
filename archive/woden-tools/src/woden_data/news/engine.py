@@ -14,12 +14,13 @@ Rules in short:
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from . import dedupe
 from .store import Store
-from .tags import TIER1, tag_item
+from .tags import TIER1, halt_words, tag_item
 from .watchsets import WatchSet
 from ..sources.news_watch_feeds import PRIMARY
 
@@ -37,7 +38,29 @@ EVENT_WORDS = {
     "probe": "probe or legal action", "guidance": "guidance change", "results": "results", "offering": "share offering",
     "restructuring": "restructuring or impairment", "fed": "Fed action", "tariff": "tariff, export rule or sanction",
     "war": "war or attack", "president_remark": "market remark by a top official", "futures_shock": "futures price shock",
-    "crude_shock": "crude oil shock", "yield_shock": "10-year yield shock",
+    "crude_shock": "crude oil shock", "yield_shock": "10-year yield shock", "pause": "5-minute volatility pause",
+}
+# one plain line: why the event matters to him (message standard v1)
+WHY_WORDS = {
+    "officer_change": "A top leadership change can move the stock and the thesis.",
+    "restatement": "Past results may be wrong; this often hits the stock hard.",
+    "bankruptcy": "Shareholders can lose most of the value.",
+    "delisting": "The stock may lose its exchange listing.",
+    "halt": "It cannot trade until it reopens; expect a gap at the reopen.",
+    "pause": "A sharp move tripped the exchange limit; check your stop.",
+    "mna": "A deal can reprice the stock fast.",
+    "probe": "Legal risk can weigh on the stock.",
+    "guidance": "The company changed its own forecast; the stock often follows.",
+    "results": "Results usually set the next big move.",
+    "offering": "New shares can dilute holders and push the price down.",
+    "restructuring": "Costs or write-downs can change the thesis.",
+    "fed": "Rate moves hit the whole market.",
+    "tariff": "Trade rules can hit exposed stocks fast.",
+    "war": "Risk-off moves can hit the whole market.",
+    "president_remark": "A top official's words can move the market.",
+    "futures_shock": "A sharp futures move with no news yet.",
+    "crude_shock": "A big oil move hits energy, airlines and inflation bets.",
+    "yield_shock": "A big rate move hits growth stocks first.",
 }
 SOURCE_LABELS = {
     "sec_8k": "SEC 8-K", "sec_6k": "SEC 6-K", "fj": "FinancialJuice", "halts_nasdaq": "Nasdaq halt feed",
@@ -60,6 +83,39 @@ def source_label(source: str, watch: WatchSet | None = None) -> str:
 
 def ct_hm(ts: float | None) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).astimezone(CT).strftime("%H:%M:%S") + " CT" if ts else "MISSING"
+
+
+STOP_CODE = re.compile(r"trading halt (.*?)\s*\(")
+EXCHANGE = {"halts_nasdaq": "Nasdaq", "halts_nyse": "NYSE"}
+
+
+def _clip(text: str, n: int = 110) -> str:
+    t = (text or "").strip().rstrip(".")
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+
+
+def ct_short(ts: float | None) -> str:
+    """HH:MM CT (message standard v1 title time)."""
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone(CT).strftime("%H:%M") + " CT" if ts else "time unknown"
+
+
+def title_line(label: str, what: str, ts: float | None) -> str:
+    return f"**🚨 {label} · {what} · {ct_short(ts)}**"
+
+
+def price_line(price: dict | None, held: str | None) -> str:
+    """"$153.56 · **-7.0%** today (09:07 CT) · you hold 20 shares". No raw labels, no internal codes."""
+    pos = f" · you hold {held}" if held else " · on your watchlist"
+    if not price or price.get("price") is None:
+        return "No live price yet" + pos + "."
+    pct = price.get("pct")
+    pct_s = f"**{pct:+.1f}%** today" if pct is not None else "**0.0%** today (no change data)"
+    when = ""
+    try:
+        when = " (" + ct_short(datetime.fromisoformat(price["asOf"]).timestamp()) + ")" if price.get("asOf") else ""
+    except (TypeError, ValueError):
+        when = ""
+    return f"${price['price']:,.2f} · {pct_s}{when}{pos}"
 
 
 class Engine:
@@ -139,6 +195,9 @@ class Engine:
         if not self.watch.is_watched(name):
             return []
         held = name in self.watch.held
+        if event == "pause" and not held:  # a 5-minute LULD pause is not material for a name he does not hold
+            self.store.set_cluster(cid, state="ignored")
+            return []
         if primary:
             return self._fire(c, now, confirmed=True, why="a primary source")
         if event in TIER1 and held:
@@ -191,13 +250,14 @@ class Engine:
 
     def _update(self, c, kind: str, item: dict, now: float, sub: str | None = None) -> dict:
         label = self.watch.label(c["name"]) if c["name"] != "MARKET" else "Market"
-        when = ct_hm(item["published"].timestamp() if item.get("published") else now)
         who = source_label(item["source"], self.watch)
+        ts = item["published"].timestamp() if item.get("published") else now
+        ev = EVENT_WORDS.get(c["event"], c["event"])
         if kind == "confirmed":
-            text = f"Update: {label} {EVENT_WORDS.get(c['event'], c['event'])} is now confirmed by {who} ({when})."
+            text = title_line(label, f"{ev} confirmed", ts) + f"\nThe earlier alert is now confirmed by {who}."
         else:
-            text = (f"Update: {label} {EVENT_WORDS.get(c['event'], c['event'])} reversed: now {sub} "
-                    f"({who}, {when}). Earlier alert said {c['alert_sub']}.")
+            text = (title_line(label, f"{ev} reversed", ts)
+                    + f"\nNow {sub} ({who}). The earlier alert said {c['alert_sub']}.")
         self.store.add_alert(c["id"], c["name"], c["event"], kind, now, c["first_public"], True, text, self.replay)
         self.stats["updates"] += 1
         return {"kind": kind, "name": c["name"], "event": c["event"], "symbol": None if c["name"] == "MARKET" else c["name"],
@@ -205,32 +265,34 @@ class Engine:
                 "dedupe_key": f"news:{c['name']}:{c['event']}:{kind}:{sub or ''}", "data": {"source": item["source"]}}
 
     def _build(self, c, now, confirmed, why, price, kind) -> dict:
+        """Message standard v1: bold title (emoji, Company (TICKER), event, CT time); one plain line of what happened and
+        why it matters; then the price line. No raw labels (Source:, Price:, Position:), no internal codes."""
         w = self.watch
         srcs = self.store.cluster_sources(c["id"])
         items = self.store.cluster_items(c["id"])
-        first_src = min(srcs, key=lambda s: (s["published"] or s["first_seen"]))
         label = w.label(c["name"]) if c["name"] != "MARKET" else "Market"
         event_w = EVENT_WORDS.get(c["event"], c["event"])
         head = next((i["title"] for i in items if i["family"] in PRIMARY and i["form"] is None), None) or (items[0]["title"] if items else c["title"])
         sec = next((i for i in items if i["form"]), None)
-        if sec is not None:
-            codes = ", ".join(json.loads(sec["codes"] or "[]"))
-            head = f"{sec['form']} filed" + (f" (Items {codes})" if codes else "")
+        stop = next((i for i in items if i["family"] == "halt"), None)
         first_pub = c["first_public"] or c["first_seen"]
         names = [source_label(s["source"], w) for s in srcs]
-        lines = [f"{label}: {event_w}. {head}."]
-        if confirmed:
-            lines.append(f"Source: {names[0]} at {ct_hm(first_pub)}" + (f"; also {', '.join(names[1:4])}" if len(names) > 1 else "") + ".")
-        else:
-            lines.append(f"UNCONFIRMED: only {', '.join(names[:3])} so far ({ct_hm(first_pub)}). {why}.")
-        if c["name"] != "MARKET":
-            if price:
-                pct = f", {price['pct']:+.1f}% today" if price.get("pct") is not None else ""
-                lines.append(f"Price: ${price['price']:,.2f}{pct} ({price['source']}, {price.get('asOf') or 'MISSING asOf'}).")
+        if stop is not None:
+            m = STOP_CODE.search(stop["title"] or "")
+            exch = EXCHANGE.get(stop["source"], "The exchange")
+            if c["event"] == "pause":
+                what = f"{exch} paused trading for 5 minutes after a sharp price move"
             else:
-                lines.append("Price: MISSING (no live quote).")
-            lines.append(f"Position: held ({w.held[c['name']]})." if c["name"] in w.held else "Position: not held (watchlist).")
-        lines.append("Woden analysis started.")
+                what = f"{exch} stopped trading ({halt_words(m.group(1) if m else None)})"
+        elif sec is not None:
+            what = f"Filed an {sec['form']} with the SEC ({event_w})"
+        else:
+            what = f"{_clip(head)} ({names[0]})"
+        if not confirmed:
+            what = f"Not confirmed yet, only {', '.join(names[:3])} has it: {_clip(head)}"
+        lines = [title_line(label, event_w, first_pub), f"{what}. {WHY_WORDS.get(c['event'], '')}".strip()]
+        if c["name"] != "MARKET":
+            lines.append(price_line(price, w.held.get(c["name"])))
         symbol = None if c["name"] == "MARKET" else c["name"]
         return {
             "kind": kind, "name": c["name"], "symbol": symbol, "event": c["event"], "sub": c["sub"], "confirmed": confirmed,
@@ -251,8 +313,8 @@ class Engine:
         if self.store.last_alert("MARKET", event, now - SIX_H) is not None:
             self.store.set_cluster(cid, state="suppressed")
             return []
-        text = (f"Market: {EVENT_WORDS.get(event, event)}. {s['text']} ({s['source']}, {s['asOf'] or 'MISSING asOf'}). "
-                f"No news found yet.\nWoden analysis started.")
+        text = (title_line("Market", EVENT_WORDS.get(event, event), now)
+                + f"\n{s['text']}, no news found yet. {WHY_WORDS.get(event, '')}".rstrip())
         self.store.set_cluster(cid, state="alerted", alerted_at=now, alert_kind="alert", confirmed=1, alert_sub=s["direction"])
         self.store.add_alert(cid, "MARKET", event, "alert", now, now, True, text, self.replay)
         self.stats["alerts"] += 1

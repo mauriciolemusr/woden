@@ -21,6 +21,18 @@ _SUFFIX = re.compile(
     r"[,.]?\s+(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|llc|sa|nv|ag|class [a-c]|com|cmn|ordinary shares)\.?$", re.I)
 
 
+_FUND_WORD = r"(?:ETFs?|ETNs?|ETPs?|Fund)"
+# a bracketed name that holds a fund word: "(PurePlay Nvidia Ecosystem Picks & Shovels Index ETF)"
+_FUND_PAREN = re.compile(r"\([^()]*\b" + _FUND_WORD + r"\b[^()]*\)")
+# a run of name words right before a fund word: "GraniteShares 2x Long NVDA Daily ETF", "Nvidia-focused ETF"
+_FUND_RUN = re.compile(r"(?:[A-Z0-9$][\w$&.'\-]*\s+|&\s+|[0-9.]+[xX]\s+){1,8}" + _FUND_WORD + r"\b")
+
+
+def strip_fund_names(text: str) -> str:
+    """Cut ETF / ETN / ETP / fund names out of a text, so a fund named after a company never maps to its ticker."""
+    return _FUND_RUN.sub(" ", _FUND_PAREN.sub(" ", text))
+
+
 def workspace() -> Path:
     return Path(os.environ.get("WODEN_WORKSPACE") or DEFAULT_WORKSPACE)
 
@@ -64,20 +76,26 @@ class WatchSet:
         return self
 
     def tickers_in(self, item: dict) -> list[str]:
-        """Watched symbols an item is about: halts and newsroom hints, SEC CIK, cashtags, (TICKER), exchange prefix, caps, names."""
+        """Watched symbols an item is about: halts and newsroom hints, SEC CIK, cashtags, (TICKER), exchange prefix, caps, names.
+
+        A halt maps ONLY to the halted symbol (the issuer name in a halt row is never matched). Fund names (ETF, ETN,
+        ETP, fund) are cut out of the text first: a fund named after a company is not news about that company."""
         found: list[str] = []
 
         def add(sym):
             if sym and sym in self.symbols and sym not in found:
                 found.append(sym)
 
+        if item.get("halt") is not None or item.get("family") == "halt":
+            add(item.get("symbol"))
+            return found
         add(item.get("symbol"))
         if item.get("cik"):
             add(self.cik.get(int(item["cik"])))
-        text = f"{item.get('title') or ''} {item.get('text') or ''}"[:1500]
+        text = strip_fund_names(f"{item.get('title') or ''} {item.get('text') or ''}"[:1500])
         for m in re.finditer(r"\$([A-Z]{1,5})\b|\(([A-Z]{1,5})\)|(?:NASDAQ|NYSE|AMEX|Nasdaq|NYSE American)[:\s]+([A-Z]{1,5})\b", text):
             add(m.group(1) or m.group(2) or m.group(3))
-        title = item.get("title") or ""
+        title = strip_fund_names(item.get("title") or "")
         for m in re.finditer(r"\b([A-Z]{3,5})\b", title):  # a plain caps word of 3 to 5 letters
             add(m.group(1))
         for sym, rx in self._rx:
