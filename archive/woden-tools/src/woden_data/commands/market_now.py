@@ -85,8 +85,14 @@ def _row_view(row: dict | None, extra: dict | None = None) -> dict | None:
     keys = ("symbol", "price", "previousClose", "changePct", "asOf", "ageSec", "session", "stale", "source", "extended",
             "priceBasis", "regularClose")
     out = {k: row.get(k) for k in keys}
+    out["noPremarketTrade"] = no_premarket_trade(row)
     out.update(extra or {})
     return out
+
+
+def no_premarket_trade(row: dict) -> bool:
+    """Pre-market E*TRADE row with no extended-hours trade yet: the price is the last regular close, and its % is not a move."""
+    return row.get("session") == "pre" and row.get("source") == drv.ETRADE and row.get("priceBasis") != "extended"
 
 
 def _fmt_time(stamp: str | None) -> str:
@@ -172,15 +178,18 @@ def sectors_block(ctx: Context, quotes: dict, now: datetime, use_bars: bool, not
                 extra.update(ret5=ret["ret5"], ret20=ret["ret20"])
                 extra["vsSpy5"] = _r(ret["ret5"] - spy_ret["ret5"]) if ret["ret5"] is not None and spy_ret["ret5"] is not None else None
                 extra["vsSpy20"] = _r(ret["ret20"] - spy_ret["ret20"]) if ret["ret20"] is not None and spy_ret["ret20"] is not None else None
+                if no_premarket_trade(r) and spy.get("priceBasis") == "extended":
+                    extra["vsSpy5"] = extra["vsSpy20"] = None  # prior close vs SPY's pre-market price: two bases, no difference
                 extra["barSource"] = ret.get("barSource")
         rows.append(_row_view(r, extra))
     if not rows:
         return _gone("sectors", "no sector quote came back")
-    rows.sort(key=lambda x: (x["changePct"] is None, -(x["changePct"] or 0)))
-    ranked = [x for x in rows if x["changePct"] is not None]
+    rows.sort(key=lambda x: (x["noPremarketTrade"], x["changePct"] is None, -(x["changePct"] or 0)))
+    ranked = [x for x in rows if x["changePct"] is not None and not x["noPremarketTrade"]]  # a prior close is not a move
+    idle = sorted(x["symbol"] for x in rows if x["noPremarketTrade"])
     return _ok("sectors", rows[0]["source"], _oldest(*(x["asOf"] for x in rows)), rows=rows,
                leaders=[x["symbol"] for x in ranked[:3]], laggards=[x["symbol"] for x in ranked[-3:][::-1]],
-               spy5d=spy_ret["ret5"], spy20d=spy_ret["ret20"],
+               spy5d=spy_ret["ret5"], spy20d=spy_ret["ret20"], noPremarketTrade=idle or None,
                rule="5d and 20d = live price vs the completed close N sessions back (daily bars, yahoo_chart); vsSpy = sector return minus SPY return, in points",
                missingSymbols=[s for s in SECTORS if not any(x["symbol"] == s for x in rows)] or None)
 
@@ -389,7 +398,7 @@ def today_line(spy: dict | None) -> str:
 
 
 def _stale_tag(row: dict) -> str:
-    if row.get("session") == "pre" and row.get("source") == drv.ETRADE and row.get("priceBasis") != "extended":
+    if no_premarket_trade(row):
         return f" (no pre-market trade; last close {_fmt_time(row.get('asOf'))})"
     return " STALE" if row.get("stale") else ""
 
@@ -416,7 +425,9 @@ def render(blocks: dict, line: str, now: datetime, session: str) -> list[str]:
     if head(b, "SECTORS (by % today; 5d / 20d vs SPY in points)"):
         for r in b["rows"]:
             out.append(f"  {r['symbol']} {r['name']}: {_signed(r['changePct'])}; 5d {_signed(r['vsSpy5'])} 20d {_signed(r['vsSpy20'])}{_stale_tag(r)}")
-        out.append(f"  leaders {', '.join(b['leaders'])}; laggards {', '.join(b['laggards'])}")
+        out.append(f"  leaders {', '.join(b['leaders']) or 'none'}; laggards {', '.join(b['laggards']) or 'none'}")
+        if b.get("noPremarketTrade"):
+            out.append(f"  no pre-market trade yet (prior close shown, not ranked): {', '.join(b['noPremarketTrade'])}")
     b = blocks["breadth"]
     if head(b, "BREADTH"):
         o, a = b["ownBasket"], b["allIssues"]
