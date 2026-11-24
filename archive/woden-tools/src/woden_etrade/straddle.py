@@ -17,7 +17,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 
-from . import api, clock, config, output, tokens
+from . import api, clock, config, output, sessions, tokens
 from .api import Result, dig
 from .deadline import Deadline
 from .errors import (
@@ -211,7 +211,7 @@ def snapshot(client, symbol: str, earnings: date, time: str = "unknown") -> Resu
     if not pairs:
         raise ApiError(f"{symbol}: the chain for {expiry.isoformat()} has no strikes")
     chain_as_of = epoch_as_of(chain.get("timeStamp")) or output.as_of()
-    if chain.get("quoteType") not in (None, "REALTIME") and api._market_hours(clock.now()):  # noqa: SLF001
+    if chain.get("quoteType") not in (None, "REALTIME") and sessions.session_of(clock.now()) == sessions.REGULAR:
         warnings.append(f"chain quoteType is {chain.get('quoteType')}, not REALTIME")
 
     strikes = sorted(pairs)
