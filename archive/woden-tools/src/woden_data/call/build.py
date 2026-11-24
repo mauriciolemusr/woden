@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 
 from .. import output
-from . import history, inputs, levels, sizing
+from . import history, inputs, levels, reports, sizing
 from . import options as opt
 from .util import num, r2
 
@@ -145,9 +145,11 @@ def build_call(ctx, spec: Spec, now: dt.datetime) -> dict:
 
     realized = history.realized_vol((chart or {}).get("closes") or [])
     acct = account or {}
+    held, held_by = bucket_held(acct.get("holdings"), inputs.read_bucket_tags() if acct.get("holdings") else {}, bucket, spec.symbol,
+                                spec.direction == "buy")
     chain_rows: list = []
     if spec.direction == "buy":
-        size = sizing.share_size(bucket, ref, cut_p, acct.get("accountValue"), acct.get("settledCash")) if ref else None
+        size = sizing.share_size(bucket, ref, cut_p, acct.get("accountValue"), acct.get("settledCash"), held) if ref else None
         vehicle = {"kind": "shares", "limit": limit}
     else:
         right = spec.direction.upper()
@@ -165,18 +167,23 @@ def build_call(ctx, spec: Spec, now: dt.datetime) -> dict:
                        "pickedBy": pick_why,
                        "alternatives": [{k: n[k] for k in ("expiry", "strike", "mid", "delta", "spreadPct")} for n in near]}
             vehicle["limit"] = chosen["mid"]
-            size = sizing.option_size(chosen["mid"], vehicle.get("modelValueAtCut"), acct.get("accountValue"), acct.get("optionRoom"))
+            size = sizing.option_size(chosen["mid"], vehicle.get("modelValueAtCut"), acct.get("accountValue"), acct.get("optionRoom"), held)
         else:
             size = sizing.option_size(None, None, acct.get("accountValue"), None)
             vehicle = {"kind": "option", "right": right}
     if size:
+        if held_by:
+            size["heldBy"] = held_by
         nc.extend(f"size: {x}" for x in size.get("notChecked", []))
     else:
         nc.append("size (no entry price)")
 
-    events = _timed(timings, "events", _events, ctx, quote, vehicle, today, horizon_end, spec, nc)
+    bars, why = _timed(timings, "history", inputs.read_history, ctx, spec.symbol, (chart or {}).get("rows") or [])
+    if why and chart:
+        nc.append(why)
+    events = _timed(timings, "events", _events, ctx, quote, vehicle, today, horizon_end, spec, nc, bars)
     if chart:
-        line = history.two_year_line(chart["rows"], up, spec.horizon_days)
+        line = history.two_year_line(bars, up, spec.horizon_days)
     else:
         line = {"text": "not checked: 2-year line (no daily bars)"}
     if line["text"].startswith("not checked"):
@@ -185,7 +192,7 @@ def build_call(ctx, spec: Spec, now: dt.datetime) -> dict:
     afford = _affordable(size, acct)
     if afford:
         problems.append(afford)
-    sized = bool(size) and (size.get("qty") is not None or size.get("contracts") is not None)
+    sized = bool(size) and bool(size.get("qty") or size.get("contracts"))  # 0 shares or 0 contracts is no size
     missing = [name for name, ok in (("entry", entry), ("target", targets), ("cut level", cut), ("size", sized),
                                      ("reason", spec.reason), ("kill facts", spec.kill_facts)) if not ok]
     return {
@@ -198,9 +205,30 @@ def build_call(ctx, spec: Spec, now: dt.datetime) -> dict:
         "entry": entry, "limit": limit, "targets": targets, "cut": cut, "riskReward": rr, "levelProblems": problems,
         "chart": _chart_facts(tech), "size": size, "vehicle": vehicle, "events": events, "history": line,
         "account": _account_facts(account), "timings": timings,
-        "scale": {"barRows": len((chart or {}).get("rows") or []), "chainRows": len(chain_rows), "chainRequests": getattr(chain_rows, "requests", 0),
+        "scale": {"barRows": len(bars) if chart else 0, "chainRows": len(chain_rows), "chainRequests": getattr(chain_rows, "requests", 0),
                   "quoteRequests": (quote or {}).get("requests", 0), "symbols": 1}, "notChecked": nc, "missingForCall": missing, "ready": not missing and not problems, "placed": False,
     }
+
+
+def bucket_held(holdings, tags: dict, bucket: str, symbol: str, shares: bool = True):
+    """Dollars the account holds in `bucket` now. -> (dollars | None, [{symbol, kind, value, bucket, tagged}]).
+
+    Option positions are the options bucket. A stock position takes the bucket of its position plan or ledger call; one with no
+    tag counts as growth (the default bucket for shares), and the line says so. When the call buys shares (`shares`), shares of
+    the same symbol always count in the bucket being sized: they are the same position. None = the holdings were not read.
+    """
+    if holdings is None:
+        return None, []
+    rows = []
+    for h in holdings:
+        if h["kind"] == "option":
+            b, tagged = "options", True
+        elif shares and h["symbol"] == symbol:
+            b, tagged = bucket, True
+        else:
+            b, tagged = tags.get(h["symbol"]) or "growth", h["symbol"] in tags
+        rows.append({"symbol": h["symbol"], "kind": h["kind"], "value": r2(h["value"]), "bucket": b, "tagged": tagged})
+    return r2(sum(r["value"] for r in rows if r["bucket"] == bucket)), [r for r in rows if r["bucket"] == bucket]
 
 
 def _affordable(size, acct):
@@ -229,20 +257,15 @@ def _account_facts(a):
     return {k: a.get(k) for k in ("accountValue", "settledCash", "optionLevel", "optionRoom", "asOf", "source")}
 
 
-def _events(ctx, quote, vehicle, today, horizon_end, spec, nc):
+def _events(ctx, quote, vehicle, today, horizon_end, spec, nc, bars=None):
     expiry = dt.date.fromisoformat(vehicle["expiry"]) if vehicle and vehicle.get("expiry") else None
     end = max(horizon_end, expiry) if expiry else horizon_end
     rows, why = inputs.read_events(ctx, today, end)
     if why:
         nc.append(f"economic calendar: {why}")
-    earn = (quote or {}).get("nextEarningDate")
-    report_src, report_asof = "E*TRADE quotes", (quote or {}).get("asOf")
-    if earn is None:
-        found, why = inputs.read_report_date(spec.symbol, today)
-        if found:
-            earn, report_src, report_asof = found["date"], found["source"], found["asOf"]
-        else:
-            nc.append(f"report date (E*TRADE gave none; {why})" if quote else f"report date (no live quote; {why})")
+    report, notes = reports.resolve(ctx, spec.symbol, today, (quote or {}).get("nextEarningDate"), (quote or {}).get("asOf"))
+    nc.extend(notes)
+    earn = report["date"] if report else None
     ev = {"window": f"{today.isoformat()} to {end.isoformat()}", "macro": rows or [], "plan": spec.events_plan or None}
     if earn:
         where = "after the window"
@@ -250,15 +273,35 @@ def _events(ctx, quote, vehicle, today, horizon_end, spec, nc):
             where = "inside the hold"
         elif expiry and today <= earn <= expiry:
             where = "after the horizon, before expiry"
-        elif earn < today:
-            where = "date is in the past (stale)"
-        ev["report"] = {"date": earn.isoformat(), "daysAway": (earn - today).days, "where": where, "source": report_src, "asOf": report_asof}
-        if where != "after the window":
-            nc.append("implied move vs the last 8 report moves (L8 earnings block is not live)")
+        ev["report"] = {"date": earn.isoformat(), "daysAway": (earn - today).days, "where": where, "label": report["label"],
+                        "source": report["source"], "asOf": report["asOf"], "basis": report["basis"], "time": report["time"],
+                        **({"note": report["note"]} if report.get("note") else {})}
+        ev["moves"] = _report_moves(ctx, spec, today, report, where != "after the window", bars, nc)
     inside = bool(rows) or bool(earn and today <= earn <= end)
     if inside and not spec.events_plan:
         nc.append("plan for each event (Woden gives it)")
     return ev
+
+
+def _report_moves(ctx, spec, today, report, near, bars, nc):
+    """The L8 earnings-block row: the implied move next to the last 8 report moves. The straddle runs only for a report
+    inside the hold or before expiry (`near`); a later report shows the past moves alone."""
+    got, why = inputs.read_report_moves(ctx, spec.symbol, today, bars or [])
+    if got is None:
+        nc.append(f"implied move vs the last 8 report moves (past moves: {why})")
+        return None
+    straddle, s_why = None, None
+    if near:
+        remaining = ctx.deadline.remaining() if ctx is not None else 0
+        if remaining < 60 and ctx is not None:
+            s_why = "the command deadline was near"
+        else:
+            straddle, s_why = inputs.read_straddle(spec.symbol, report["date"], report["time"], 45.0)
+        if straddle is None:
+            nc.append(f"implied move of the report (E*TRADE straddle: {s_why})")
+    row = reports.block(spec.symbol, report, got["series"], got["past"], straddle)
+    row["pastDates"] = got["dates"]
+    return row
 
 
 def dry_run_ticket(call: dict) -> dict:

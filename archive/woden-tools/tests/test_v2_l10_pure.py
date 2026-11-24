@@ -40,7 +40,7 @@ def test_levels_file_wins_for_cut_and_target(tmp_path):
 
 def test_size_growth_loss_at_cut_and_cash_cap():
     s = sizing.share_size("growth", 100.0, 95.0, 5000.0, 3841.0)
-    assert s["qty"] == 15 and s["lossAtCut"] == 75.0 and s["binding"] == "guide"  # 1.5% of 5000 = 75; 75 / 5 = 15
+    assert s["qty"] == 15 and s["lossAtCut"] == 75.0 and s["binding"] == "loss at the cut level"  # 1.5% of 5000 = 75; 75 / 5 = 15
     c = sizing.share_size("growth", 100.0, 95.0, 5000.0, 600.0)
     assert c["qty"] == 3 and c["binding"] == "settled cash less cushion"  # (600 - 250) / 100
     assert sizing.share_size("growth", 100.0, None, 5000.0, 3000.0)["qty"] is None  # no cut level, no guess
@@ -54,8 +54,10 @@ def test_size_option_guide_room_and_cut_loss():
     ok = sizing.option_size(2.0, 0.9, 5000.0, 400.0)
     assert (ok["contracts"], ok["premium"], ok["lossAtCut"]) == (1, 200.0, 110.0)  # guide 250: 1 contract
     big = sizing.option_size(40.0, None, 5000.0, 400.0)
-    assert big["contracts"] == 1 and "over the 5% guide" in big["note"] and "option room" in big["note"]
-    assert any("cut level" in x for x in big["notChecked"])
+    assert big["contracts"] == 0 and "over the 5% guide" in big["note"] and big["binding"] == "bucket budget"  # $4,000 > a third of 5000
+    room = sizing.option_size(3.0, None, 5000.0, 200.0)  # $300 premium: over the 5% guide, inside the third, over the 20% option room
+    assert room["contracts"] == 1 and "option room" in room["note"]
+    assert any("cut level" in x for x in room["notChecked"])
     assert sizing.option_size(None, None, 5000.0, 400.0)["contracts"] is None
 
 

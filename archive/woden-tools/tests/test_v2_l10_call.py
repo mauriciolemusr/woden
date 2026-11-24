@@ -62,6 +62,13 @@ def live(monkeypatch, tmp_path):
     monkeypatch.setattr(inputs, "read_chain", lambda sym, right, *a: (chain_rows(right), None))
     monkeypatch.setattr(inputs, "read_events", lambda *a: state["events"])
     monkeypatch.setattr(inputs, "read_report_date", lambda *a: (None, "no stored calendar"))
+    # v2 fix 4-7 readers: offline answers (the v2fix tests give them real values)
+    monkeypatch.setattr(inputs, "read_history", lambda ctx, sym, rows: (rows, None))
+    monkeypatch.setattr(inputs, "read_bucket_tags", lambda *a: {})
+    monkeypatch.setattr(inputs, "read_nasdaq_day", lambda *a: (None, "offline"))
+    monkeypatch.setattr(inputs, "estimate_report_date", lambda *a: (None, "offline"))
+    monkeypatch.setattr(inputs, "read_report_moves", lambda *a: (None, "offline"))
+    monkeypatch.setattr(inputs, "read_straddle", lambda *a: (None, "offline"))
     monkeypatch.setenv("WODEN_CALL_DB", str(tmp_path / "call.sqlite"))
     monkeypatch.setenv("WODEN_CALL_PLAN_DIR", str(tmp_path / "plans"))
     return state
