@@ -72,10 +72,10 @@ HEADLINE_TAGS: list[tuple[str, re.Pattern]] = [
 # "rate" in "corporate". Each tag needs an action phrase. A business headline (contract, award, test, earnings) is vetoed.
 # Real news about a war, a tariff or a sanction still fires.
 BUSINESS = re.compile(
-    r"\bcontracts?\b|\bcontractor|\bawarded\b|\bawards?\b.{0,30}\b(contract|deal|order)|\bselected\b|\bprocure|\bbacklog|"
+    r"\bcontracts?\b|\bcontractor|\bawarded\b|\bawards?\b.{0,30}\b(contract|deal)|\bselected\b|\bprocure|\bbacklog|"
     r"\bearnings\b|\bquarter(ly)?\b|\brevenue|\bguidance\b|\bprice target|\bupgrad|\bdowngrad|\bunveil|\bprototype|"
     r"\bmanufactur|\bproduction (of|line|contract)|\bdevelopment (of|program|contract)|\badvance development|"
-    r"\bpartnership\b|\bteams? up\b|\b(purchase|new|follow-on) orders?\b|\border book\b|\bcommittee\b|\bboard of directors\b", _X)
+    r"\bpartnership\b|\bteams? up\b|\bcommittee\b|\bboard of directors\b", _X)
 # A test is product news ("Raytheon completes missile test") unless a hostile state does it.
 TEST_WORDS = re.compile(r"\btest(s|ed|ing)?\b|\btest-?fir", _X)
 HOSTILE = re.compile(r"north korea|pyongyang|\biran\w*|\brussia\w*|\bchin(a|ese)\b|\bhouthis?\b|hezbollah|\bhamas\b", _X)
