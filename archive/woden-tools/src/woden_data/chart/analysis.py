@@ -29,9 +29,9 @@ def ret63(closes: list[float]) -> float | None:
 
 
 def rank_desc(returns: dict[str, float]) -> dict[str, int]:
-    """Rank 1 = highest return. Ties share the order of the symbol name (stable)."""
-    ordered = sorted(returns, key=lambda s: (-returns[s], s))
-    return {symbol: i + 1 for i, symbol in enumerate(ordered)}
+    """Rank 1 = highest return. Ties go by symbol name, so a rerun gives the same ranks."""
+    ranked = sorted(returns, key=lambda s: (-returns[s], s))
+    return {symbol: i + 1 for i, symbol in enumerate(ranked)}
 
 
 def trend_label(close: float, sma50: float | None, sma200: float | None, sma50_before: float | None) -> str:

@@ -8,10 +8,10 @@ With `--asof DATE` the bars end at that date and the live levels file is NOT wri
 import re
 from pathlib import Path
 
-from .. import clock, output
+from .. import bardata, clock, output
 from ..chart import analysis, levels_file, store, symbols
 from ..core import Context, Result
-from ..errors import UsageError
+from ..errors import DataError, DeadlineExceeded, RateLimited, UsageError
 
 NAME = "levels"
 HELP = "Chart engine: levels, gaps, trend, strength rank, stretch -> watch_levels.json (+ chart images)."
@@ -32,6 +32,11 @@ def add_arguments(parser) -> None:
         default=store.STALE_DAYS,
         metavar="N",
         help="a symbol whose last bar is N days older than the newest bar is skipped (default %(default)s)",
+    )
+    parser.add_argument(
+        "--no-refresh",
+        action="store_true",
+        help="do not fetch bars for named symbols whose stored bars are stale or too few (the universe scan never fetches)",
     )
     parser.add_argument("--no-write", action="store_true", help="compute and print only")
     parser.add_argument("--charts", metavar="DIR", help="also draw SYM-daily and SYM-weekly PNG files into DIR")
@@ -85,6 +90,10 @@ def run(args, ctx: Context) -> Result:
         raise UsageError("--asof must be YYYY-MM-DD")
     conn = ctx.cache.conn
     wanted, warnings = _pick(args)
+    refreshed: list[str] = []
+    refresh_errors: dict[str, str] = {}
+    if wanted and not args.asof and not args.no_refresh:
+        refreshed, refresh_errors = _refresh(ctx, conn, wanted, args.stale_days)
     metas = store.fetched_at(conn)
 
     # 1. strength rank: one query for the recent closes of every symbol
@@ -131,7 +140,8 @@ def run(args, ctx: Context) -> Result:
         series = closes.get(symbol)
         if not series or series[-1][0] < cutoff:
             last = series[-1][0] if series else None
-            skip(symbol, f"stale: last bar {last or 'older than the window'}, newest bar {newest}", "stale")
+            why = refresh_errors.get(symbol)
+            skip(symbol, f"stale: last bar {last or 'older than the window'}, newest bar {newest}" + (f"; refresh failed: {why}" if why else ""), "stale")
             continue
         rows = store.load_rows(conn, symbol, args.asof, metas.get(symbol))
         result = analysis.analyze(rows) if rows else None
@@ -203,6 +213,7 @@ def run(args, ctx: Context) -> Result:
             for s in shown
         ],
         "skipped": skipped,
+        "refreshed": refreshed,
         "images": images,
         "seconds": round(clock.monotonic() - started, 2),
     }
@@ -219,3 +230,32 @@ def _days_before(day: str, days: int) -> str:
     from datetime import date, timedelta
 
     return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+
+
+def _refresh(ctx: Context, conn, names: list[str], stale_days: int) -> tuple[list[str], dict[str, str]]:
+    """Fetch bars (the `technicals` source, through `bardata.load`) for named symbols the store cannot serve.
+
+    A symbol needs a fetch when it has fewer than MIN_BARS bars or its last bar is `stale_days` or more older than
+    the newest bar of the store. A failed fetch is kept as a reason and the symbol is reported as missing later.
+    """
+    newest = conn.execute("SELECT MAX(date) FROM bars").fetchone()[0]
+    if newest is None:
+        return [], {}
+    cutoff = _days_before(newest, stale_days)
+    done: list[str] = []
+    errors: dict[str, str] = {}
+    for name in names:
+        count, last = conn.execute("SELECT COUNT(*), MAX(date) FROM bars WHERE symbol = ?", (name,)).fetchone()
+        if count >= analysis.RANK_BARS and last >= cutoff:
+            continue
+        try:
+            bardata.load(ctx, name)
+            done.append(name)
+        except (DeadlineExceeded, RateLimited) as error:
+            errors[name] = error.reason
+            for rest in names[names.index(name) + 1 :]:  # more calls will not help
+                errors.setdefault(rest, f"not fetched: {error.reason}")
+            break
+        except DataError as error:
+            errors[name] = error.reason
+    return done, errors

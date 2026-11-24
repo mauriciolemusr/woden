@@ -48,7 +48,7 @@ def _hot(doc) -> list[str]:
 
 
 def default_set() -> tuple[list[str], list[str]]:
-    """Return (symbols, warnings): watchlist, held names and hot list, each name once, in that order."""
+    """Return (symbols, warnings): watchlist, held names and hot list, each name once, first seen first."""
     base = workspace()
     warnings, names = [], []
     sources = (

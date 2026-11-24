@@ -167,7 +167,7 @@ def test_named_run_updates_its_names_and_keeps_woden_cut(world, capsys):
 
 
 def test_stale_name_is_missing_by_name_and_scan_counts_it(world, capsys):
-    code, body = run(capsys, "UP", "OLD")
+    code, body = run(capsys, "UP", "OLD", "--no-refresh")
     assert code == 10 and body["ok"] is False
     assert body["missing"][0]["symbol"] == "OLD" and "stale" in body["missing"][0]["reason"]
     code, body = run(capsys, "--all", "--no-write")
@@ -205,3 +205,32 @@ def test_charts_are_png_files(world, capsys, tmp_path):
     for image in body["data"]["images"]:
         with open(image["path"], "rb") as handle:
             assert handle.read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def test_named_stale_symbol_is_fetched_once_and_then_served(world, capsys, monkeypatch):
+    calls = []
+    fresh = series(130, 50.0, 0.1)
+
+    def fake_load(ctx, symbol):
+        calls.append(symbol)
+        for r in fresh:
+            ctx.cache.conn.execute(
+                "INSERT OR REPLACE INTO bars VALUES (?,?,?,?,?,?,?,?)",
+                (symbol, r["date"], r["open"], r["high"], r["low"], r["close"], r["close"], r["volume"]),
+            )
+
+    monkeypatch.setattr("woden_data.commands.levels.bardata.load", fake_load)
+    code, body = run(capsys, "UP", "OLD", "--no-write")
+    assert code == 0 and calls == ["OLD"] and body["data"]["refreshed"] == ["OLD"]
+    assert {r["symbol"] for r in body["data"]["rows"]} == {"UP", "OLD"}
+
+
+def test_failed_refresh_names_the_reason(world, capsys, monkeypatch):
+    from woden_data.errors import RateLimited
+
+    def boom(ctx, symbol):
+        raise RateLimited("source says slow down")
+
+    monkeypatch.setattr("woden_data.commands.levels.bardata.load", boom)
+    code, body = run(capsys, "OLD", "--no-write")
+    assert code == 10 and "refresh failed" in body["missing"][0]["reason"]

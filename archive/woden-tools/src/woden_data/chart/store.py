@@ -29,7 +29,7 @@ def fetched_at(conn: sqlite3.Connection) -> dict[str, datetime]:
 
 
 def all_symbols(conn: sqlite3.Connection) -> list[str]:
-    return [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM bars ORDER BY symbol")]
+    return sorted(r[0] for r in conn.execute("SELECT DISTINCT symbol FROM bars"))
 
 
 def is_partial(last_date: str, fetched: datetime | None) -> bool:
@@ -43,10 +43,9 @@ def load_rows(conn: sqlite3.Connection, symbol: str, asof: str | None, fetched: 
     if asof:
         sql += " AND date <= ?"
         params.append(asof)
-    sql += " ORDER BY date"
     rows = [
         {"date": d, "open": o, "high": h, "low": lo, "close": c, "volume": v}
-        for d, o, h, lo, c, v in conn.execute(sql, params)
+        for d, o, h, lo, c, v in sorted(conn.execute(sql, params))  # oldest first: the date is the first field
         if None not in (o, h, lo, c)
     ]
     if rows and asof is None and is_partial(rows[-1]["date"], fetched):
@@ -61,10 +60,10 @@ def universe_closes(conn: sqlite3.Connection, asof: str | None, metas: dict[str,
         return {}
     start = (date.fromisoformat(newest) - timedelta(days=CLOSE_WINDOW_DAYS)).isoformat()
     out: dict[str, list[tuple[str, float]]] = {}
-    for symbol, day, close in conn.execute(
-        "SELECT symbol, date, close FROM bars WHERE date >= ? AND date <= ? AND close IS NOT NULL ORDER BY symbol, date",
+    for symbol, day, close in sorted(conn.execute(
+        "SELECT symbol, date, close FROM bars WHERE date >= ? AND date <= ? AND close IS NOT NULL",
         (start, newest),
-    ):
+    )):
         out.setdefault(symbol, []).append((day, close))
     if asof is None:
         for symbol, series in out.items():
