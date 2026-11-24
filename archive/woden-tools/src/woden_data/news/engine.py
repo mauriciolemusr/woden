@@ -62,6 +62,7 @@ WHY_WORDS = {
     "crude_shock": "A big oil move hits energy, airlines and inflation bets.",
     "yield_shock": "A big rate move hits growth stocks first.",
 }
+SUB_WORDS = {"resign": "stepping down", "reinstate": "reinstated", "appoint": "newly appointed"}
 SOURCE_LABELS = {
     "sec_8k": "SEC 8-K", "sec_6k": "SEC 6-K", "fj": "FinancialJuice", "halts_nasdaq": "Nasdaq halt feed",
     "halts_nyse": "NYSE halt feed", "fed": "Federal Reserve", "prn": "PR Newswire", "gnews_wire": "Google News (wire sites)",
@@ -89,8 +90,21 @@ STOP_CODE = re.compile(r"trading halt (.*?)\s*\(")
 EXCHANGE = {"halts_nasdaq": "Nasdaq", "halts_nyse": "NYSE"}
 
 
+_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:trillion|billion|million|thousand|bn|mm|[BMK])\b)?")
+_LINK = re.compile(r"https?://\S+|\b[\w-]+\.[a-z]{2,3}/\S+")
+
+
+def plain_headline(text: str) -> str:
+    """A headline as plain text: no bold marks, no links, no `$` amounts. A line with `$` and no `%` fails format_check
+    (a price needs its percent), and the price line is the only place for a price."""
+    t = re.sub(r"\*+", "", text or "")
+    t = _LINK.sub("", t)
+    t = _MONEY.sub(lambda m: f"{m.group(1)}{m.group(2) or ''} dollars", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def _clip(text: str, n: int = 110) -> str:
-    t = (text or "").strip().rstrip(".")
+    t = plain_headline(text).rstrip(".")
     return t if len(t) <= n else t[: n - 1].rstrip() + "…"
 
 
@@ -106,10 +120,10 @@ def title_line(label: str, what: str, ts: float | None) -> str:
 def price_line(price: dict | None, held: str | None) -> str:
     """"$153.56 · **-7.0%** today (09:07 CT) · you hold 20 shares". No raw labels, no internal codes."""
     pos = f" · you hold {held}" if held else " · on your watchlist"
-    if not price or price.get("price") is None:
-        return "No live price yet" + pos + "."
-    pct = price.get("pct")
-    pct_s = f"**{pct:+.1f}%** today" if pct is not None else "**0.0%** today (no change data)"
+    if not price or price.get("price") is None or price.get("pct") is None:
+        return "No live price yet" + pos + "."  # a price with no percent fails format_check, and 0.0% would be a guess
+    pct = round(price["pct"], 1)
+    pct_s = f"**{pct:+.1f}%** today" if pct else "**0.0%** today"  # never "-0.0%"
     when = ""
     try:
         when = " (" + ct_short(datetime.fromisoformat(price["asOf"]).timestamp()) + ")" if price.get("asOf") else ""
@@ -250,14 +264,14 @@ class Engine:
 
     def _update(self, c, kind: str, item: dict, now: float, sub: str | None = None) -> dict:
         label = self.watch.label(c["name"]) if c["name"] != "MARKET" else "Market"
-        who = source_label(item["source"], self.watch)
+        who = re.sub(r"^SEC [68]-K$", "an SEC filing", source_label(item["source"], self.watch))  # no form codes in a message
         ts = item["published"].timestamp() if item.get("published") else now
         ev = EVENT_WORDS.get(c["event"], c["event"])
         if kind == "confirmed":
             text = title_line(label, f"{ev} confirmed", ts) + f"\nThe earlier alert is now confirmed by {who}."
         else:
-            text = (title_line(label, f"{ev} reversed", ts)
-                    + f"\nNow {sub} ({who}). The earlier alert said {c['alert_sub']}.")
+            now_w, was_w = SUB_WORDS.get(sub, sub), SUB_WORDS.get(c["alert_sub"], c["alert_sub"])
+            text = title_line(label, f"{ev} reversed", ts) + f"\nThe story flipped: now {now_w} ({who}). The earlier alert said {was_w}."
         self.store.add_alert(c["id"], c["name"], c["event"], kind, now, c["first_public"], True, text, self.replay)
         self.stats["updates"] += 1
         return {"kind": kind, "name": c["name"], "event": c["event"], "symbol": None if c["name"] == "MARKET" else c["name"],

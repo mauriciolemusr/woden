@@ -28,9 +28,30 @@ _FUND_PAREN = re.compile(r"\([^()]*\b" + _FUND_WORD + r"\b[^()]*\)")
 _FUND_RUN = re.compile(r"(?:[A-Z0-9$][\w$&.'\-]*\s+|&\s+|[0-9.]+[xX]\s+){1,8}" + _FUND_WORD + r"\b")
 
 
+# words that mark a run of capitalised words as a fund name, not a headline ("Nvidia Shares Jump As ETF Flows Surge")
+_FUND_HINT = {
+    "index", "daily", "bull", "bear", "2x", "3x", "leveraged", "inverse", "income", "strategy", "option", "target", "long", "short",
+    "ecosystem", "picks", "weeklypay", "direxion", "proshares", "ishares", "graniteshares", "yieldmax", "roundhill", "defiance",
+    "vaneck", "spdr", "invesco", "vanguard", "themes", "tidal", "amplify", "simplify", "wisdomtree", "global", "rex", "kurv", "tradr",
+    "pureplay", "t-rex", "leverage",
+}
+# leveraged-fund names end in "Shares": "Direxion Daily NVDA Bull 2X Shares"
+_FUND_SHARES = re.compile(r"(?:[A-Z0-9$][\w$&.'\-]*\s+|&\s+|[0-9.]+[xX]\s+){1,8}Shares\b")
+
+
+def _is_fund_run(m: re.Match, shares: bool = False) -> str:
+    run = m.group(0)
+    words = run.split()
+    hinted = any(w.lower().strip(".,") in _FUND_HINT or w.lower().startswith(("2x", "3x", "-1x")) for w in words[:-1])
+    # a short run ("Nvidia-focused ETF") is a fund name; a long run with no fund word is a headline
+    return " " if hinted or (not shares and len(words) <= 2) else run
+
+
 def strip_fund_names(text: str) -> str:
     """Cut ETF / ETN / ETP / fund names out of a text, so a fund named after a company never maps to its ticker."""
-    return _FUND_RUN.sub(" ", _FUND_PAREN.sub(" ", text))
+    text = _FUND_PAREN.sub(" ", text)
+    text = _FUND_RUN.sub(_is_fund_run, text)
+    return _FUND_SHARES.sub(lambda m: _is_fund_run(m, shares=True), text)
 
 
 def workspace() -> Path:
