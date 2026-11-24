@@ -20,8 +20,8 @@ class Feed:
 
 
 def to_etrade(symbol: str) -> str:
-    """E*TRADE writes a share class with a dot: BRK-B is BRK.B."""
-    return symbol.replace("-", ".")
+    """E*TRADE writes a share class with a dot: BRK-B is BRK.B. One shared helper: `etrade_bridge.etrade_symbol`."""
+    return etrade_bridge.etrade_symbol(symbol)
 
 
 def fetch(symbols: list[str], seconds: float = rules.FEED_SECONDS, bridge=etrade_bridge) -> Feed:

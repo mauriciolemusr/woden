@@ -21,35 +21,37 @@ _SUFFIX = re.compile(
     r"[,.]?\s+(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|llc|sa|nv|ag|class [a-c]|com|cmn|ordinary shares)\.?$", re.I)
 
 
-# A fund or ETF name holds a company name ("PurePlay Nvidia Ecosystem ... ETF", "Direxion Daily NVDA Bull 2X Shares").
-# That name is the fund, never the company. A span is a run of name-like words that ends in a fund word and holds a fund hint.
-_FUND_END = {"etf", "etn", "etp", "etfs", "fund", "funds", "trust", "shares", "portfolio"}
+_FUND_WORD = r"(?:ETFs?|ETNs?|ETPs?|Fund)"
+# a bracketed name that holds a fund word: "(PurePlay Nvidia Ecosystem Picks & Shovels Index ETF)"
+_FUND_PAREN = re.compile(r"\([^()]*\b" + _FUND_WORD + r"\b[^()]*\)")
+# a run of name words right before a fund word: "GraniteShares 2x Long NVDA Daily ETF", "Nvidia-focused ETF"
+_FUND_RUN = re.compile(r"(?:[A-Z0-9$][\w$&.'\-]*\s+|&\s+|[0-9.]+[xX]\s+){1,8}" + _FUND_WORD + r"\b")
+
+
+# words that mark a run of capitalised words as a fund name, not a headline ("Nvidia Shares Jump As ETF Flows Surge")
 _FUND_HINT = {
-    "index", "daily", "bull", "bear", "2x", "3x", "-1x", "-2x", "leveraged", "inverse", "income", "strategy", "option", "ecosystem",
-    "picks", "direxion", "proshares", "ishares", "graniteshares", "yieldmax", "roundhill", "defiance", "vaneck", "spdr", "invesco",
-    "vanguard", "themes", "tidal", "amplify", "simplify", "wisdomtree", "global", "rex", "kurv", "tradr", "pureplay", "etf", "etn",
+    "index", "daily", "bull", "bear", "2x", "3x", "leveraged", "inverse", "income", "strategy", "option", "target", "long", "short",
+    "ecosystem", "picks", "weeklypay", "direxion", "proshares", "ishares", "graniteshares", "yieldmax", "roundhill", "defiance",
+    "vaneck", "spdr", "invesco", "vanguard", "themes", "tidal", "amplify", "simplify", "wisdomtree", "global", "rex", "kurv", "tradr",
+    "pureplay", "t-rex", "leverage",
 }
-_WORD = re.compile(r"[A-Za-z0-9][\w&.\-+/']*|&")
+# leveraged-fund names end in "Shares": "Direxion Daily NVDA Bull 2X Shares"
+_FUND_SHARES = re.compile(r"(?:[A-Z0-9$][\w$&.'\-]*\s+|&\s+|[0-9.]+[xX]\s+){1,8}Shares\b")
 
 
-def fund_spans(text: str, max_words: int = 10) -> list[tuple[int, int]]:
-    """Character spans of fund or ETF names in `text` (a company name or ticker inside one is not the company)."""
-    words = list(_WORD.finditer(text))
-    spans: list[tuple[int, int]] = []
-    for i, w in enumerate(words):
-        if w.group(0).lower().rstrip(".") not in _FUND_END:
-            continue
-        j = i
-        while j > 0 and i - j < max_words:
-            prev = words[j - 1].group(0)
-            gap = text[words[j - 1].end():words[j].start()]
-            if gap.strip() or not (prev[0].isupper() or prev[0].isdigit() or prev == "&" or any(c.isupper() for c in prev)):
-                break
-            j -= 1
-        hint = any(x.group(0).lower() in _FUND_HINT for x in words[j:i])
-        if j < i and hint:
-            spans.append((words[j].start(), w.end()))
-    return spans
+def _is_fund_run(m: re.Match, shares: bool = False) -> str:
+    run = m.group(0)
+    words = run.split()
+    hinted = any(w.lower().strip(".,") in _FUND_HINT or w.lower().startswith(("2x", "3x", "-1x")) for w in words[:-1])
+    # a short run ("Nvidia-focused ETF") is a fund name; a long run with no fund word is a headline
+    return " " if hinted or (not shares and len(words) <= 2) else run
+
+
+def strip_fund_names(text: str) -> str:
+    """Cut ETF / ETN / ETP / fund names out of a text, so a fund named after a company never maps to its ticker."""
+    text = _FUND_PAREN.sub(" ", text)
+    text = _FUND_RUN.sub(_is_fund_run, text)
+    return _FUND_SHARES.sub(lambda m: _is_fund_run(m, shares=True), text)
 
 
 def workspace() -> Path:
@@ -95,33 +97,30 @@ class WatchSet:
         return self
 
     def tickers_in(self, item: dict) -> list[str]:
-        """Watched symbols an item is about: halts and newsroom hints, SEC CIK, cashtags, (TICKER), exchange prefix, caps, names."""
+        """Watched symbols an item is about: halts and newsroom hints, SEC CIK, cashtags, (TICKER), exchange prefix, caps, names.
+
+        A halt maps ONLY to the halted symbol (the issuer name in a halt row is never matched). Fund names (ETF, ETN,
+        ETP, fund) are cut out of the text first: a fund named after a company is not news about that company."""
         found: list[str] = []
-        if item.get("halt") is not None:  # a halt is about the halted symbol only; the issuer name in its title is never a company
-            sym = item.get("symbol")
-            return [sym] if sym and sym in self.symbols else []
 
         def add(sym):
             if sym and sym in self.symbols and sym not in found:
                 found.append(sym)
 
+        if item.get("halt") is not None or item.get("family") == "halt":
+            add(item.get("symbol"))
+            return found
         add(item.get("symbol"))
         if item.get("cik"):
             add(self.cik.get(int(item["cik"])))
-        text = f"{item.get('title') or ''} {item.get('text') or ''}"[:1500]
+        text = strip_fund_names(f"{item.get('title') or ''} {item.get('text') or ''}"[:1500])
         for m in re.finditer(r"\$([A-Z]{1,5})\b|\(([A-Z]{1,5})\)|(?:NASDAQ|NYSE|AMEX|Nasdaq|NYSE American)[:\s]+([A-Z]{1,5})\b", text):
             add(m.group(1) or m.group(2) or m.group(3))
-        title = item.get("title") or ""
-        funds = fund_spans(title)  # a ticker or name inside a fund name is the fund, not the company
-
-        def in_fund(m) -> bool:
-            return any(a <= m.start() and m.end() <= b for a, b in funds)
-
+        title = strip_fund_names(item.get("title") or "")
         for m in re.finditer(r"\b([A-Z]{3,5})\b", title):  # a plain caps word of 3 to 5 letters
-            if not in_fund(m):
-                add(m.group(1))
+            add(m.group(1))
         for sym, rx in self._rx:
-            if any(not in_fund(m) for m in rx.finditer(title)):
+            if rx.search(title):
                 add(sym)
         return found
 

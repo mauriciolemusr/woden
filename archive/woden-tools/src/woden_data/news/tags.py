@@ -15,19 +15,39 @@ SEC_ITEM_TAGS = {
 }
 TIER1 = {"officer_change", "restatement", "bankruptcy", "delisting", "halt"}
 PRIORITY = [
-    "bankruptcy", "restatement", "delisting", "officer_change", "halt", "luld", "mna", "probe", "guidance", "results",
-    "offering", "restructuring",
+    "bankruptcy", "restatement", "delisting", "officer_change", "halt", "mna", "probe", "guidance", "results",
+    "offering", "restructuring", "pause",
 ]
-# LULD (limit up-limit down) pauses last 5 minutes and are routine. Nasdaq codes LUDP, LUDS and M; NYSE text "LULD Pause".
-LULD_RX = re.compile(r"\b(?:LULD|LUDP|LUDS)\b|volatility (?:trading )?pause|^M$", re.IGNORECASE)
+# A limit up-limit down (LULD) pause is a 5-minute volatility pause, not a news halt. Tag "pause": it alerts only for
+# held names. Nasdaq codes LUDP / LUDS / M, NYSE reason "LULD Pause" (any text with LULD).
+PAUSE_CODES = {"LUDP", "LUDS", "M"}
 
 
-def is_luld(halt: dict | None) -> bool:
-    """True when a halt record is a 5-minute LULD or volatility pause (other codes keep the normal halt rule)."""
-    code = ((halt or {}).get("code") or "").strip()
-    return bool(code and LULD_RX.search(code))
+def is_pause(code: str | None) -> bool:
+    c = (code or "").strip().upper()
+    return c in PAUSE_CODES or "LULD" in c or "VOLATILITY" in c
 
 
+# halt code -> plain words (no internal codes in a message)
+HALT_WORDS = {
+    "T1": "news pending", "T2": "news released", "T3": "news and resume times out", "T5": "single stock pause",
+    "T6": "unusual market activity", "T8": "ETF issue", "T12": "exchange asked for more information",
+    "H4": "listing problem", "H9": "filings not current", "H10": "SEC trading suspension", "H11": "regulatory concern",
+    "O1": "operations issue", "IPO1": "IPO not yet trading", "MWC1": "market-wide circuit breaker",
+    "MWC2": "market-wide circuit breaker", "MWC3": "market-wide circuit breaker",
+    "LUDP": "5-minute volatility pause", "LUDS": "5-minute volatility pause", "M": "5-minute volatility pause",
+}
+
+
+def halt_words(code: str | None) -> str:
+    c = (code or "").strip().upper()
+    if not c:
+        return "reason not given"
+    if c in HALT_WORDS:
+        return HALT_WORDS[c]
+    if is_pause(c):
+        return "5-minute volatility pause"
+    return "news pending" if "NEWS" in c and "PEND" in c else "exchange halt"
 MARKET_TAGS = ["fed", "tariff", "war", "president_remark"]
 
 _X = re.IGNORECASE
@@ -81,7 +101,7 @@ def tag_item(item: dict) -> tuple[list[str], str | None, list[str]]:
         if code == "8.01" and OFFERING_8K.search(text):
             tags.add("offering")
     if item.get("halt") is not None:
-        tags.add("luld" if is_luld(item["halt"]) else "halt")
+        tags.add("pause" if is_pause(item["halt"].get("code")) else "halt")
     elif item.get("family") != "filing":  # an 8-K title is only "8-K Company": the item codes carry the tag
         for tag, rx in HEADLINE_TAGS:
             if rx.search(title):

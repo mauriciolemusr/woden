@@ -7,20 +7,20 @@ Rules in short:
 2. Market-wide shock (Fed outside a meeting, tariff or export rule, war or attack, a market remark by the President,
    Treasury or Fed chair): alert when a government source has it or a second source agrees within 10 minutes.
 3. Price shock with no news yet: see `futures.py`; `shock()` here applies the same 6-hour limit.
-4. A LULD 5-minute pause is stored and logged always, and alerts only when the halted symbol is a held name.
-   Other halt codes keep rule 1.
-5. One alert per name and event type per 6 hours. "confirmed" and "reversed" updates are allowed.
-6. An item older than MAX_AGE when first seen (the first poll reads 100 old filings) is stored and never alerts.
+4. One alert per name and event type per 6 hours. "confirmed" and "reversed" updates are allowed.
+5. An item older than MAX_AGE when first seen (the first poll reads 100 old filings) is stored and never alerts.
 """
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import dedupe, render
+from . import dedupe
 from .store import Store
-from .tags import TIER1, tag_item
+from .tags import TIER1, halt_words, tag_item
 from .watchsets import WatchSet
 from ..sources.news_watch_feeds import PRIMARY
 
@@ -38,8 +38,31 @@ EVENT_WORDS = {
     "probe": "probe or legal action", "guidance": "guidance change", "results": "results", "offering": "share offering",
     "restructuring": "restructuring or impairment", "fed": "Fed action", "tariff": "tariff, export rule or sanction",
     "war": "war or attack", "president_remark": "market remark by a top official", "futures_shock": "futures price shock",
-    "crude_shock": "crude oil shock", "yield_shock": "10-year yield shock", "luld": "5-minute price pause",
+    "crude_shock": "crude oil shock", "yield_shock": "10-year yield shock", "pause": "5-minute volatility pause",
 }
+# one plain line: why the event matters to him (message standard v1)
+WHY_WORDS = {
+    "officer_change": "A top leadership change can move the stock and the thesis.",
+    "restatement": "Past results may be wrong; this often hits the stock hard.",
+    "bankruptcy": "Shareholders can lose most of the value.",
+    "delisting": "The stock may lose its exchange listing.",
+    "halt": "It cannot trade until it reopens; expect a gap at the reopen.",
+    "pause": "A sharp move tripped the exchange limit; check your stop.",
+    "mna": "A deal can reprice the stock fast.",
+    "probe": "Legal risk can weigh on the stock.",
+    "guidance": "The company changed its own forecast; the stock often follows.",
+    "results": "Results usually set the next big move.",
+    "offering": "New shares can dilute holders and push the price down.",
+    "restructuring": "Costs or write-downs can change the thesis.",
+    "fed": "Rate moves hit the whole market.",
+    "tariff": "Trade rules can hit exposed stocks fast.",
+    "war": "Risk-off moves can hit the whole market.",
+    "president_remark": "A top official's words can move the market.",
+    "futures_shock": "A sharp futures move with no news yet.",
+    "crude_shock": "A big oil move hits energy, airlines and inflation bets.",
+    "yield_shock": "A big rate move hits growth stocks first.",
+}
+SUB_WORDS = {"resign": "stepping down", "reinstate": "reinstated", "appoint": "newly appointed"}
 SOURCE_LABELS = {
     "sec_8k": "SEC 8-K", "sec_6k": "SEC 6-K", "fj": "FinancialJuice", "halts_nasdaq": "Nasdaq halt feed",
     "halts_nyse": "NYSE halt feed", "fed": "Federal Reserve", "prn": "PR Newswire", "gnews_wire": "Google News (wire sites)",
@@ -63,6 +86,52 @@ def ct_hm(ts: float | None) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).astimezone(CT).strftime("%H:%M:%S") + " CT" if ts else "MISSING"
 
 
+STOP_CODE = re.compile(r"trading halt (.*?)\s*\(")
+EXCHANGE = {"halts_nasdaq": "Nasdaq", "halts_nyse": "NYSE"}
+
+
+_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:trillion|billion|million|thousand|bn|mm|[BMK])\b)?")
+_LINK = re.compile(r"https?://\S+|\b[\w-]+\.[a-z]{2,3}/\S+")
+
+
+def plain_headline(text: str) -> str:
+    """A headline as plain text: no bold marks, no links, no `$` amounts. A line with `$` and no `%` fails format_check
+    (a price needs its percent), and the price line is the only place for a price."""
+    t = re.sub(r"\*+", "", text or "")
+    t = _LINK.sub("", t)
+    t = _MONEY.sub(lambda m: f"{m.group(1)}{m.group(2) or ''} dollars", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _clip(text: str, n: int = 110) -> str:
+    t = plain_headline(text).rstrip(".")
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+
+
+def ct_short(ts: float | None) -> str:
+    """HH:MM CT (message standard v1 title time)."""
+    return datetime.fromtimestamp(ts, timezone.utc).astimezone(CT).strftime("%H:%M") + " CT" if ts else "time unknown"
+
+
+def title_line(label: str, what: str, ts: float | None) -> str:
+    return f"**🚨 {label} · {what} · {ct_short(ts)}**"
+
+
+def price_line(price: dict | None, held: str | None) -> str:
+    """"$153.56 · **-7.0%** today (09:07 CT) · you hold 20 shares". No raw labels, no internal codes."""
+    pos = f" · you hold {held}" if held else " · on your watchlist"
+    if not price or price.get("price") is None or price.get("pct") is None:
+        return "No live price yet" + pos + "."  # a price with no percent fails format_check, and 0.0% would be a guess
+    pct = round(price["pct"], 1)
+    pct_s = f"**{pct:+.1f}%** today" if pct else "**0.0%** today"  # never "-0.0%"
+    when = ""
+    try:
+        when = " (" + ct_short(datetime.fromisoformat(price["asOf"]).timestamp()) + ")" if price.get("asOf") else ""
+    except (TypeError, ValueError):
+        when = ""
+    return f"${price['price']:,.2f} · {pct_s}{when}{pos}"
+
+
 class Engine:
     def __init__(self, store: Store, watch: WatchSet, price_fn=None, move_fn=None, replay: bool = False, max_age: float = MAX_AGE):
         self.store, self.watch = store, watch
@@ -70,8 +139,7 @@ class Engine:
         self.move_fn = move_fn  # symbol -> percent move over 5 minutes or None
         self.replay = replay
         self.max_age = max_age
-        self.stats = {"items": 0, "duplicates": 0, "stale": 0, "alerts": 0, "updates": 0, "luld_logged": 0}
-        self.quiet: list[dict] = []  # LULD pauses stored and logged, with no alert (not a held name)
+        self.stats = {"items": 0, "duplicates": 0, "stale": 0, "alerts": 0, "updates": 0}
 
     # ---- ingest -----------------------------------------------------------------------------------------------
     def ingest(self, item: dict, now: float) -> list[dict]:
@@ -96,19 +164,9 @@ class Engine:
         cids = [self._attach(item, name, event, sub, now, pub) for name, event in subjects]
         self.store.add_item(item, now, tickers, tags, market, sub, cids[0] if cids else None)
         alerts: list[dict] = []
-        luld = bool(tags) and tags[0] == "luld"
-        if luld:  # store and log every LULD pause; only a held name may alert
-            held = item.get("symbol") in self.watch.held
-            self.quiet.append({"symbol": item.get("symbol"), "code": (item.get("halt") or {}).get("code"), "held": held,
-                               "at": render.ct_hm(pub), "source": item["source"], "alert": held and not stale})
-            if not held:
-                self.stats["luld_logged"] += 1
-        for (name, _event), cid in zip(subjects, cids):
+        for cid in cids:
             if stale:
                 self.stats["stale"] += 1
-                continue
-            if luld and name not in self.watch.held:
-                self.store.set_cluster(cid, state="logged")
                 continue
             alerts += self._evaluate(cid, item, sub, now)
         return alerts
@@ -151,6 +209,9 @@ class Engine:
         if not self.watch.is_watched(name):
             return []
         held = name in self.watch.held
+        if event == "pause" and not held:  # a 5-minute LULD pause is not material for a name he does not hold
+            self.store.set_cluster(cid, state="ignored")
+            return []
         if primary:
             return self._fire(c, now, confirmed=True, why="a primary source")
         if event in TIER1 and held:
@@ -202,69 +263,55 @@ class Engine:
         return [alert]
 
     def _update(self, c, kind: str, item: dict, now: float, sub: str | None = None) -> dict:
-        w = self.watch
-        label = w.label(c["name"]) if c["name"] != "MARKET" else "Market"
-        what = render.EVENT_TITLE.get(c["event"], c["event"])
-        who = render.source_plain(item["source"], w.name_of)
+        label = self.watch.label(c["name"]) if c["name"] != "MARKET" else "Market"
+        who = re.sub(r"^SEC [68]-K$", "an SEC filing", source_label(item["source"], self.watch))  # no form codes in a message
         ts = item["published"].timestamp() if item.get("published") else now
+        ev = EVENT_WORDS.get(c["event"], c["event"])
         if kind == "confirmed":
-            plain = f"{who} now confirms the earlier alert. Treat it as real."
+            text = title_line(label, f"{ev} confirmed", ts) + f"\nThe earlier alert is now confirmed by {who}."
         else:
-            plain = (f"The story flipped: it now reads {render.SUB_PLAIN.get(sub, sub)} ({who}). "
-                     f"The earlier alert said {render.SUB_PLAIN.get(c['alert_sub'], c['alert_sub'])}.")
-        text = render.assemble(render.title_line("🚨", label, what, ts, kind), plain)
+            now_w, was_w = SUB_WORDS.get(sub, sub), SUB_WORDS.get(c["alert_sub"], c["alert_sub"])
+            text = title_line(label, f"{ev} reversed", ts) + f"\nThe story flipped: now {now_w} ({who}). The earlier alert said {was_w}."
         self.store.add_alert(c["id"], c["name"], c["event"], kind, now, c["first_public"], True, text, self.replay)
         self.stats["updates"] += 1
         return {"kind": kind, "name": c["name"], "event": c["event"], "symbol": None if c["name"] == "MARKET" else c["name"],
                 "confirmed": True, "text": text, "cluster_id": c["id"], "alert_at": now, "first_public": c["first_public"],
                 "dedupe_key": f"news:{c['name']}:{c['event']}:{kind}:{sub or ''}", "data": {"source": item["source"]}}
 
-    def _plain_line(self, c, items, confirmed: bool, names: list[str]) -> str:
-        """One plain line: what happened, then why it matters (and a held note). No codes, no raw labels."""
-        w = self.watch
-        event = c["event"]
-        sec = next((i for i in items if i["form"]), None)
-        halt = next((i for i in items if i["family"] == "halt"), None)
-        if halt is not None:
-            what = render.halt_sentence(render.halt_code(halt["title"]))
-        elif sec is not None:
-            about = render.FILING_ABOUT.get(event, render.EVENT_TITLE.get(event, event))
-            what = f"{w.name_of(c['name'])} filed an SEC report on {about}."
-        else:
-            head = next((i["title"] for i in items if i["family"] in PRIMARY), None) or (items[0]["title"] if items else c["title"])
-            what = render.clean_headline(head)
-        parts = [what]
-        if not confirmed:
-            parts.append(f"Only {', '.join(names[:3])} report{'s' if len(names[:3]) == 1 else ''} it so far.")
-        why = render.WHY.get(event, "")
-        held = "" if c["name"] == "MARKET" else render.held_note(w.held, c["name"])
-        if why:
-            parts.append(why)
-        if held:
-            parts.append(held)
-        return " ".join(parts)
-
     def _build(self, c, now, confirmed, why, price, kind) -> dict:
+        """Message standard v1: bold title (emoji, Company (TICKER), event, CT time); one plain line of what happened and
+        why it matters; then the price line. No raw labels (Source:, Price:, Position:), no internal codes."""
         w = self.watch
         srcs = self.store.cluster_sources(c["id"])
         items = self.store.cluster_items(c["id"])
         label = w.label(c["name"]) if c["name"] != "MARKET" else "Market"
-        first_pub = c["first_public"] or c["first_seen"]
-        names: list[str] = []
-        for src in srcs:
-            n = render.source_plain(src["source"], w.name_of)
-            if n not in names:
-                names.append(n)
+        event_w = EVENT_WORDS.get(c["event"], c["event"])
         head = next((i["title"] for i in items if i["family"] in PRIMARY and i["form"] is None), None) or (items[0]["title"] if items else c["title"])
-        what = render.EVENT_TITLE.get(c["event"], c["event"])
-        plain = self._plain_line(c, items, confirmed, names)
-        tag = () if confirmed else ("unconfirmed",)
-        text = render.assemble(render.title_line("🚨", label, what, first_pub, *tag), plain, price if c["name"] != "MARKET" else None)
+        sec = next((i for i in items if i["form"]), None)
+        stop = next((i for i in items if i["family"] == "halt"), None)
+        first_pub = c["first_public"] or c["first_seen"]
+        names = [source_label(s["source"], w) for s in srcs]
+        if stop is not None:
+            m = STOP_CODE.search(stop["title"] or "")
+            exch = EXCHANGE.get(stop["source"], "The exchange")
+            if c["event"] == "pause":
+                what = f"{exch} paused trading for 5 minutes after a sharp price move"
+            else:
+                what = f"{exch} stopped trading ({halt_words(m.group(1) if m else None)})"
+        elif sec is not None:
+            what = f"Filed an {sec['form']} with the SEC ({event_w})"
+        else:
+            what = f"{_clip(head)} ({names[0]})"
+        if not confirmed:
+            what = f"Not confirmed yet, only {', '.join(names[:3])} has it: {_clip(head)}"
+        lines = [title_line(label, event_w, first_pub), f"{what}. {WHY_WORDS.get(c['event'], '')}".strip()]
+        if c["name"] != "MARKET":
+            lines.append(price_line(price, w.held.get(c["name"])))
         symbol = None if c["name"] == "MARKET" else c["name"]
         return {
             "kind": kind, "name": c["name"], "symbol": symbol, "event": c["event"], "sub": c["sub"], "confirmed": confirmed,
-            "why": why, "text": text, "summary": render.summary_of(text), "cluster_id": c["id"], "alert_at": now,
-            "first_public": first_pub, "delay_s": round(now - first_pub, 1), "sources": [s["source"] for s in srcs], "price": price,
+            "why": why, "text": "\n".join(lines), "cluster_id": c["id"], "alert_at": now, "first_public": first_pub,
+            "delay_s": round(now - first_pub, 1), "sources": [s["source"] for s in srcs], "price": price,
             "dedupe_key": f"news:{c['name']}:{c['event']}",
             "data": {"title": head, "first_public": ct_hm(first_pub), "sources": [s["source"] for s in srcs], "price": price},
         }
@@ -280,12 +327,12 @@ class Engine:
         if self.store.last_alert("MARKET", event, now - SIX_H) is not None:
             self.store.set_cluster(cid, state="suppressed")
             return []
-        plain = f"{s['text'][:1].upper()}{s['text'][1:]}. No news found yet. Quotes are delayed about 10 minutes."
-        text = render.assemble(render.title_line("🚨", "Market", render.EVENT_TITLE.get(event, event), now), plain)
+        text = (title_line("Market", EVENT_WORDS.get(event, event), now)
+                + f"\n{s['text']}, no news found yet. {WHY_WORDS.get(event, '')}".rstrip())
         self.store.set_cluster(cid, state="alerted", alerted_at=now, alert_kind="alert", confirmed=1, alert_sub=s["direction"])
         self.store.add_alert(cid, "MARKET", event, "alert", now, now, True, text, self.replay)
         self.stats["alerts"] += 1
         return [{"kind": "alert", "name": "MARKET", "symbol": None, "event": event, "sub": s["direction"], "confirmed": True,
-                 "why": "price shock", "text": text, "summary": render.summary_of(text), "cluster_id": c["id"], "alert_at": now, "first_public": now, "delay_s": 0.0,
+                 "why": "price shock", "text": text, "cluster_id": c["id"], "alert_at": now, "first_public": now, "delay_s": 0.0,
                  "sources": ["yahoo"], "price": None, "dedupe_key": f"news:MARKET:{event}:{s['symbol']}:{s['direction']}",
                  "data": {k: s[k] for k in ("symbol", "direction", "pct", "price", "asOf", "source", "window")}}]
