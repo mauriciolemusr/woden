@@ -83,7 +83,7 @@ def test_portfolio_failed_page_prints_no_data(run, live):
     assert code == 5 and out is None and err["ok"] is False
 
 
-def test_quotes_split_into_batches_of_25(run, live):
+def test_quotes_split_into_batches_of_50(run, live):
     def reply(call):
         symbols = call["path"].rsplit("/", 1)[1].split(",")
         data = [{"quoteStatus": "REALTIME", "Product": {"symbol": s, "securityType": "EQ"}}
@@ -91,12 +91,12 @@ def test_quotes_split_into_batches_of_25(run, live):
         return R(200, json.dumps({"QuoteResponse": {"QuoteData": data}}), "application/json")
 
     live.add(QUOTE, reply)
-    symbols = [f"S{i:02d}" for i in range(26)]
+    symbols = [f"S{i:02d}" for i in range(51)]
     code, out, _ = run("quotes", *symbols)
-    assert code == 0 and out["data"]["returned"] == 26 and out["data"]["delayed"] is False
+    assert code == 0 and out["data"]["returned"] == 51 and out["data"]["delayed"] is False
     quote_calls = [c for c in live.calls if "/market/quote/" in c["path"]]
-    assert [len(c["path"].rsplit("/", 1)[1].split(",")) for c in quote_calls] == [25, 1]
-    assert quote_calls[0]["query"] == {"detailFlag": "ALL", "requireEarningsDate": "true"}
+    assert [len(c["path"].rsplit("/", 1)[1].split(",")) for c in quote_calls] == [50, 1]
+    assert quote_calls[1]["query"] == {"detailFlag": "ALL", "requireEarningsDate": "true"}
 
 
 def test_option_symbol_keeps_literal_colons_in_the_path(run, live):

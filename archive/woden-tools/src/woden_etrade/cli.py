@@ -100,8 +100,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", metavar="PATH", help=f"state file to write (default {portfolio_state.DEFAULT_OUT})")
     p.add_argument("--no-write", action="store_true", help="do not write the state file")
     p.add_argument("--text", action="store_true", help="print 5 text lines instead of the JSON (warnings go to stderr)")
-    p = add("quotes", "Quotes for one or more symbols (25 per call).")
+    p = add("quotes", f"Quotes for one or more symbols ({config.QUOTE_BATCH} per call). Each row has asOf, ageSec, session, live.")
     p.add_argument("symbols", nargs="+", metavar="SYM")
+    p.add_argument(
+        "--detail",
+        choices=config.QUOTE_DETAILS,
+        default="ALL",
+        help="E*TRADE detailFlag (default %(default)s; INTRADAY is about a quarter of the payload)",
+    )
+    p = add("alerts", "Alerts inbox, newest first. Read only.")
+    p.add_argument("--count", type=_positive_int, default=25, help=f"1 to {config.ALERTS_MAX} (default %(default)s)")
+    p.add_argument("--unread", action="store_true", help="unread alerts only")
+    p.add_argument("--category", choices=["STOCK", "ACCOUNT"])
+    p = add("alert", "One alert with its text. Read only.")
+    p.add_argument("alert_id", type=_positive_int, metavar="ID")
+    p = add("lookup", "Find a symbol by company name.")
+    p.add_argument("name", metavar="NAME", help="part of the company name")
+    p = add(
+        "chain-snapshot",
+        "Read the nearest option chains and store one row per contract per day (open interest, volume, IV, greeks).",
+        deadline=config.CHAIN_SNAPSHOT_DEADLINE,
+    )
+    p.add_argument("symbols", nargs="+", metavar="SYM")
+    p.add_argument("--expiries", type=_positive_int, default=config.CHAIN_SNAPSHOT_EXPIRIES, help="nearest N expiries (default %(default)s)")
+    p.add_argument("--max-dte", type=_positive_int, default=config.CHAIN_SNAPSHOT_MAX_DTE, help="skip expiries further out than this many days (default %(default)s)")
+    p.add_argument("--strikes", type=_positive_int, default=config.CHAIN_SNAPSHOT_STRIKES, help="strikes per expiry around the price (default %(default)s)")
+    p.add_argument("--all-strikes", action="store_true", help="every strike of each expiry (large)")
+    p.add_argument("--no-store", action="store_true", help="read and report only; write nothing")
+    p.add_argument("--db", metavar="PATH", help=f"SQLite file (default {config.CHAIN_SNAPSHOT_DB})")
     p = add("expirations", "Option expiration dates, weeklies included.")
     p.add_argument("symbol", metavar="SYM")
     p = add("chains", "Option chain for one expiry.")
@@ -319,6 +345,14 @@ def _straddles(args, deadline) -> api.Result:
     )
 
 
+def _chain_snapshot(args, deadline) -> api.Result:
+    save = None if args.no_store else (lambda rows: snapshots.store_chain(rows, args.db))
+    strikes = None if args.all_strikes else args.strikes
+    return _with_client(
+        deadline, lambda c: api.chain_snapshot(c, args.symbols, args.expiries, args.max_dte, strikes, save)
+    )
+
+
 def _preview(args, deadline) -> api.Result:
     spec = orders.make_spec(  # every order rule is checked here, before any network call
         symbol=args.symbol,
@@ -352,7 +386,11 @@ HANDLERS = {
     "portfolio-state": lambda a, d: _on_account(
         a, d, lambda c, acct: portfolio_state.run(c, acct, a.plan, a.out, not a.no_write, clock.now())
     ),
-    "quotes": lambda a, d: _with_client(d, lambda c: api.quotes(c, a.symbols)),
+    "quotes": lambda a, d: _with_client(d, lambda c: api.quotes(c, a.symbols, a.detail)),
+    "alerts": lambda a, d: _with_client(d, lambda c: api.alerts(c, a.count, a.unread, a.category)),
+    "alert": lambda a, d: _with_client(d, lambda c: api.alert(c, a.alert_id)),
+    "lookup": lambda a, d: _with_client(d, lambda c: api.lookup(c, a.name)),
+    "chain-snapshot": _chain_snapshot,
     "expirations": lambda a, d: _with_client(d, lambda c: api.expirations(c, a.symbol)),
     "chains": lambda a, d: _with_client(
         d, lambda c: api.chains(c, a.symbol, a.expiry, a.strike_near, a.strikes, a.type)
@@ -378,6 +416,8 @@ HANDLERS = {
 def _validate(args) -> None:
     if args.command == "login" and args.headed and args.mode != login.AUTO:
         raise UsageError("--mode is for an unattended run: do not use it with --headed or --assist")
+    if args.command == "chain-snapshot" and args.db and args.no_store:
+        raise UsageError("--db does not go with --no-store")
     if args.command == "straddles" and args.db and not args.store:
         raise UsageError("--db needs --store")
     if args.command == "transactions" and args.start and args.end and args.start > args.end:

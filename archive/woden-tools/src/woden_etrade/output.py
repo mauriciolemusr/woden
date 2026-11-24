@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from . import secrets, tokens
 
 _CT = ZoneInfo("America/Chicago")
+CT = _CT  # public name for other modules
 
 _account_ids: set[str] = set()
 _account_keys: set[str] = set()

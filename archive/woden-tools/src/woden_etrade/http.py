@@ -37,6 +37,8 @@ ALLOWED: tuple[tuple[str, re.Pattern], ...] = tuple(
         ("GET", r"/v1/accounts/list"),
         ("GET", _ACCOUNT + r"/(balance|portfolio|transactions)"),
         ("GET", r"/v1/market/quote/[A-Za-z0-9.:,_^-]+"),
+        ("GET", r"/v1/market/lookup/[A-Za-z0-9 .&'_-]{1,60}"),
+        ("GET", r"/v1/user/alerts(/[0-9]{1,18})?"),  # read only: no DELETE on the alerts path
         ("GET", r"/v1/market/(optionchains|optionexpiredate)"),
         ("GET", _ACCOUNT + "/orders"),
         *((method, _ACCOUNT + "/orders/" + leaf) for method, leaf in _ORDER_WRITES),
@@ -57,7 +59,7 @@ def check_allowed(method: str, path: str) -> None:
 
 def pace(path: str, deadline: Deadline) -> None:
     """At most 2 requests/s to accounts, 4 requests/s to market."""
-    if path.startswith("/v1/accounts/"):
+    if path.startswith(("/v1/accounts/", "/v1/user/")):
         bucket, gap = "accounts", config.PACE_ACCOUNTS
     elif path.startswith("/v1/market/"):
         bucket, gap = "market", config.PACE_MARKET

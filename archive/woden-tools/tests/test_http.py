@@ -57,7 +57,8 @@ def test_allowlist_rejects_other_methods_and_unlisted_paths(etrade, store):
         ("PUT", "/v1/accounts/KEY1/orders/123/change/place"),
         ("GET", "/v1/accounts/KEY1/portfolio/extra"),
         ("GET", "/v1/accounts/KEY1/transactions/123"),
-        ("GET", "/v1/market/lookup/AAPL"),
+        ("DELETE", "/v1/user/alerts/7"),  # v2-L1: alerts are read only
+        ("POST", "/v1/market/lookup/AAPL"),
         ("GET", "/oauth/revoke_access_token"),
         ("GET", "/v1/accounts/list/../x"),
     ]
@@ -75,6 +76,9 @@ def test_allowlist_rejects_other_methods_and_unlisted_paths(etrade, store):
         "/v1/market/optionchains",
         "/oauth/renew_access_token",
         "/v1/accounts/KEY1/orders",
+        "/v1/user/alerts",
+        "/v1/user/alerts/7",
+        "/v1/market/lookup/AAPL",
     ):
         check_allowed("GET", path)
 
