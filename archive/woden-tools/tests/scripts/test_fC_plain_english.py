@@ -200,6 +200,9 @@ def test_jobs_json_every_enabled_telegram_job_is_known():
         "woden-earnings-pre": "earnings_recap.py --print: emit_checked (full check, blocked = [SILENT])",
         "woden-earnings-post": "earnings_recap.py --print: emit_checked (full check, blocked = [SILENT])",
         "woden-earnings-week": "ew_calendar.py: emit_checked (full check, blocked = [SILENT])",
+        # v2 L11 (bot-master 11/24): no_agent jobs, Hermes sends stdout
+        "woden-news-watch": "news_watch.py: guard_text(layout=False) on each alert; problems logged, never block (design 6.2)",
+        "woden-token-watch": "etrade_keepalive.py: fixed status lines (token state), no free text",
     }
     live = {j["name"] for j in data if j.get("enabled") and j.get("deliver") == "telegram"}
     assert live <= set(known), f"new Telegram sender without a plain-English check: {sorted(live - set(known))}"
