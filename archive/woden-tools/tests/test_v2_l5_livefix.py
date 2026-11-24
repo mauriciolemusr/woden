@@ -38,16 +38,28 @@ Nothing is ready to buy or sell.
 """
 
 
-def item(sym, last, pct, prev, status="CLOSING", ext=None):
+def item(sym, last, pct, prev, status="CLOSING", ext=None, t=1795395599):
     all_ = {"lastTrade": last, "changeClosePercentage": pct, "previousClose": prev}
     if ext:
         all_["ExtendedHourQuoteDetail"] = ext
-    return {"symbol": sym, "quoteStatus": status, "dateTimeUTC": 1795395599, "All": all_}
+    return {"symbol": sym, "quoteStatus": status, "dateTimeUTC": t, "All": all_}
 
 
 # E*TRADE close of 11/23 (values read from `woden-etrade quotes` on 11/23 23:13 CT)
 ITEMS = [item("SPY", 722.29, 4.71, 689.81), item("QQQ", 651.03, 7.0, 608.45), item("NVDA", 165.05, 31.48, 125.53),
-         item("VIX", 26.62, -25.83, 35.89)]
+         item("VIX", 26.62, -25.83, 35.89, t=1795468501)]  # 11/23 14:55 CT
+# Yahoo ^VIX daily bars as `woden-data bars ^VIX` gave them on 11/23
+VIX_BARS = [{"date": "2026-11-19", "close": 28.44}, {"date": "2026-11-20", "close": 35.89}, {"date": "2026-11-23", "close": 26.62}]
+
+
+@pytest.fixture(autouse=True)
+def bars_seam(tmp_path, monkeypatch):
+    f = tmp_path / "bars.json"
+    f.write_text(json.dumps({"^VIX": VIX_BARS}), encoding="utf-8")
+    monkeypatch.setenv("WODEN_LIVEFIX_BARS_FILE", str(f))
+    return f
+
+
 QUOTES = {i["symbol"]: lf.parse_quote(i) for i in ITEMS}
 REPLY = {"ok": True, "command": "quotes", "data": {"quotes": ITEMS}}
 
@@ -71,24 +83,35 @@ def test_stale_numbers_replaced_and_marked_live():
     res = lf.fix_text(STILL_SELLING, quotes=QUOTES)
     assert "SPY (SPDR S&P 500 ETF) $722.29 · **+4.7%** (live) vs Friday $689.81" in res.text  # label "pre-market" dropped
     assert "QQQ (Invesco QQQ) $651.03 · **+7.0%** (live); NVDA (NVIDIA) $165.05 · **+31.5%** (live)" in res.text
-    assert "VIX $26.62 (live)" in res.text
+    assert "VIX $26.62 · **-25.8%** (live) vs Friday VIX3M" in res.text
     assert "$714.19" not in res.text and "pre-market" not in res.text
     # untouched: prose %, option lines, cost %, the account line
     for keep in ("QQQ 10.9% under", "bid/ask $27.11/$27.20 · **+5.1%** vs cost", "last $1.45 · **-8.5%** vs cost",
                  "Account $4,954.56 · **+0.0%**"):
         assert keep in res.text
-    assert len(res.fixes) == 7 and res.changed
+    assert len(res.fixes) == 8 and res.changed
 
 
 def test_fresh_numbers_are_left_alone():
     text = STILL_SELLING.replace("$714.19 · **+3.5%**", "$722.46 · **+4.7%**")
     res = lf.fix_text(text, quotes=QUOTES)
-    assert "$722.46 · **+4.7%** vs Friday" in res.text and "(live) vs Friday" not in res.text
+    spy = next(ln for ln in res.text.splitlines() if "SPDR" in ln)
+    assert "$722.46 · **+4.7%** vs Friday" in spy and "(live)" not in spy
 
 
-def test_vix_percent_is_not_replaced():
+def test_vix_level_and_percent_are_replaced_from_the_bars():
     res = lf.fix_text(STILL_SELLING, quotes=QUOTES)
-    assert "**+10.4%** vs Friday VIX3M" in res.text  # E*TRADE VIX previousClose is not a day base: level only
+    assert "• VIX $26.62 · **-25.8%** (live) vs Friday VIX3M 30.9" in res.text
+    assert "+10.4%" not in res.text
+    assert res.priors["VIX"] == {"date": "2026-11-20", "close": 35.89, "source": "yahoo_chart ^VIX daily bars"}
+
+
+def test_vix_prior_close_missing_or_old_gives_missing(bars_seam):
+    for bars in ([], [{"date": "2026-11-10", "close": 20.0}], [{"date": "2026-11-23", "close": 26.62}]):
+        bars_seam.write_text(json.dumps({"^VIX": bars}), encoding="utf-8")
+        res = lf.fix_text(STILL_SELLING, quotes=QUOTES)
+        assert "• VIX $26.62 · **MISSING** (live) vs Friday VIX3M" in res.text, bars
+        assert "+10.4%" not in res.text and res.priors["VIX"] is None
 
 
 def test_no_negative_zero_and_pct_format():
@@ -181,7 +204,7 @@ def test_send_with_live_fix_sends_the_fixed_text(tmp_path):
     body = sent.read_text(encoding="utf-8")
     assert "SPY UP 4.7% today at $722.29" in body and "$722.29 · **+4.7%** (live)" in body
     row = json.loads((tmp_path / "lf.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    assert row["sent"] == "fixed" and row["tape_line"] and len(row["replaced"]) == 7
+    assert row["sent"] == "fixed" and row["tape_line"] and len(row["replaced"]) == 8
     assert (tmp_path / "msg.txt.livefix.txt").read_text(encoding="utf-8") == body
 
 

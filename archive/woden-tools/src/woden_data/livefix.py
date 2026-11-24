@@ -29,7 +29,9 @@ PCT_TOL = 0.3  # a day % within 0.3 points of the live % is fresh
 TAPE_MIN = 1.0  # the tape line needs a SPY move of at least this many %
 MARK = "(live)"
 BARE_PRICE_OK = {"VIX"}  # only an index level may be written without "$"
-NO_PCT_REPLACE = {"VIX"}  # E*TRADE previousClose for VIX is not a day-over-day base; compare the level only
+PCT_FROM_BARS = {"VIX": "^VIX"}  # the day % of these comes from the daily bars (Yahoo), not from E*TRADE previousClose
+DEFAULT_DATA_EXE = "C:/Users/you/Documents/dev/code/woden-tools/.venv/Scripts/woden-data.exe"
+MAX_PRIOR_GAP_DAYS = 4  # prior close must be the last session: 1 day, 3 over a weekend, 4 over a holiday weekend
 
 # not tickers (words, zones, data names)
 NOT_SYMBOLS = {"CT", "ET", "EST", "EDT", "AM", "PM", "GDP", "PCE", "CPI", "PPI", "FOMC", "NFP", "EPS", "ATR", "RSI",
@@ -104,6 +106,7 @@ class Result:
     tape_line: str | None = None
     symbols: list[str] = field(default_factory=list)
     seconds: float = 0.0
+    priors: dict = field(default_factory=dict)  # {"VIX": {"date","close","source"} | None} used for the % of PCT_FROM_BARS
     note: str = ""  # why nothing ran, or the fetch failure
 
     def summary(self) -> str:
@@ -285,8 +288,46 @@ def _insert_tape(text: str, line: str) -> str:
     return "\n".join(head + ["", line, ""] + rest)
 
 
+def fetch_bars(symbol: str, timeout: float = 25.0) -> list[dict]:
+    """Daily bars [{"date","close"}] of a Yahoo symbol from `woden-data bars` (cached in var/data.sqlite). [] on any failure."""
+    saved = os.environ.get("WODEN_LIVEFIX_BARS_FILE")  # test seam: {"^VIX": [{"date":..., "close":...}]}
+    try:
+        if saved:
+            return list(json.loads(Path(saved).read_text(encoding="utf-8")).get(symbol) or [])
+        exe = os.environ.get("WODEN_DATA_EXE") or DEFAULT_DATA_EXE
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+        proc = subprocess.run([exe, "bars", symbol, "--range", "1y"], capture_output=True, timeout=timeout, env=env)
+        data = json.loads(proc.stdout.decode("utf-8", errors="replace") or "{}")
+        return list((data.get("data") or {}).get("bars") or []) if data.get("ok") else []
+    except Exception:
+        return []
+
+
+def prior_close(sym: str, quote: dict, bars_fn, now: datetime | None = None) -> dict | None:
+    """The close of the session before the session of the live print: {"date","close","source"} or None (= MISSING).
+
+    The session of the print is the CT date of the quote time. The prior bar must be the last session: at most
+    MAX_PRIOR_GAP_DAYS calendar days before it. A bar with a zero or missing close does not count."""
+    ysym = PCT_FROM_BARS[sym]
+    t = quote.get("time")
+    tz = (now or _now_ct()).tzinfo
+    day = datetime.fromtimestamp(t, tz).date() if isinstance(t, (int, float)) else (now or _now_ct()).date()
+    prior = None
+    for bar in bars_fn(ysym):
+        try:
+            d = datetime.strptime(str(bar["date"]), "%Y-%m-%d").date()
+            close = float(bar["close"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if d < day and close > 0 and (prior is None or d > prior[0]):
+            prior = (d, close)
+    if prior is None or (day - prior[0]).days > MAX_PRIOR_GAP_DAYS:
+        return None
+    return {"date": prior[0].isoformat(), "close": prior[1], "source": f"yahoo_chart {ysym} daily bars"}
+
+
 def fix_text(text: str, quotes: dict[str, dict] | None = None, fetch=None, now: datetime | None = None,
-             timeout: float = 25.0) -> Result:
+             timeout: float = 25.0, bars_fn=None) -> Result:
     """Compare the numbers in `text` with fresh quotes. Returns the fixed text. Never raises, never refuses.
 
     quotes: a ready {SYMBOL: parse_quote()} map (tests). fetch: a function(symbols, timeout) -> (map, note)."""
@@ -303,6 +344,7 @@ def fix_text(text: str, quotes: dict[str, dict] | None = None, fetch=None, now: 
         lines = text.split("\n")
         edits: dict[int, list[tuple[int, int, str]]] = {}
         marked: set[tuple[int, int]] = set()
+        priors: dict[str, dict | None] = res.priors
         for c in claims:
             q = quotes.get(c.sym)
             if not q:
@@ -323,7 +365,24 @@ def fix_text(text: str, quotes: dict[str, dict] | None = None, fetch=None, now: 
                     last_end, changed = e, True
                 elif c.pct is None:
                     last_end = e
-            if c.pct is not None and q.get("pct") is not None and c.sym not in NO_PCT_REPLACE:
+            if c.pct is not None and c.sym in PCT_FROM_BARS:
+                # the % is live level / prior-session close - 1; the close comes from the daily bars, not from E*TRADE
+                if c.sym not in priors:
+                    priors[c.sym] = prior_close(c.sym, q, bars_fn or fetch_bars, now)
+                prior = priors[c.sym]
+                s, e, val, raw = c.pct
+                live_pct = (q["price"] / prior["close"] - 1) * 100 if prior else None
+                if live_pct is None:
+                    new = "*" * (len(raw) - len(raw.lstrip("*"))) + "MISSING" + "*" * (len(raw) - len(raw.rstrip("*")))
+                    stale = changed  # a % beside a replaced level is never kept
+                else:
+                    new = _fmt_pct(live_pct, raw)
+                    stale = changed or abs(val - live_pct) > PCT_TOL
+                if stale:
+                    edits.setdefault(c.line, []).append((s, e, new))
+                    res.fixes.append(Fix(c.sym, "pct", raw.strip("*"), new.strip("*"), c.line + 1))
+                    last_end, changed = e, True
+            elif c.pct is not None and q.get("pct") is not None:
                 s, e, val, raw = c.pct
                 if abs(val - q["pct"]) > PCT_TOL:
                     new = _fmt_pct(q["pct"], raw)
