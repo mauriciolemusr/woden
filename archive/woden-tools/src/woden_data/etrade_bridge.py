@@ -139,7 +139,7 @@ def next_earning_date(symbol: str, seconds: float) -> Reply:
         try:
             with Client(Deadline(max(1.0, min(seconds, MAX_SECONDS)))) as client:
                 counter = client.session = _Counting(client.session)
-                result = api.quotes(client, [symbol])
+                result = api.quotes(client, [etrade_symbol(symbol)])
         except ETradeError as error:
             return Reply("error", reason=error.reason, requests=counter.count if counter else 0, host=host)
         sent = counter.count
@@ -183,12 +183,12 @@ def option_chains(symbol: str, expiries: int, max_dte: int | None, today: dt.dat
         try:
             with Client(Deadline(max(1.0, seconds))) as client:
                 counter = client.session = _Counting(client.session)
-                listed = api.expirations(client, symbol).data["expirations"]
+                listed = api.expirations(client, etrade_symbol(symbol)).data["expirations"]
                 chosen = [e for e in listed if dt.date.fromisoformat(e["date"]) >= today]
                 if max_dte is not None:
                     chosen = [e for e in chosen if (dt.date.fromisoformat(e["date"]) - today).days <= max_dte]
                 for e in chosen[:expiries]:
-                    chain = api.chains(client, symbol, dt.date.fromisoformat(e["date"])).data
+                    chain = api.chains(client, etrade_symbol(symbol), dt.date.fromisoformat(e["date"])).data
                     got.append(
                         {
                             "date": e["date"], "expiryType": e.get("expiryType"), "nearPrice": chain.get("nearPrice"),
@@ -206,12 +206,28 @@ def option_chains(symbol: str, expiries: int, max_dte: int | None, today: dt.dat
         return ChainReply("partial" if got else "error", got, f"E*TRADE chain read failed ({type(error).__name__})", sent)
 
 
+def etrade_symbol(symbol: str) -> str:
+    """The E*TRADE spelling of a symbol. E*TRADE writes a share class with a dot (BRK.B); Yahoo, Finviz and our lists write BRK-B.
+    Every E*TRADE call in woden_data goes through this one helper."""
+    return str(symbol).strip().upper().replace("-", ".")
+
+
 @dataclass
 class QuotesReply:
     status: str  # "ok" or "error"
     quotes: list = field(default_factory=list)  # E*TRADE quote items as sent
     reason: str | None = None
     requests: int = 0
+
+
+def _our_names(quotes: list, symbols: list[str]) -> list:
+    """Write each reply item under the name the caller asked for (BRK.B comes back as BRK-B when BRK-B was asked)."""
+    ours = {etrade_symbol(s): str(s).strip().upper() for s in symbols}
+    out = []
+    for item in quotes:
+        name = ours.get(str(item.get("symbol", "")).upper()) if isinstance(item, dict) else None
+        out.append({**item, "symbol": name} if name else item)
+    return out
 
 
 def stock_quotes(symbols: list[str], seconds: float) -> QuotesReply:
@@ -226,10 +242,10 @@ def stock_quotes(symbols: list[str], seconds: float) -> QuotesReply:
         try:
             with Client(Deadline(max(1.0, seconds))) as client:
                 counter = client.session = _Counting(client.session)
-                result = api.quotes(client, symbols)
+                result = api.quotes(client, [etrade_symbol(s) for s in symbols])
         except ETradeError as error:
             return QuotesReply("error", [], error.reason, counter.count if counter else 0)
         quotes = result.data.get("quotes") if isinstance(result.data, dict) else None
-        return QuotesReply("ok", quotes or [], None, counter.count)
+        return QuotesReply("ok", _our_names(quotes or [], symbols), None, counter.count)
     except Exception as error:  # a broken import or an odd reply; the message may hold a path or a key name
         return QuotesReply("error", [], f"E*TRADE quote read failed ({type(error).__name__})", counter.count if counter else 0)
