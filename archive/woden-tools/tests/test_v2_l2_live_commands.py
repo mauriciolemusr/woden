@@ -322,3 +322,39 @@ def test_yahoo_row_recomputes_the_percent_from_price_and_prior_close():
            "regularMarketTime": STAMP, "marketState": "POSTPOST"}
     got = drv.yahoo_row(raw, NOW)
     assert got["changePct"] == -25.83 and got["source"] == drv.YAHOO
+
+
+# ---------- fix 11/24: pre-market live data ----------
+
+PRE = datetime(2026, 11, 24, 13, 52, tzinfo=timezone.utc)  # Tuesday 08:52 ET, 07:52 CT, pre-market
+MON_CLOSE = int(datetime(2026, 11, 23, 21, 0, tzinfo=timezone.utc).timestamp())
+
+
+def test_premarket_row_uses_the_extended_price_vs_the_last_regular_close():
+    ext = {"lastPrice": 713.76, "percentChange": -1.18, "timeOfLastTrade": int(PRE.timestamp()) - 5, "quoteStatus": "EH_REALTIME"}
+    r = drv.etrade_row(item("SPY", 722.29, 722.29, 0.0, ts=MON_CLOSE, ext=ext), PRE)
+    assert r["price"] == 713.76 and r["previousClose"] == 722.29 and r["changePct"] == -1.18
+    assert r["priceBasis"] == "extended" and r["asOf"].startswith("2026-11-24T07:51") and not r["stale"]
+    line = market_now.today_line(r)
+    assert line.startswith("SPY DOWN 1.2% vs Monday 11/23 close (pre-market 713.76")
+
+
+def test_regular_session_row_is_unchanged_by_the_premarket_rule():
+    r = row("SPY", 722.29, 689.81, 4.71)
+    assert r["price"] == 722.29 and r["changePct"] == 4.71 and "priceBasis" not in r
+
+
+def test_stale_etrade_index_row_is_replaced_by_a_newer_yahoo_row(monkeypatch):
+    old = int(datetime(2026, 11, 23, 5, 1, tzinfo=timezone.utc).timestamp())
+    e = {"VIX9D": drv.etrade_row(item("VIX9D", 27.76, 27.76, 0.0, kind="INDX", ts=old), PRE),
+         "VIX": drv.etrade_row(item("VIX", 29.49, 26.62, 10.78, kind="INDX", ts=int(PRE.timestamp())), PRE)}
+    assert e["VIX9D"]["stale"] and not e["VIX"]["stale"]
+    y = dict(e["VIX9D"], source=drv.YAHOO, asOf="2026-11-23T15:15:01-06:00", stale=False, changePct=-31.83, symbol="^VIX9D")
+    asked = []
+    monkeypatch.setattr(drv, "etrade_quotes", lambda s, now, sec: (dict(e), None))
+    monkeypatch.setattr(drv, "yahoo_quotes", lambda ctx, s, now: (asked.extend(s) or {"^VIX9D": y}, None))
+    rows, notes, _ = drv.live_quotes(Ctx(), ["VIX9D", "VIX"], [], PRE)
+    assert asked == ["^VIX9D"]
+    assert rows["VIX9D"]["source"] == drv.YAHOO and rows["VIX9D"]["etradeAsOf"].startswith("2026-11-22T23:01")
+    assert rows["VIX9D"]["changePct"] is None and rows["VIX9D"]["priceBasis"] == "prior session close"
+    assert rows["VIX"]["source"] == drv.ETRADE and notes["yahooNewerFor"] == ["VIX9D"] and notes["yahooBackupFor"] == []

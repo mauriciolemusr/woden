@@ -209,6 +209,18 @@ def etrade_row(item: dict, now: datetime, limit: int | None = None) -> dict:
                            "asOf": output.iso_ct(ext_moment), "status": ext.get("quoteStatus")}
     if price is None or price == 0 and kind != "INDX":
         row["price"] = None  # 0 is not a price
+    elif row["extended"] and row["session"] == "pre":
+        # Pre-market (fix 11/24): E*TRADE has rolled `previousClose` to the last regular close, so `lastTrade` vs
+        # `previousClose` is 0.00%. The live price is the extended-hours trade; the prior close is the last regular trade.
+        ext_row = row["extended"]
+        row["regularClose"] = {"price": price, "asOf": row["asOf"]}
+        row["price"] = ext_row["price"]
+        row["previousClose"] = price
+        row["changePct"] = round((ext_row["price"] / price - 1) * 100, 2) if price else ext_row["changePct"]
+        row["asOf"] = ext_row["asOf"]
+        row["ageSec"] = max(0, int((now - ext_moment).total_seconds()))
+        row["stale"] = False
+        row["priceBasis"] = "extended"
     return row
 
 
@@ -270,19 +282,38 @@ def live_quotes(ctx, etrade_symbols: list[str], yahoo_symbols: list[str], now: d
         problems.append(why)
         notes["etrade"] = why
     backup = [s.upper() for s in etrade_symbols if s.upper() not in rows]
-    asked = {YAHOO_NAME.get(s, s): s for s in backup}  # Yahoo name -> the key the caller uses
+    # Index rows E*TRADE has not updated since before the last close (VIX9D, VIX3M pre-market): ask Yahoo too;
+    # the newer row wins (fix 11/24: VIX9D asOf 11/22 23:01).
+    refresh = [s.upper() for s in etrade_symbols if s.upper() in YAHOO_NAME and s.upper() in rows and rows[s.upper()].get("stale")]
+    asked = {YAHOO_NAME.get(s, s): s for s in backup + refresh}  # Yahoo name -> the key the caller uses
     want = list(dict.fromkeys([*[s.upper() for s in yahoo_symbols], *asked]))
     if want:
         yrows, ywhy = yahoo_quotes(ctx, want, now)
         if ywhy:
             problems.append(ywhy)
             notes["yahoo"] = ywhy
+        replaced = []
         for name, r in yrows.items():
             key = asked.get(name, name)
             if key not in rows:
                 rows[key] = r
-        notes["yahooBackupFor"] = [asked[n] for n in asked if n in yrows]
+            elif key in refresh and _newer(r, rows[key]):
+                r = dict(r, etradeAsOf=rows[key].get("asOf"))
+                if session_of(now) != "regular":
+                    # the newest print is the last session's close: its change is not today's change
+                    r.update(priceBasis="prior session close", changePct=None)
+                rows[key] = r
+                replaced.append(key)
+        notes["yahooBackupFor"] = [asked[n] for n in asked if n in yrows and asked[n] in backup]
+        if replaced:
+            notes["yahooNewerFor"] = replaced
     return rows, notes, problems
+
+
+def _newer(a: dict, b: dict) -> bool:
+    if not a.get("asOf") or a.get("price") is None:
+        return False
+    return not b.get("asOf") or datetime.fromisoformat(a["asOf"]) > datetime.fromisoformat(b["asOf"])
 
 
 def scaled(row: dict | None, driver: Driver) -> dict | None:

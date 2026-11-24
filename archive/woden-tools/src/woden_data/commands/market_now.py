@@ -82,7 +82,8 @@ def _oldest(*stamps) -> str | None:
 def _row_view(row: dict | None, extra: dict | None = None) -> dict | None:
     if not row or row.get("price") is None:
         return None
-    keys = ("symbol", "price", "previousClose", "changePct", "asOf", "ageSec", "session", "stale", "source", "extended")
+    keys = ("symbol", "price", "previousClose", "changePct", "asOf", "ageSec", "session", "stale", "source", "extended",
+            "priceBasis", "regularClose")
     out = {k: row.get(k) for k in keys}
     out.update(extra or {})
     return out
@@ -370,18 +371,26 @@ def today_line(spy: dict | None) -> str:
     if not day:
         return "MISSING: SPY today line (no quote time)"
     from datetime import date as _date
-    prev = _weekday_before(_date.fromisoformat(day))
+    regular = spy.get("regularClose")
+    if spy.get("priceBasis") == "extended" and regular and _ny_day(regular.get("asOf")):
+        prev = _date.fromisoformat(_ny_day(regular["asOf"]))  # pre-market: vs the last regular close itself
+    else:
+        prev = _weekday_before(_date.fromisoformat(day))
     word = "UP" if spy["changePct"] > 0 else "DOWN" if spy["changePct"] < 0 else "FLAT"
     base = f"SPY {word} {abs(spy['changePct']):.1f}% vs {prev.strftime('%A %m/%d')} close"
     if spy.get("stale"):
         base += " (STALE quote)"
     ext = spy.get("extended")
-    if ext and ext.get("price") is not None:
+    if spy.get("priceBasis") == "extended":
+        base += f" (pre-market {spy['price']:.2f} at {_fmt_time(spy['asOf'])}, {ext.get('status') if ext else 'extended'})"
+    elif ext and ext.get("price") is not None:
         base += f"; extended hours {ext['price']:.2f} ({_signed(ext.get('changePct'))}, {ext.get('status')}) at {_fmt_time(ext['asOf'])}"
     return base
 
 
 def _stale_tag(row: dict) -> str:
+    if row.get("session") == "pre" and row.get("source") == drv.ETRADE and row.get("priceBasis") != "extended":
+        return f" (no pre-market trade; last close {_fmt_time(row.get('asOf'))})"
     return " STALE" if row.get("stale") else ""
 
 
@@ -420,7 +429,9 @@ def render(blocks: dict, line: str, now: datetime, session: str) -> list[str]:
     b = blocks["risk"]
     if head(b, "RISK"):
         v = b["vol"]
-        parts = [f"{s} {v[s]['price']:.2f} ({_signed(v[s]['changePct'])})" for s in VOL_INDEX if s in v]
+        parts = [f"{s} {v[s]['price']:.2f} (" + (f"last close {_fmt_time(v[s]['asOf'])}, {v[s]['source']}"
+                                                 if v[s].get("priceBasis") == "prior session close" else _signed(v[s]["changePct"])) + ")"
+                 for s in VOL_INDEX if s in v]
         out.append("  VOL " + (" | ".join(parts) if parts else "MISSING") + (
             f" | VIX/VIX3M {b['volRatios']['vixVix3m']} {b['volRatios']['regime']}" if "vixVix3m" in b["volRatios"] else ""))
         t = b["tenYear"]
