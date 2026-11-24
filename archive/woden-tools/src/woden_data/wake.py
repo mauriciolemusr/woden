@@ -212,21 +212,86 @@ def start_hermes(command: list[str]) -> int:
     return proc.pid
 
 
+MAX_PARALLEL = 3  # analyses running at once; the rest stay queued in the folder (geass 11/24)
+RUN_MAX_MIN = 30  # a launch older than this no longer counts as running, alive or not
+RUNNING_FILE = "running.state"  # not *.json, so `pending` never sees it
+_URGENT = ("cut", "target", "move5", "shock", "news")  # held-name and news events go before sweep triggers
+
+
+def pid_alive(pid: int) -> bool:
+    """True while the process runs. Windows: OpenProcess + GetExitCodeProcess (never a signal: no kill)."""
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+            return bool(ok) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+    except OSError:
+        return False
+    return True
+
+
+def running(folder: str | os.PathLike | None = None, *, now: datetime | None = None, is_alive=pid_alive) -> list[dict]:
+    """Launches that still count against MAX_PARALLEL: alive and younger than RUN_MAX_MIN."""
+    path = wake_dir(folder) / RUNNING_FILE
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    cutoff = _as_ct(now) - timedelta(minutes=RUN_MAX_MIN)
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            fresh = datetime.fromisoformat(row["ts"]) >= cutoff
+        except (KeyError, TypeError, ValueError):
+            continue
+        if fresh and is_alive(row.get("pid")):
+            out.append(row)
+    return out
+
+
+def _save_running(folder, rows: list[dict]) -> None:
+    root = wake_dir(folder)
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / (RUNNING_FILE + ".tmp")
+    tmp.write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    os.replace(tmp, root / RUNNING_FILE)
+
+
+def _queue_rank(path: Path) -> tuple:
+    urgent = any(path.stem.endswith("-" + kind) for kind in _URGENT)
+    return (0 if urgent else 1, path.name)
+
+
 def launch_pending(
     start=start_hermes,
     *,
     folder: str | os.PathLike | None = None,
-    limit: int = 3,
+    limit: int = MAX_PARALLEL,
     prompt_dir: Path | None = None,
+    now: datetime | None = None,
+    is_alive=pid_alive,
 ) -> list[dict]:
-    """Start ONE Woden analysis per pending wake file (at most `limit` per pass).
+    """Start ONE Woden analysis per pending wake file, with at most `limit` analyses running at once.
 
-    `start(command) -> pid` is injected so tests start nothing. Returns one record per file.
-    The launcher never trades and never sends a message.
+    Files over the cap stay in the folder (queued) for the next pass. Held-name and news events go first,
+    then sweep triggers, oldest first. `start(command) -> pid` and `is_alive(pid)` are injected so tests
+    start nothing. Returns one record per file. The launcher never trades and never sends a message.
     """
     out = []
     pdir = Path(prompt_dir or PROMPT_DIR)
-    for path in pending(folder)[:limit]:
+    active = running(folder, now=now, is_alive=is_alive)
+    slots = max(0, limit - len(active))
+    for path in sorted(pending(folder), key=_queue_rank)[:slots]:
         claimed = claim(path)
         if claimed is None:
             continue
@@ -237,6 +302,8 @@ def launch_pending(
             prompt_file.write_text(build_prompt(event), encoding="utf-8")
             command = hermes_command(prompt_file)
             pid = start(command)
+            active.append({"pid": pid, "file": claimed.name, "ts": _as_ct(now).isoformat()})
+            _save_running(folder, active)
             out.append({"file": claimed.name, "kind": event.get("kind"), "symbol": event.get("symbol"), "pid": pid, "command": command})
         except Exception as error:  # the file goes back; the next pass retries
             unclaim(claimed)

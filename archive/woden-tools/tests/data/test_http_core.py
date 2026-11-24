@@ -26,7 +26,7 @@ CHART = "https://query1.finance.yahoo.com/v8/finance/chart/GME"
 HOSTS = [
     "query1.finance.yahoo.com", "query2.finance.yahoo.com", "feeds.finance.yahoo.com",
     "api.nasdaq.com", "www.nasdaq.com", "www.sec.gov", "data.sec.gov", "apewisdom.io",
-    "api.stocktwits.com", "www.reddit.com", "cdn.cboe.com", "cdn-api.cboe.com", "home.treasury.gov",
+    "api.stocktwits.com", "www.reddit.com", "cdn.cboe.com", "cdn-api.cboe.com", "www.cboe.com", "home.treasury.gov",
     "www.nasdaqtrader.com", "openinsider.com", "finviz.com", "fc.yahoo.com",
     "www.bls.gov", "www.federalreserve.gov", "www.bea.gov", "nfs.faireconomy.media", "efts.sec.gov",  # T8 calendar hosts
     "news.google.com", "www.prnewswire.com",  # lane news: company-news, market-headlines

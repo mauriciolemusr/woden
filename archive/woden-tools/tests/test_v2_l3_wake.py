@@ -65,3 +65,25 @@ def test_failed_start_puts_the_file_back(tmp_path):
 
     out = wake.launch_pending(boom, folder=tmp_path, prompt_dir=tmp_path / "p")
     assert "error" in out[0] and len(wake.pending(tmp_path)) == 1
+
+
+def test_at_most_three_analyses_run_at_once_rest_queued(tmp_path):
+    for i in range(6):
+        wake.write_wake("watch-sweep", "trigger:T4", f"S{i}", "s", {}, f"t{i}", now=T0 + timedelta(seconds=i), folder=tmp_path)
+    wake.write_wake("tape-watch", "cut", "GME", "s", {}, "c1", now=T0 + timedelta(seconds=9), folder=tmp_path)
+    started, alive = [], set()
+
+    def start(cmd):
+        started.append(cmd)
+        alive.add(len(started))
+        return len(started)
+
+    out = wake.launch_pending(start, folder=tmp_path, prompt_dir=tmp_path / "p", now=T0, is_alive=lambda pid: pid in alive)
+    assert len(out) == 3 and out[0]["symbol"] == "GME"  # the held-name cut goes before the sweep triggers
+    assert len(wake.pending(tmp_path)) == 4  # queued, not dropped
+    assert wake.launch_pending(start, folder=tmp_path, prompt_dir=tmp_path / "p", now=T0, is_alive=lambda pid: pid in alive) == []
+    alive.discard(1)  # one analysis ends: one slot opens
+    assert len(wake.launch_pending(start, folder=tmp_path, prompt_dir=tmp_path / "p", now=T0, is_alive=lambda pid: pid in alive)) == 1
+    late = T0 + timedelta(minutes=wake.RUN_MAX_MIN + 1)  # a stuck run stops counting after RUN_MAX_MIN
+    assert len(wake.launch_pending(start, folder=tmp_path, prompt_dir=tmp_path / "p", now=late, is_alive=lambda pid: True)) == 3
+    assert not [p for p in wake.pending(tmp_path) if p.name == wake.RUNNING_FILE]
