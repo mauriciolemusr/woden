@@ -1,0 +1,235 @@
+"""Wake file: the one way a watcher asks Woden to look at something (v2 contract, owner lane L3).
+
+A watcher (tape-watch, watch-sweep, news-watch) calls `write_wake(...)`. The launcher
+(`launch_pending`, run by the tape-watch script) starts ONE Woden analysis per file, in its own
+session. A wake file never places an order, never sells, and never messages Mauricio by itself.
+
+Folder:  <workspace>/state/wake/                one JSON file per event, written atomically
+         <workspace>/state/wake/launched/       files the launcher has taken (kept for the 6 h dedupe)
+File:    `<YYYYMMDDTHHMMSS>-<SYMBOL|MARKET>-<kind>.json` (CT time). The ":" of `trigger:T1` becomes "-"
+         in the file name only; the `kind` field keeps the colon.
+Fields:  v, ts (ISO CT), source, kind, symbol, summary, data, dedupe_key.
+Dedupe:  the same `dedupe_key` inside 6 hours (pending or launched) gives no new file (returns None).
+
+Every number in `data` carries asOf + source. A missing number is the word MISSING, never 0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+CT = ZoneInfo("America/Chicago")
+VERSION = 1
+DEDUPE_HOURS = 6
+SOURCES = ("tape-watch", "watch-sweep", "news-watch")
+KIND_RE = re.compile(r"^(cut|target|move5|shock|news|trigger:T[1-8])$")
+DEFAULT_DIR = Path(r"C:\Users\you\AppData\Local\hermes\profiles\woden\workspace\state\wake")
+LAUNCHED = "launched"
+_NAME_TS = re.compile(r"^(\d{8}T\d{6})-")
+_SYMBOL = re.compile(r"^[A-Z0-9.\-]{1,12}$")
+
+
+def wake_dir(override: str | os.PathLike | None = None) -> Path:
+    """The wake folder: argument, else env WODEN_WAKE_DIR, else the Woden workspace."""
+    return Path(override or os.environ.get("WODEN_WAKE_DIR") or DEFAULT_DIR)
+
+
+def ct_now() -> datetime:
+    return datetime.now(CT)
+
+
+def _as_ct(now: datetime | None) -> datetime:
+    if now is None:
+        return ct_now()
+    return now.astimezone(CT) if now.tzinfo else now.replace(tzinfo=CT)
+
+
+def _file_name(stamp: datetime, symbol: str | None, kind: str) -> str:
+    return f"{stamp:%Y%m%dT%H%M%S}-{symbol or 'MARKET'}-{kind.replace(':', '-')}.json"
+
+
+def _recent_files(folder: Path, since: datetime) -> list[Path]:
+    """JSON files in `folder` whose name stamp is not older than `since` (cheap: no JSON read)."""
+    out = []
+    if not folder.is_dir():
+        return out
+    cut = f"{since:%Y%m%dT%H%M%S}"
+    for path in folder.glob("*.json"):
+        m = _NAME_TS.match(path.name)
+        if m and m.group(1) >= cut:
+            out.append(path)
+    return out
+
+
+def _seen(folder: Path, dedupe_key: str, since: datetime) -> bool:
+    for sub in (folder, folder / LAUNCHED):
+        for path in _recent_files(sub, since):
+            try:
+                if json.loads(path.read_text(encoding="utf-8")).get("dedupe_key") == dedupe_key:
+                    return True
+            except (OSError, ValueError):
+                continue  # a half-read or odd file never blocks a new event
+    return False
+
+
+def write_wake(
+    source: str,
+    kind: str,
+    symbol: str | None,
+    summary: str,
+    data: dict,
+    dedupe_key: str,
+    *,
+    now: datetime | None = None,
+    folder: str | os.PathLike | None = None,
+) -> Path | None:
+    """Write one wake file. Returns its path, or None when the same `dedupe_key` was seen within 6 h."""
+    if source not in SOURCES:
+        raise ValueError(f"wake source must be one of {SOURCES}, got {source!r}")
+    if not KIND_RE.match(kind):
+        raise ValueError(f"wake kind must be cut|target|move5|shock|news|trigger:T1..T8, got {kind!r}")
+    if symbol is not None and not _SYMBOL.match(symbol):
+        raise ValueError(f"bad wake symbol {symbol!r}")
+    if not dedupe_key:
+        raise ValueError("wake dedupe_key is required")
+    if not isinstance(data, dict):
+        raise ValueError("wake data must be a dict")
+    stamp = _as_ct(now)
+    root = wake_dir(folder)
+    root.mkdir(parents=True, exist_ok=True)
+    if _seen(root, dedupe_key, stamp - timedelta(hours=DEDUPE_HOURS)):
+        return None
+    payload = {
+        "v": VERSION,
+        "ts": stamp.isoformat(timespec="seconds"),
+        "source": source,
+        "kind": kind,
+        "symbol": symbol,
+        "summary": " ".join(str(summary).split()),
+        "data": data,
+        "dedupe_key": dedupe_key,
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=1, default=str)
+    for n in range(1, 100):  # two events in the same second get -2, -3 ...
+        name = _file_name(stamp, symbol, kind)
+        if n > 1:
+            name = name[:-5] + f"-{n}.json"
+        final = root / name
+        if final.exists() or (root / LAUNCHED / name).exists():
+            continue
+        tmp = root / f".{name}.{os.getpid()}.tmp"
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, final)  # atomic: a reader sees the whole file or none
+        return final
+    raise OSError("too many wake files in the same second")
+
+
+# ---------------------------------------------------------------- launcher
+
+
+def pending(folder: str | os.PathLike | None = None) -> list[Path]:
+    """Wake files not yet launched, oldest first."""
+    root = wake_dir(folder)
+    return sorted(root.glob("*.json")) if root.is_dir() else []
+
+
+def claim(path: Path) -> Path | None:
+    """Move one file to `launched/`. The rename is atomic: two launchers never take the same file."""
+    target_dir = path.parent / LAUNCHED
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / path.name
+    try:
+        os.replace(path, target)
+    except OSError:
+        return None  # another launcher took it first
+    return target
+
+
+def unclaim(path: Path) -> None:
+    """Put a claimed file back (the start failed), so the next pass tries again."""
+    try:
+        os.replace(path, path.parent.parent / path.name)
+    except OSError:
+        pass
+
+
+PROMPT_HEAD = (
+    "WAKE EVENT from {source}. This is your own analysis session, not Mauricio's chat session.\n"
+    "Event: {kind} on {symbol} at {ts}.\n"
+    "Summary: {summary}\n"
+    "Data (every number carries asOf + source):\n{data}\n\n"
+    "Rules:\n"
+    "- Analyse this event with scripts/position_manager_prompt.md (re-pull live numbers first).\n"
+    "- NEVER place, preview or cancel an order. NEVER sell. At a cut level the standard answer is CUT; "
+    "a HOLD needs a fact that is new since entry.\n"
+    "- GME is Mauricio's: give your view only; he places his own GME trades.\n"
+    "- Send ONE message with your own call (cut, hold, trim or add; the reason; the new cut level on a hold).\n"
+)
+
+
+def build_prompt(event: dict) -> str:
+    return PROMPT_HEAD.format(
+        source=event.get("source"),
+        kind=event.get("kind"),
+        symbol=event.get("symbol") or "MARKET",
+        ts=event.get("ts"),
+        summary=event.get("summary"),
+        data=json.dumps(event.get("data"), ensure_ascii=False, indent=1, default=str),
+    )
+
+
+HERMES_EXE = "hermes"
+PROFILE = "woden"
+PROMPT_DIR = Path(os.environ.get("TEMP", ".")) / "woden-wake"
+
+
+def hermes_command(prompt_file: Path) -> list[str]:
+    """The Woden-session start command: one-shot, its own new session (no --resume, no --continue)."""
+    return [HERMES_EXE, "-p", PROFILE, "chat", "--query-file", str(prompt_file), "--oneshot", "-Q", "--source", "wake"]
+
+
+def start_hermes(command: list[str]) -> int:
+    """Start the session detached (no wait) and return its pid."""
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    proc = subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags
+    )
+    return proc.pid
+
+
+def launch_pending(
+    start=start_hermes,
+    *,
+    folder: str | os.PathLike | None = None,
+    limit: int = 3,
+    prompt_dir: Path | None = None,
+) -> list[dict]:
+    """Start ONE Woden analysis per pending wake file (at most `limit` per pass).
+
+    `start(command) -> pid` is injected so tests start nothing. Returns one record per file.
+    The launcher never places an order and never sends a message.
+    """
+    out = []
+    pdir = Path(prompt_dir or PROMPT_DIR)
+    for path in pending(folder)[:limit]:
+        claimed = claim(path)
+        if claimed is None:
+            continue
+        try:
+            event = json.loads(claimed.read_text(encoding="utf-8"))
+            pdir.mkdir(parents=True, exist_ok=True)
+            prompt_file = pdir / (claimed.stem + ".prompt.txt")
+            prompt_file.write_text(build_prompt(event), encoding="utf-8")
+            command = hermes_command(prompt_file)
+            pid = start(command)
+            out.append({"file": claimed.name, "kind": event.get("kind"), "symbol": event.get("symbol"), "pid": pid, "command": command})
+        except Exception as error:  # the file goes back; the next pass retries
+            unclaim(claimed)
+            out.append({"file": claimed.name, "error": f"{type(error).__name__}: {error}"})
+    return out
