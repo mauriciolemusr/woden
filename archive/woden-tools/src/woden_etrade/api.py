@@ -299,7 +299,7 @@ def quotes(client: Client, symbols: list[str], detail: str = "ALL") -> Result:
         elif status == "INVALID":
             warnings.append(f"{label}: quoteStatus is {status}")
         out_quotes.append({"symbol": label, "quoteStatus": status, "delayed": delayed, **stamp(item, now), **item})
-    if any(r["asOf"] == MISSING for r in out_quotes):
+    if detail != "ALL" and any(r["asOf"] == MISSING for r in out_quotes):
         warnings.append("asOf is MISSING on some rows: this detail level has no trade time outside the regular session; use --detail ALL")
     missing = [s for s in requested if request_key(s) not in found]
     data_out = {
