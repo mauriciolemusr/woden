@@ -119,6 +119,7 @@ OLD_GET_PATHS = [
     "/v1/accounts/list", "/v1/accounts/K1/balance", "/v1/accounts/K1/portfolio",
     "/v1/accounts/K1/transactions", "/v1/market/quote/AAPL", "/v1/market/optionchains",
     "/v1/market/optionexpiredate",
+    "/v1/user/alerts", "/v1/user/alerts/7", "/v1/market/lookup/gamestop",  # read-only paths added by v2-L1
 ]
 NEW_PAIRS = {
     ("GET", "/v1/accounts/K1/orders"),
@@ -129,7 +130,7 @@ NEW_PAIRS = {
 OTHER_PATHS = [
     "/v1/accounts/K1/orders/preview", "/v1/accounts/K1/orders/place", "/v1/accounts/K1/orders/cancel",
     "/v1/accounts/K1/orders", "/v1/accounts/K1/orders/9/change/preview",
-    "/v1/accounts/K1/orders/9/change/place", "/v1/accounts/K1/orders/9", "/v1/user/alerts",
+    "/v1/accounts/K1/orders/9/change/place", "/v1/accounts/K1/orders/9",
     "/v1/accounts/K1/orders/place/extra", "/v1/accounts/K1/orders/../x",
 ]
 
@@ -144,7 +145,7 @@ def test_the_allowlist_is_the_old_get_pairs_plus_exactly_four_new_pairs():
         except Exception:
             pass
     assert allowed == {("GET", p) for p in OLD_GET_PATHS} | NEW_PAIRS
-    assert len(http.ALLOWED) == 5 + 4
+    assert len(http.ALLOWED) == 5 + 4 + 2  # + alerts and lookup (v2-L1)
 
 
 @pytest.mark.parametrize("path", OLD_GET_PATHS)

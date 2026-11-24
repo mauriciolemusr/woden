@@ -43,7 +43,10 @@ LOGIN_DEBUG_DIR = "var/login-debug"  # under the repo root; gitignored
 IDLE_RISK_MINUTES = 110
 DEAD_GUARD_MINUTES = 5  # token is dead from 23:55 New York time
 
-QUOTE_BATCH = 25
+QUOTE_BATCH = 50  # E*TRADE takes 50 per call with overrideSymbolCount=true; 25 without it (error 1023)
+QUOTE_BATCH_PLAIN = 25
+QUOTE_DETAILS = ("ALL", "INTRADAY", "OPTIONS", "WEEK_52", "FUNDAMENTAL")
+ALERTS_MAX = 300
 PAGE_SIZE = 50
 MAX_PAGES = 400  # guard against a paging loop
 
@@ -73,3 +76,11 @@ PREVIEW_DB_ENV = "WODEN_ETRADE_PREVIEW_DB"  # path override, for tests
 GATE_LOG = "C:/Users/you/AppData/Local/hermes/profiles/woden/workspace/governance/gate-log.jsonl"  # written by gate_order.py; see gate.py
 ORDER_MAX_DECIMALS = {"OPTN": 2, "EQ": 4}  # decimals allowed in --limit
 ORDER_CHAIN_STRIKES = 7  # strikes asked around --strike to prove the strike exists
+
+# Chain snapshots (see snapshots.py): one row per contract per day, in their own file.
+CHAIN_SNAPSHOT_DB = "var/etrade-chain-snapshots.sqlite"  # under the repo root; gitignored
+CHAIN_SNAPSHOT_DB_ENV = "WODEN_ETRADE_CHAIN_DB"  # path override, for tests
+CHAIN_SNAPSHOT_EXPIRIES = 4
+CHAIN_SNAPSHOT_MAX_DTE = 60
+CHAIN_SNAPSHOT_STRIKES = 20  # strikes asked around the price per expiry
+CHAIN_SNAPSHOT_DEADLINE = 300.0

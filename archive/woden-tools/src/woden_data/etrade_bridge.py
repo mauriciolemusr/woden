@@ -6,8 +6,12 @@ The answer is a `Reply`. This module never prints and never holds a secret: the 
 it returns are a date, a status word and a short safe reason.
 
 Rules:
-- It looks at the stored token first (`token_state`, no network). It calls E*TRADE only when
-  the token is ACTIVE. It never calls `login` and never renews a dead token.
+- It looks at the stored token first (`token_state`). It calls E*TRADE only when the token is ACTIVE.
+- An idle token is not a dead token. When the state is IDLE_RISK, `token_state` renews it once
+  (one GET, no browser) and reports ACTIVE. If the renew fails, the state stays IDLE_RISK and
+  `etrade_line()` says why. It never calls `login` and never renews a DEAD or missing token.
+- `etrade_line()` gives one word line for any output: `etrade: OK`, `etrade: RENEWED` or `etrade: DOWN (<reason>)`.
+  A consumer prints it, so a broker outage is never a silent blank.
 - The `woden_etrade` modules are imported inside the functions, so `--no-etrade` costs nothing.
 """
 
@@ -33,17 +37,67 @@ class Reply:
     host: str | None = None
 
 
-def token_state() -> str:
-    """ACTIVE, IDLE_RISK, DEAD or NO_TOKEN. Reads the keyring only. No network call.
+RENEW_SECONDS = 15.0  # one renew call
+_note: dict = {"renewed": False, "reason": None, "state": None}
 
-    A keyring failure counts as NO_TOKEN: the card then skips the E*TRADE check.
-    """
+
+def _stored_state() -> str:
+    """The state of the stored token. Reads the keyring only; no network call."""
     try:
         from woden_etrade import tokens
 
         return tokens.state_of(tokens.load())
     except Exception:  # the message of a keyring error is never printed
         return "NO_TOKEN"
+
+
+def renew_token(seconds: float = RENEW_SECONDS) -> tuple[bool, str | None]:
+    """One renew call. Never raises. Return (renewed, short reason when it failed)."""
+    try:
+        from woden_etrade.deadline import Deadline
+        from woden_etrade.errors import ETradeError
+        from woden_etrade.http import Client
+
+        try:
+            with Client(Deadline(max(1.0, seconds))) as client:
+                client.renew()
+            return True, None
+        except ETradeError as error:
+            return False, error.reason
+    except Exception as error:  # a broken import or an odd reply
+        return False, f"renew failed ({type(error).__name__})"
+
+
+def token_state() -> str:
+    """ACTIVE, IDLE_RISK, DEAD or NO_TOKEN.
+
+    IDLE_RISK triggers one renew call: an idle token is alive and one GET fixes it. A good renew
+    gives ACTIVE. A keyring failure counts as NO_TOKEN: the card then skips the E*TRADE check.
+    """
+    state = _stored_state()
+    _note.update(renewed=False, reason=None, state=state)
+    if state == "IDLE_RISK":
+        renewed, reason = renew_token()
+        if renewed:
+            _note.update(renewed=True, state=ACTIVE)
+            return ACTIVE
+        _note["reason"] = reason
+    return state
+
+
+def etrade_line() -> str:
+    """`etrade: OK | RENEWED | DOWN (<reason>)` for the last `token_state` call (it runs one if none yet)."""
+    if _note["state"] is None:
+        token_state()
+    state = _note["state"]
+    if state == ACTIVE:
+        return "etrade: RENEWED" if _note["renewed"] else "etrade: OK"
+    reason = _note["reason"] or {
+        "DEAD": "token expired at midnight New York; a login is needed",
+        "NO_TOKEN": "no token stored; a login is needed",
+        "IDLE_RISK": "token idle and the renew failed",
+    }.get(state, state)
+    return f"etrade: DOWN ({reason})"
 
 
 def parse_date(text) -> dt.date | None:
@@ -161,7 +215,7 @@ class QuotesReply:
 
 
 def stock_quotes(symbols: list[str], seconds: float) -> QuotesReply:
-    """One `quotes` call for up to 25 symbols. Read only. Never raises: a failure is in the reply."""
+    """One `quotes` call for up to 50 symbols. Read only. Never raises: a failure is in the reply."""
     counter = None
     try:
         from woden_etrade import api

@@ -229,7 +229,7 @@ def test_etrade_disagrees_both_dates_stay_and_none_is_chosen(sweb, sequential, e
     assert set(earnings) == {"source", "status", "asOf", "nasdaq", "lastReport", "etrade", "agree", "disagreement"}  # no field names a winner
 
 
-@pytest.mark.parametrize("state", ["NO_TOKEN", "DEAD", "IDLE_RISK"])
+@pytest.mark.parametrize("state", ["NO_TOKEN", "DEAD"])  # IDLE_RISK now renews first (v2-L1): tests/test_v2_l1_etrade.py
 def test_no_live_token_skips_etrade_without_a_request(sweb, sequential, etrade_world, run, state):
     card_routes(sweb)
     if state != "NO_TOKEN":
