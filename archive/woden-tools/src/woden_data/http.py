@@ -65,6 +65,7 @@ HOSTS: dict[str, HostPolicy] = {
     "www.reddit.com": HostPolicy("browser", FEED_ACCEPT, 65.0),
     "cdn.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),
     "cdn-api.cboe.com": HostPolicy("browser", CSV_ACCEPT, 0.5),  # redirect target of cdn.cboe.com
+    "www.cboe.com": HostPolicy("browser", "text/html, */*", 1.0),  # daily put/call page (free, read only; geass 11/24)
     "home.treasury.gov": HostPolicy("browser", CSV_ACCEPT, 1.0),
     "www.nasdaqtrader.com": HostPolicy("browser", "text/plain, */*", 1.0),
     "openinsider.com": HostPolicy("browser", "text/html, */*", 1.0, scheme="http"),  # backup for `insiders`; no https
