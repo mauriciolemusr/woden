@@ -87,8 +87,8 @@ def test_initialize_falls_back_to_a_supported_version():
 
 # ---------- whitelist and safety ----------
 
-def test_whitelist_is_at_most_nine_and_all_read_only():
-    assert 1 <= len(tools.TOOLS) <= 9
+def test_whitelist_is_at_most_eleven_and_all_read_only():
+    assert 1 <= len(tools.TOOLS) <= 11  # 9 + market_now + ticker_now (lane v2-L2)
     assert "bottom_pack" in tools.TOOLS
     listing = [t.listing() for t in tools.TOOLS.values()]
     assert all(t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False for t in listing)

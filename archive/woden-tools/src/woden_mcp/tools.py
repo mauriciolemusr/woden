@@ -19,7 +19,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Callable
 
-MAX_TOOLS = 9
+MAX_TOOLS = 11  # 9 + market_now + ticker_now (lane v2-L2); every tool stays read only
 CALL_TIMEOUT = float(os.environ.get("WODEN_MCP_TIMEOUT", "90"))  # seconds, per tool call
 MAX_TEXT = 400_000  # characters; larger output is an error, not a silent cut
 ERR_TRIM = 2_000
@@ -238,6 +238,25 @@ def bottom_pack(args: dict) -> str:
     return _woden_data("bottom-pack", ok_codes=(0, 10))
 
 
+def market_now(args: dict) -> str:
+    # Read only. Never --refresh-breadth (a network sweep). Exit 10 = a whole block is missing: the other blocks are in `data`.
+    return _woden_data("market-now", ok_codes=(0, 10))
+
+
+def ticker_now(args: dict) -> str:
+    symbol = _symbols(args.get("symbol"), "symbol", maximum=1)[0]
+    cmd = ["ticker-now", symbol]
+    if args.get("options") is not None:
+        if not isinstance(args["options"], bool):
+            raise ToolError("usage", "options: use true or false")
+        if args["options"]:
+            cmd.append("--options")
+            expiries = _int(args, "expiries", 1, 6)
+            if expiries is not None:
+                cmd += ["--expiries", str(expiries)]
+    return _woden_data(*cmd, ok_codes=(0, 10))
+
+
 def brief(args: dict) -> str:
     path = WORKSPACE / "state" / "brief.md"
     return _file_envelope(path, None, BRIEF_MAX_AGE, _read_file(path))
@@ -279,6 +298,12 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
                                            "to": {"type": "string", "description": "YYYY-MM-DD"}}, "additionalProperties": False}, econ_calendar),
     Tool("bottom_pack", "Raw bottom-signal rows B1-B11: indexes and drivers vs SMA50/SMA200 and supports, breadth, volume pace, VIX, put/call, cross-asset. No verdict. Does not record history (woden-data bottom-pack).",
          _NO_ARGS, bottom_pack),
+    Tool("market_now", "Whole market, live: indexes, 11 sectors, breadth, risk (VIX, 10y, credit, dollar, put/call), oil/gold/futures, top news, calendar. Each block has source and asOf, or MISSING. Read `data.text` first. No verdict (woden-data market-now).",
+         _NO_ARGS, market_now),
+    Tool("ticker_now", "One symbol, live: E*TRADE quote, chart levels with distance, volume pace, driver line (oil/SMH/10-year), news, position, report date. options=true adds option contracts near the money (woden-data ticker-now).",
+         {"type": "object", "properties": {"symbol": {"type": "string"}, "options": {"type": "boolean"},
+                                           "expiries": {"type": "integer", "minimum": 1, "maximum": 6}},
+          "required": ["symbol"], "additionalProperties": False}, ticker_now),
     Tool("brief", "Read the saved morning brief (state/brief.md) as text with asOf and stale.",
          _NO_ARGS, brief),
     Tool("register_active", "List the active memory-register items (rules and holds), optional symbol filter.",
