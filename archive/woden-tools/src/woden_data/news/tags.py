@@ -15,9 +15,19 @@ SEC_ITEM_TAGS = {
 }
 TIER1 = {"officer_change", "restatement", "bankruptcy", "delisting", "halt"}
 PRIORITY = [
-    "bankruptcy", "restatement", "delisting", "officer_change", "halt", "mna", "probe", "guidance", "results",
+    "bankruptcy", "restatement", "delisting", "officer_change", "halt", "luld", "mna", "probe", "guidance", "results",
     "offering", "restructuring",
 ]
+# LULD (limit up-limit down) pauses last 5 minutes and are routine. Nasdaq codes LUDP, LUDS and M; NYSE text "LULD Pause".
+LULD_RX = re.compile(r"\b(?:LULD|LUDP|LUDS)\b|volatility (?:trading )?pause|^M$", re.IGNORECASE)
+
+
+def is_luld(halt: dict | None) -> bool:
+    """True when a halt record is a 5-minute LULD or volatility pause (other codes keep the normal halt rule)."""
+    code = ((halt or {}).get("code") or "").strip()
+    return bool(code and LULD_RX.search(code))
+
+
 MARKET_TAGS = ["fed", "tariff", "war", "president_remark"]
 
 _X = re.IGNORECASE
@@ -71,7 +81,7 @@ def tag_item(item: dict) -> tuple[list[str], str | None, list[str]]:
         if code == "8.01" and OFFERING_8K.search(text):
             tags.add("offering")
     if item.get("halt") is not None:
-        tags.add("halt")
+        tags.add("luld" if is_luld(item["halt"]) else "halt")
     elif item.get("family") != "filing":  # an 8-K title is only "8-K Company": the item codes carry the tag
         for tag, rx in HEADLINE_TAGS:
             if rx.search(title):

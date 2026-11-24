@@ -34,7 +34,7 @@ def emit(alert: dict) -> Path | None:
     """Write the wake file for an alert (not for an update). Return the path, or None when deduped or an update."""
     if alert.get("kind") != "alert":
         return None
-    summary = alert["text"].splitlines()[0][:240]
+    summary = (alert.get("summary") or alert["text"].splitlines()[0])[:240]
     symbol = alert.get("symbol")
     try:
         from .. import wake  # lane L3

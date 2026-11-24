@@ -21,7 +21,8 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from . import futures
-from .tags import SEC_ITEM_TAGS, TIER1
+from .render import halt_code
+from .tags import SEC_ITEM_TAGS, TIER1, is_luld
 
 CT = ZoneInfo("America/Chicago")
 MEDIAN_MAX_S = 180
@@ -75,11 +76,12 @@ def sec_events(fetcher, watch, start_ts: float, end_ts: float) -> tuple[list[dic
 
 def halt_events(store, watch, start_ts: float, end_ts: float) -> list[dict]:
     rows = store.db.execute(
-        "SELECT * FROM items WHERE tags LIKE '%halt%' AND published_at>=? AND published_at<? AND family='halt'", (start_ts, end_ts)).fetchall()
+        "SELECT * FROM items WHERE (tags LIKE '%halt%' OR tags LIKE '%luld%') AND published_at>=? AND published_at<? AND family='halt'", (start_ts, end_ts)).fetchall()
     out = []
     for r in rows:
+        luld = "luld" in json.loads(r["tags"] or "[]") or is_luld({"code": halt_code(r["title"])})  # old rows hold the code in the title
         for t in json.loads(r["tickers"]):
-            if watch.is_watched(t):
+            if watch.is_watched(t) and not (luld and t not in watch.held):  # a LULD pause alerts only for a held name
                 out.append({"name": t, "event": "halt", "t": r["published_at"], "kind": "halt", "ref": r["key"], "items": [], "tier1": True})
     return out
 

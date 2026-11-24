@@ -54,7 +54,7 @@ def _day(text: str | None, flag: str) -> date | None:
 
 def _alert_row(a: dict) -> dict:
     keep = ("kind", "name", "symbol", "event", "sub", "confirmed", "why", "text", "alert_at", "first_public", "delay_s",
-            "sources", "dedupe_key", "cluster_id")
+            "sources", "dedupe_key", "cluster_id", "summary")
     return {k: a.get(k) for k in keep}
 
 
@@ -95,7 +95,7 @@ def run(args, ctx: Context) -> Result:
         data = {
             "asOf": output.as_of(), "requests": fetcher.requests_made, "polled": len(out["polled"]),
             "sources": out["polled"], "newItems": out["new_items"], "stats": out["stats"],
-            "alerts": [_alert_row(a) for a in out["alerts"]], "shocks": out["shocks"], "wakeFiles": wakes,
+            "alerts": [_alert_row(a) for a in out["alerts"]], "quiet": engine.quiet, "shocks": out["shocks"], "wakeFiles": wakes,
             "health": out["health"], "failures": out["failures"], "store": store.counts(),
         }
         warnings = list(out["failures"])[:10]
