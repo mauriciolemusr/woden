@@ -68,18 +68,62 @@ HEADLINE_TAGS: list[tuple[str, re.Pattern]] = [
     ("offering", re.compile(r"\boffering\b|convertible|\bATM program|dilut|at-the-market", _X)),
     ("halt", re.compile(r"\bhalted\b|trading halt|\bhalt\b", _X)),
 ]
-MARKET_HEADLINE: list[tuple[str, re.Pattern]] = [
-    ("fed", re.compile(r"\b(FOMC|Fed|Federal Reserve)\b.{0,50}\b(emergency|cuts?|hikes?|raises?|slash\w*)\b|emergency (rate|meeting)", _X)),
-    ("tariff", re.compile(r"tariff|export (ban|control|rule)|entity list|trade blacklist|sanction", _X)),
-    ("war", re.compile(
-        r"missile|airstrike|invasion|military strike|declares? war|\bwar (on|with|against)\b|"
-        r"\b(attacks?|attacked|strikes?|struck)\s+(on|against)\b|tankers? hit|\bmines? in\b", _X)),
-]
+# Market shock tags. A loose word is not an event: "missile" is in every defense contract, "tariff" in every earnings call,
+# "rate" in "corporate". Each tag needs an action phrase. A business headline (contract, award, test, earnings) is vetoed.
+# Real news about a war, a tariff or a sanction still fires.
+BUSINESS = re.compile(
+    r"\bcontracts?\b|\bcontractor|\bawarded\b|\bawards?\b.{0,30}\b(contract|deal)|\bselected\b|\bprocure|\bbacklog|"
+    r"\bearnings\b|\bquarter(ly)?\b|\brevenue|\bguidance\b|\bprice target|\bupgrad|\bdowngrad|\bunveil|\bprototype|"
+    r"\bmanufactur|\bproduction (of|line|contract)|\bdevelopment (of|program|contract)|\badvance development|"
+    r"\bpartnership\b|\bteams? up\b|\bcommittee\b|\bboard of directors\b", _X)
+# A test is product news ("Raytheon completes missile test") unless a hostile state does it.
+TEST_WORDS = re.compile(r"\btest(s|ed|ing)?\b|\btest-?fir", _X)
+HOSTILE = re.compile(r"north korea|pyongyang|\biran\w*|\brussia\w*|\bchin(a|ese)\b|\bhouthis?\b|hezbollah|\bhamas\b", _X)
+# A war event needs a conflict context: a party, a place or a force.
+CONFLICT = re.compile(
+    r"\biran\w*|\bisrael\w*|\brussia\w*|\bukrain\w*|\bchin(a|ese)\b|\btaiwan\w*|\bkorea\w*|\bpalestin\w*|\bhamas\b|"
+    r"hezbollah|\bhouthis?\b|\bgaza\b|lebanon|\bsyria\w*|\byemen\w*|\bsaudi\b|\bnato\b|pentagon|kremlin|tehran|moscow|"
+    r"beijing|kyiv|kiev|jerusalem|\bidf\b|hormuz|\bred sea\b|black sea|\bbaltic\b|persian gulf|strait of|\bmilitary\b|"
+    r"\btroops?\b|\barmy\b|\bnavy\b|air force|warships?|\bdrones?\b|\bnuclear\b|\bu\.?s\.? (forces|military)", _X)
+WAR_EVENT = re.compile(
+    r"\bairstrikes?\b|\binvasion\b(?! of privacy)|\binvad(e|es|ed|ing)\b|\bmilitary strikes?\b|\bdeclares? war\b|"
+    r"\bwar (on|with|against)\b(?! (drugs|cancer|inflation|poverty|crime|terror))|"
+    r"\bmissile (strikes?|attacks?|barrage|salvo|launch(es)?)\b|\b(fires?|fired|launch(es|ed)?)\s+(\w+\s+){0,3}missiles?\b|"
+    r"\bmissiles?\s+(hit|hits|struck|strike|slam\w*|land\w*|rain\w*)\b|"
+    r"\b(attacks?|attacked|strikes?|struck)\s+(on|against)\b|\b(drone|air|naval|terror) attacks?\b|"
+    r"\btankers?\b.{0,30}\b(hit|struck|attacked|seized|hijacked)\b(?! by a truck)|\bhit (a |by )?mines?\b|"
+    r"\bmines? in (the )?(hormuz|strait|gulf|red sea|black sea|baltic)", _X)
+NOT_WAR = re.compile(r"\b(price|trade|bidding|streaming|talent|culture|turf|proxy|legal|patent|chip) war\b", _X)
+FED_EVENT = re.compile(
+    r"\b(FOMC|Fed|Federal Reserve)\b.{0,50}\b(emergency|cuts?|hikes?|raises?|slash\w*)\b|emergency (rate|meeting)", _X)
+TARIFF_EVENT = re.compile(
+    r"\btariffs?\b|\bexport (bans?|controls?|rules?|restrictions?|licen[cs]es?)\b|\bentity list\b|\btrade blacklist\b|"
+    r"\bsanctions? (on|against|relief|waivers?)\b|\bsanctioning\b|"
+    r"\b(impos\w+|new|more|fresh|widen\w*|expand\w*|tighten\w*|lift\w*|eas(e|es|ed|ing)|adds?|slaps?|hits?)\s+(\w+\s+){0,3}sanctions?\b",
+    _X)
 SPECULATION = re.compile(r"\b(bets?|odds|expects?|expected|forecasts?|pricing|priced|could|may|might|would)\b", _X)
 SPEAKER = re.compile(r"^\s*(Trump|Bessent|Powell|Lutnick|White House|Fed Chair|Treasury Secretary)\b[^:]{0,20}:", _X)
+# whole words only: "rate" must not match "corporate" or "separate"; bare "tech" and "chip" are product news
 SPEAKER_MARKET_WORDS = re.compile(
-    r"tariff|rate|market|stock|dollar|oil|economy|sanction|\bfed\b|trade|ban\b|tax|inflation|yield|crash|china|tech|chip",
+    r"\b(tariffs?|rates?|markets?|stocks?|dollar|oil|economy|sanctions?|fed|trade|bans?|tax(es)?|inflation|yields?|crash|china)\b|"
+    r"\bchips?\b.{0,30}\b(export|ban|tariffs?|curbs?|restrictions?)\b|\b(export|ban|tariffs?|curbs?|restrictions?)\b.{0,30}\bchips?\b",
     _X)
+
+
+def market_tags(title: str) -> list[str]:
+    """Market-wide shock tags of a headline: fed, tariff, war. A business headline gets none."""
+    out: list[str] = []
+    if BUSINESS.search(title):
+        return out
+    if FED_EVENT.search(title) and not SPECULATION.search(title):
+        out.append("fed")
+    if TARIFF_EVENT.search(title):
+        out.append("tariff")
+    if WAR_EVENT.search(title) and CONFLICT.search(title) and not NOT_WAR.search(title):
+        if not TEST_WORDS.search(title) or HOSTILE.search(title):
+            out.append("war")
+    return out
+
 
 # direction words for a subevent, so "resign" then "reinstate" in one cluster is a "reversed" update
 _SUB = [
@@ -116,9 +160,7 @@ def tag_item(item: dict) -> tuple[list[str], str | None, list[str]]:
         sub = next((name for name, rx in _SUB if rx.search(title)), None)
     market: list[str] = []
     if item.get("family") != "filing" and item.get("halt") is None:
-        for tag, rx in MARKET_HEADLINE:
-            if rx.search(title) and not (tag == "fed" and SPECULATION.search(title)):
-                market.append(tag)
+        market += market_tags(title)
         if SPEAKER.search(title) and SPEAKER_MARKET_WORDS.search(title):
             market.append("president_remark")
     return ranked, sub, market
