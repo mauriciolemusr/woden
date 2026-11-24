@@ -25,7 +25,14 @@ DOWN = "#ef5350"
 TEXT = "#222222"
 MUTED = "#666666"
 GRID = "#e6e6e6"
-SMA_STYLE = {20: ("#1976d2", "SMA 20"), 50: ("#f9a825", "SMA 50"), 200: ("#8e24aa", "SMA 200")}
+SMA_STYLE = {
+    10: ("#00897b", "SMA 10"),
+    20: ("#1976d2", "SMA 20"),
+    40: ("#8e24aa", "SMA 40"),
+    50: ("#f9a825", "SMA 50"),
+    200: ("#8e24aa", "SMA 200"),
+}
+GAP = "#ffb300"
 SUPPORT = "#2e7d32"
 RESISTANCE = "#c62828"
 VOLUME_AVG = "#444444"
@@ -56,6 +63,9 @@ class ChartInput:
     partial: bool
     generated: str  # ISO time, New York
     warnings: list[str] = field(default_factory=list)
+    timeframe: str = "daily"  # "daily" or "weekly": the title and the unit of the bars
+    gaps: list[tuple[float, float, int]] = field(default_factory=list)  # (lo, hi, index of the gap bar) open gaps
+    volume_avg_label: str = "avg20"
 
 
 def _nan(values):
@@ -98,8 +108,10 @@ def price_limits(lows: list[float], highs: list[float]) -> tuple[float, float]:
 
 
 def _title(data: ChartInput) -> str:
-    text = f"{data.symbol}  daily  {data.dates[0]} to {data.dates[-1]}  close {data.closes[-1]:.2f}"
-    return text + ("  (session open)" if data.partial else "")
+    text = f"{data.symbol}  {data.timeframe}  {data.dates[0]} to {data.dates[-1]}  close {data.closes[-1]:.2f}"
+    if data.partial:
+        text += "  (week to date)" if data.timeframe == "weekly" else "  (session open)"
+    return text
 
 
 def draw(data: ChartInput, tmp_path: str, final_path: str) -> None:
@@ -146,6 +158,12 @@ def _build(data: ChartInput):
             axis.spines[side].set_color("#bbbbbb")
         axis.tick_params(colors=MUTED, labelsize=10)
 
+    # layer 1b: open gaps, a band from the gap bar to the right edge
+    for i, (lo, hi, start) in enumerate(data.gaps):
+        ax.fill_between(
+            [max(start, 0) - 0.5, n], lo, hi, color=GAP, alpha=0.22, linewidth=0, label="open gap" if i == 0 else None
+        )
+
     # layer 2: candle wicks, then candle bodies
     colors = [UP if c >= o else DOWN for o, c in zip(data.opens, data.closes)]
     ax.vlines(x, data.lows, data.highs, colors=colors, linewidth=1.1)
@@ -183,7 +201,7 @@ def _build(data: ChartInput):
         ax.legend(
             loc="lower right",
             bbox_to_anchor=(1.0, 1.0),
-            ncol=len(data.smas),
+            ncol=len(data.smas) + (1 if data.gaps else 0),
             frameon=False,
             fontsize=11,
         )
@@ -200,7 +218,7 @@ def _build(data: ChartInput):
         axv.text(
             1.006,
             last_avg,
-            f"avg20 {_short_number(last_avg)}",
+            f"{data.volume_avg_label} {_short_number(last_avg)}",
             transform=axv.get_yaxis_transform(),
             color=VOLUME_AVG,
             fontsize=10,
