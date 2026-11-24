@@ -28,22 +28,38 @@ def _size(call: dict) -> str:
     if v.get("kind") == "option":
         if s.get("contracts") is None:
             return "not checked: size (" + "; ".join(s.get("notChecked") or ["no option premium"]) + ")"
+        if s["contracts"] == 0:
+            return f"0 contracts fit: {s.get('note') or 'the options bucket has no room'}; limited by {s.get('binding')}" + _caps(s)
         text = (f"{s['contracts']} contract(s), premium {usd(s['premium'])} = {pct(s['pctAccount'])} of the account, bucket options; "
                 f"most you lose {usd(s['maxLoss'])}")
         if s.get("lossAtCut") is not None:
             text += f"; at the cut level the model says the loss is {usd(s['lossAtCut'])}"
         if s.get("optionRoom") is not None:
             text += f"; option room {usd(s['optionRoom'])}"
+        text += f"; limited by {s.get('binding')}" + _caps(s)
         return text + (f". Note: {s['note']}" if s.get("note") else "")
     if s.get("qty") is None:
         return f"not checked: size ({'; '.join(s.get('notChecked') or ['no guide quantity'])})"
-    text = f"{s['qty']} shares at {usd(s['entryPrice'])} = {usd(s.get('dollars'))}"
+    text = f"{s['qty']} share(s) at {usd(s['entryPrice'])} = {usd(s.get('dollars'))}"
     if s.get("pctAccount") is not None:
         text += f" ({pct(s['pctAccount'])} of the account)"
     if s.get("lossAtCut") is not None:
         text += f"; loss at the cut level {usd(s['lossAtCut'])} ({pct(s['lossPctAccount'])} of the account)"
     text += f"; bucket {s['bucket']}; limited by {s.get('binding')}"
-    return text + (f". Note: {s['note']}" if s.get("note") else "")
+    return text + _caps(s) + (f". Note: {s['note']}" if s.get("note") else "")
+
+
+def _caps(s: dict) -> str:
+    """Which caps were looked at and what each one allowed, so Woden sees why the size is what it is."""
+    parts = [f"{name} {n}" for name, n in (s.get("caps") or {}).items()]
+    b = s.get("budget")
+    text = f" (the caps allow: {', '.join(parts)})" if parts else ""
+    if b:
+        text += f"; bucket budget {usd(b['budget'])} (a third of the account), held now {usd(b['held']) if b['held'] is not None else 'not checked'}, room {usd(b['room'])}"
+        untagged = [h["symbol"] for h in s.get("heldBy") or [] if not h.get("tagged")]
+        if untagged:
+            text += f"; {', '.join(untagged)} has no bucket tag and counts as growth"
+    return text
 
 
 def _vehicle(call: dict) -> str:
@@ -71,13 +87,30 @@ def _events(call: dict) -> str:
     parts = []
     r = e.get("report")
     if r:
-        parts.append(f"report date {r['date']} ({r['daysAway']} days away, {r['where']})")
+        parts.append(f"next report {r['date']} {r['label']} ({r['daysAway']} days away, {r['where']}; {r['source']}, {r['basis']})"
+                     + (f" [{r['note']}]" if r.get("note") else ""))
     for m in e.get("macro") or []:
         parts.append(f"{m['event']} {m['date']}")
     text = "; ".join(parts) if parts else f"no report date, Fed or CPI in {e['window']}"
     if e.get("plan"):
         text += f". Plan: {e['plan']}"
     return text
+
+
+def _moves(call: dict) -> str | None:
+    """The L8 earnings-block row: implied move next to the last report moves (information; it never blocks)."""
+    m = (call["events"] or {}).get("moves")
+    if not m:
+        return None
+    past = m["pastMoves"] if isinstance(m["pastMoves"], dict) else {}
+    moves = ", ".join(f"{x['date']} {x['move'] * 100:.1f}%" for x in past.get("moves") or [])
+    n = past.get("reports") or 0
+    head = f"last {n} report moves ({past.get('source')}): {moves}; average {m['avgPastMovePct']}%, largest {m['largestPastMovePct']}%"
+    implied = m["impliedMovePct"]
+    if implied == "MISSING":
+        return f"{head}; implied move of this report not checked"
+    return (f"implied move {implied}% (straddle {m['implied'].get('expiry')}, asOf {m['implied'].get('asOf')}) vs {head}; "
+            f"implied over average {m['impliedOverAvg']}: {m['impliedReading']}")
 
 
 def lines(call: dict) -> list[str]:
@@ -106,6 +139,9 @@ def lines(call: dict) -> list[str]:
                    f"option room {usd(a.get('optionRoom'))} ({a['source']}, {a['asOf']})")
     out.append(f"Vehicle: {_vehicle(call)}")
     out.append(f"Events: {_events(call)}")
+    moves = _moves(call)
+    if moves:
+        out.append(f"Report moves (info): {moves}")
     out.append(f"History (info): {call['history']['text']}")
     for problem in call.get("levelProblems") or []:
         out.append(f"Check: {problem}")

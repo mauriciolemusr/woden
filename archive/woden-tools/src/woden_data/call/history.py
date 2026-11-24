@@ -5,11 +5,14 @@ close sat in the same location band (stretch from SMA20 within +-1.5 ATR) and on
 Windows overlap, so the cases are not independent: the line says so.
 """
 
+import datetime as dt
 import math
 
 from .. import indicators as ind
 
 BAND_ATR = 1.5
+WINDOW_DAYS = 730  # the cases start within the last 2 years; the bars before them only warm up the averages
+MIN_WARMUP = 50  # bars before the first case (the 50-day average)
 SESSIONS_PER_WEEK = 5 / 7  # calendar days to sessions
 
 
@@ -30,15 +33,22 @@ def realized_vol(closes: list[float], n: int = 20) -> float | None:
 
 
 def two_year_line(rows: list[dict], up: bool, horizon_days: int) -> dict:
-    """-> {cases, madeMoneyPct, avgPct, sessions, text} or {text: "not checked: ..."}."""
+    """-> {cases, madeMoneyPct, avgPct, sessions, text} or {text: "not checked: ..."}.
+
+    A case starts on a day of the last 2 years (730 calendar days before the last bar) and needs `h` sessions after it. The
+    bars before the window give the 50-day average and the ATR their lookback, so a call needs about 2 years + 50 bars + h.
+    """
     h = sessions_of(horizon_days)
-    if len(rows) < 80 + h:
-        return {"text": f"not checked: 2-year line (only {len(rows)} daily bars)"}
+    if len(rows) < MIN_WARMUP + 30 + h:
+        return {"text": f"not checked: 2-year line (only {len(rows)} daily bars; {MIN_WARMUP + 30 + h} needed for a horizon of {horizon_days} days)"}
+    first_case = (dt.date.fromisoformat(rows[-1]["date"]) - dt.timedelta(days=WINDOW_DAYS)).isoformat()
     closes = [r["close"] for r in rows]
     s20, s50 = ind.sma(closes, 20), ind.sma(closes, 50)
     atr = ind.atr([r["high"] for r in rows], [r["low"] for r in rows], closes, 14)
     wins, rets = 0, []
     for i in range(len(rows) - h):
+        if rows[i]["date"] < first_case:
+            continue
         if None in (s20[i], s50[i], atr[i]) or not atr[i]:
             continue
         if abs((closes[i] - s20[i]) / atr[i]) > BAND_ATR:

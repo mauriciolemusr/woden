@@ -9,11 +9,12 @@ import datetime as dt
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
-from .. import bardata, etrade_bridge, market, output, techcalc
+from .. import bardata, etrade_bridge, market, output, sources, techcalc
 from . import options as opt
 from .util import num
 
@@ -105,6 +106,52 @@ def _etrade_json(args: list[str], seconds: float):
     return body, None
 
 
+def holdings_of(state: dict) -> list[dict] | None:
+    """Positions of a portfolio-state body: [{symbol, kind: stock|option, value}]. None when the body has no position list."""
+    stock, options = state.get("stock"), state.get("options")
+    if not isinstance(stock, dict) or not isinstance(options, dict) or "positions" not in stock or "positions" not in options:
+        return None
+    out = []
+    for kind, block in (("stock", stock), ("option", options)):
+        for p in block.get("positions") or []:
+            value = num(p.get("marketValue"))
+            if value is not None and p.get("symbol"):
+                out.append({"symbol": str(p.get("underlying") or p["symbol"]).upper(), "kind": kind, "value": value})
+    return out
+
+
+PLAN_BUCKET = {"aggressive": "options"}  # the ledger names the third bucket "aggressive"; the call names it "options"
+
+
+def read_bucket_tags(plan_dir: str | None = None, ledger_path: str | None = None) -> dict[str, str]:
+    """symbol -> bucket (safe | growth | options) of the open positions the system placed: the position plans of `call-build
+    --placed`, then the open ledger trades linked to a call. A symbol with no tag is untagged (the size counts it as growth)."""
+    from . import plan as plan_mod
+    from ..ledger import db as ledger_db
+
+    tags: dict[str, str] = {}
+    try:
+        for f in sorted(Path(plan_dir or plan_mod.plan_dir()).glob("*.json")):
+            body = json.loads(f.read_text(encoding="utf-8"))
+            if body.get("status") == "open" and body.get("symbol") and body.get("bucket"):
+                tags[str(body["symbol"]).upper()] = PLAN_BUCKET.get(body["bucket"], body["bucket"])
+    except (OSError, ValueError, AttributeError):
+        pass
+    path = Path(ledger_path) if ledger_path else ledger_db.db_path()
+    if path.exists():
+        try:
+            conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5)
+            try:
+                for sym, bucket in conn.execute("SELECT t.symbol, c.bucket FROM trades t JOIN calls c ON c.id = t.call_id "
+                                                "WHERE t.status = 'open' AND c.bucket IS NOT NULL"):
+                    tags.setdefault(str(sym).upper(), PLAN_BUCKET.get(bucket, bucket))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    return tags
+
+
 def read_account(account: str | None, seconds: float):
     """Live balance + options room. -> ({accountValue, settledCash, optionLevel, optionRoom, ...}, problem)."""
     if not account:
@@ -124,6 +171,7 @@ def read_account(account: str | None, seconds: float):
     }
     if out["optionRoom"] is None:
         out["optionRoomProblem"] = f"option room: {why2 or 'portfolio-state gave no headroom'}"
+    out["holdings"] = holdings_of(sdata) if sdata else None  # None = not read: the size says so
     return out, None
 
 
@@ -135,7 +183,7 @@ def read_account_file(path: str = PORTFOLIO_STATE):
         return {
             "accountValue": num(s.get("accountValue")), "settledCash": num(cash.get("availableForInvestment")), "cashBuyingPower": None,
             "optionLevel": None, "optionRoom": num((s.get("options") or {}).get("headroomUsd")), "optionPct": num((s.get("options") or {}).get("pct")),
-            "asOf": s.get("asOf"), "source": "portfolio_state.json (stored file, not a live pull)",
+            "asOf": s.get("asOf"), "source": "portfolio_state.json (stored file, not a live pull)", "holdings": holdings_of(s),
         }, None
     except (OSError, ValueError, AttributeError):
         return None, "portfolio_state.json missing or unreadable"
@@ -197,3 +245,107 @@ def read_events(ctx, start: dt.date, end: dt.date):
                  for r in found if r.get("kind") in MACRO_KINDS and start.isoformat() <= r["date"] <= end.isoformat()]
     rows.sort(key=lambda r: (r["date"], r["kind"]))
     return rows, ("; ".join(problems) or None)
+
+
+HISTORY_RANGE = "5y"
+HISTORY_LOOKBACK_DAYS = 120  # calendar days of bars before the first case: the 50-day average and the 14-day ATR need them
+HISTORY_WINDOW_DAYS = 730
+
+
+def read_history(ctx, symbol: str, rows: list[dict]):
+    """Bars for the 2-year line: 2 years of cases plus the lookback before them. -> (rows, problem).
+
+    The shared bars path stores 2 years, which leaves no lookback for the first cases and too few bars for a long horizon.
+    When the stored rows start too late, the same bars source (Yahoo chart) is asked for 5 years. Nothing is stored: the
+    shared bars cache keeps its 2 years. A failure keeps the rows in hand and says so.
+    """
+    if not rows:
+        return rows, "no daily bars"
+    last = dt.date.fromisoformat(rows[-1]["date"])
+    need_from = last - dt.timedelta(days=HISTORY_WINDOW_DAYS + HISTORY_LOOKBACK_DAYS)
+    if ctx is None or dt.date.fromisoformat(rows[0]["date"]) <= need_from:
+        return rows, None
+    try:
+        fetched = sources.get("bars").fetch(ctx, symbol, HISTORY_RANGE).rows
+    except Exception as error:  # a source error; the text may hold a URL
+        return rows, f"longer daily bars failed ({type(error).__name__}); the 2-year line uses the {len(rows)} bars in hand"
+    longer = [r for r in fetched if r["date"] <= rows[-1]["date"]]  # same end as the chart rows (a partial last bar stays out)
+    return (longer, None) if len(longer) > len(rows) else (rows, None)
+
+
+def read_nasdaq_day(ctx, symbol: str, day: dt.date):
+    """The Nasdaq earnings calendar row of `symbol` on `day` (one cached request). -> (row | None, problem)."""
+    if ctx is None:
+        return None, "no context"
+    from ..sources import nasdaq
+    from ..sources._util import attempt
+
+    if ctx.deadline.remaining() < 15:
+        return None, "the command deadline was near"
+    got, error = attempt(nasdaq.fetch_day, ctx, day)
+    if error is not None:
+        return None, error.reason
+    return next((r for r in got[0] if r["symbol"] == symbol), None), None
+
+
+def _surprise_rows(ctx, symbol: str):
+    from ..sources import nasdaq_surprise
+    from ..sources._util import attempt
+
+    got, error = attempt(nasdaq_surprise.load, ctx, symbol)
+    return (None, error.reason) if error is not None else (got[0], None)
+
+
+def estimate_report_date(ctx, symbol: str, today: dt.date):
+    """An estimated next report date from the Nasdaq earnings history. -> ({date, basis, asOf}, problem)."""
+    if ctx is None:
+        return None, "no context"
+    from . import reports
+
+    rows, why = _surprise_rows(ctx, symbol)
+    if rows is None:
+        return None, f"no earnings history ({why})"
+    est = reports.estimate_from_history(rows, today)
+    if est is None:
+        return None, "no past report in the earnings history"
+    return {**est, "asOf": output.iso_ct(ctx.now())}, None
+
+
+def read_report_moves(ctx, symbol: str, today: dt.date, rows: list[dict], count: int = 8):
+    """The past report moves from the daily bars `rows`. -> ({series, past, dates}, problem). The dates come from the Nasdaq
+    earnings table (4) and the SEC 8-K item 2.02 filings (about 8); the newest `count` are used."""
+    if ctx is None:
+        return None, "no context"
+    from ..setups.series import Series
+    from ..sources import sec_filings
+    from ..sources._util import attempt
+    from . import reports
+
+    nasdaq_rows, why = _surprise_rows(ctx, symbol)
+    nasdaq_dates = [r["dateReported"] for r in nasdaq_rows or [] if r.get("dateReported")]
+    sec_dates, sec_why = [], None
+    try:
+        cik = sec_filings.find_cik(ctx, symbol)
+        if cik is None:
+            sec_why = "no SEC CIK"
+        else:
+            loaded = sec_filings.load(ctx, cik)
+            sec_dates = [r["filed"] for r in loaded["rows"] if r["form"] in sec_filings.EIGHT_K and "2.02" in r["items"]]
+    except Exception as error:  # a source error; the text may hold a URL
+        sec_why = f"SEC filings failed ({type(error).__name__})"
+    dates = reports.merge_dates(nasdaq_dates, sec_dates, today, count)
+    if not dates:
+        return None, "no past report dates (" + "; ".join(x for x in (why, sec_why) if x) + ")"
+    series = Series(symbol, rows)
+    source = ("nasdaq_earnings_surprise" if nasdaq_dates else "") + (" + " if nasdaq_dates and sec_dates else "") + ("sec_8k_item_2.02" if sec_dates else "")
+    return {"series": series, "past": reports.past_block(series, dates, source), "dates": dates}, None
+
+
+def read_straddle(symbol: str, report_date: dt.date, time_code: str, seconds: float):
+    """The implied move from the L8 straddle code (`woden-etrade straddle`, read only). -> (straddle dict, problem)."""
+    from ..setups import earn
+
+    if etrade_bridge.token_state() != etrade_bridge.ACTIVE:
+        return None, "E*TRADE token is not active"
+    got = earn.straddle(symbol, report_date.isoformat(), time_code)
+    return (got, None) if got.get("ok") else (None, got.get("reason") or "no straddle")
