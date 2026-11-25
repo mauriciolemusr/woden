@@ -46,7 +46,8 @@ STATE_ENV = "WODEN_TOKEN_WATCH_STATE"
 DEFAULT_STATE = "var/token-watch-state.json"
 DEFAULT_LOG = "var/token-watch.log"
 DEFAULT_ERRORS_LOG = "C:/Users/you/AppData/Local/hermes/profiles/woden/logs/errors.log"
-SMS_FIX = r"run `powershell -File C:\Users\you\Documents\dev\code\woden-tools\scripts\run3.ps1` and type the SMS code"
+SMS_FIX_ENV = "WODEN_ETRADE_SMS_FIX_TEXT"  # a machine with no screen sets its own alert text
+SMS_FIX = os.environ.get(SMS_FIX_ENV) or r"run `powershell -File C:\Users\you\Documents\dev\code\woden-tools\scripts\run3.ps1` and type the SMS code"
 
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})")
 _CLAUDE_MARKS = ("ClaudeCodeLoggedOut", "HTTP 401")
