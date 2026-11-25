@@ -6,6 +6,8 @@ Before a Woden message goes out, compare each price and day % in it with a fresh
 - A quote that fails the sanity check (`quotecheck`), or a live price more than 15% from the written price, is not
   used. A % with no price that is more than 5 points from the live % is not used either. The written text stays, and
   the log names the symbol and the reason.
+- A quote with price = prior close and 0.0% is not used. E*TRADE sends such rows overnight with the close of the
+  session before (11/25 01:33 CT: SPY 722.29 +0.0% stamped 11/24 15:00; the 11/24 close was 718.78).
 - After the close, a number that equals the regular session close is right: the after-hours price does not replace it.
 - When the text and the tape disagree (text says "selling", SPY is up; or the reverse) a code line
   "SPY UP 4.7% today at $722.29 (live, 07:58 CT)" is added under the status line.
@@ -266,6 +268,11 @@ def _check_view(q: dict) -> dict:
             "basis": "extended" if q.get("session") == "extended" else "regular"}
 
 
+def _rolled(q: dict) -> bool:
+    """True when the quote carries no day move at all: price = prior close and 0.0%."""
+    return q.get("pct") == 0 and q.get("prev") == q.get("price")
+
+
 def _matches_close(c: Claim, close: dict) -> bool:
     """True when every number of the claim equals the regular session close."""
     if c.price is not None and abs(c.price[2] / close["price"] - 1) > PRICE_TOL:
@@ -406,6 +413,8 @@ def fix_text(text: str, quotes: dict[str, dict] | None = None, fetch=None, now: 
                     and abs(q["pct"] - c.pct[2]) > MAX_PCT_JUMP:
                 why = (f"bad quote: live {q['pct']:+.1f}% is {abs(q['pct'] - c.pct[2]):.1f} points from the written "
                        f"{c.pct[3].strip('*')} (limit {MAX_PCT_JUMP:g})")
+            if q and not why and not at_close and _rolled(q):
+                why = f"bad quote: no day move (price {q['price']:,.2f} = prior close, 0.0%), a rolled-over row"
             if why:
                 res.rejected[c.sym] = why
             if not q or why:

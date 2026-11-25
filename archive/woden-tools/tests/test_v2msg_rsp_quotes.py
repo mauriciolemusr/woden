@@ -84,6 +84,13 @@ def test_after_the_close_a_close_number_is_not_replaced_by_the_after_hours_price
     assert res.text == text and res.fresh == 1
 
 
+def test_the_overnight_row_with_no_day_move_is_not_written_over_the_message():
+    # real rows of 11/25 01:33 CT: the 11/23 close, 0.0%, stamped 11/24 15:00
+    rolled = [item(s, p, p, 0.0) for s, p in (("SPY", 722.29), ("RSP", 212.82), ("QQQ", 651.03), ("SMH", 460.18), ("IWM", 265.74))]
+    res = lf.fix_text(LINE_1200, quotes=parsed(*rolled), now=NOW)
+    assert res.text == LINE_1200 and "no day move" in res.rejected["RSP"] and len(res.rejected) == 5
+
+
 def test_one_unknown_symbol_does_not_drop_the_whole_pull(monkeypatch):
     import json
     reply = {"ok": False, "error": "partial_data", "data": {"quotes": [SPY]}, "missing": ["MKS"]}
