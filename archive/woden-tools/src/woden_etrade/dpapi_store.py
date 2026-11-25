@@ -21,10 +21,25 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import os
+import time
 from pathlib import Path
+
+from .errors import ConfigError
 
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 _STORE_PATH = Path(__file__).resolve().parent.parent.parent / "var" / "dpapi_fallback.bin"
+STORE_PATH_ENV = "WODEN_ETRADE_DPAPI_FILE"  # path override, for tests and proofs
+_REPLACE_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4)  # a reader can hold the file for a moment
+
+_read_error: str | None = None  # why the last `get` failed; None when it could read the store
+
+
+class SecretStoreError(ConfigError):
+    """The encrypted store file was not written. The reason holds no value."""
+
+
+def store_path() -> Path:
+    return Path(os.environ.get(STORE_PATH_ENV) or _STORE_PATH)
 
 
 class _DATA_BLOB(ctypes.Structure):
@@ -71,35 +86,63 @@ def _unprotect(data: bytes) -> bytes:
 
 
 def _load() -> dict[str, str]:
-    if not _STORE_PATH.exists():
+    path = store_path()
+    if not path.exists():
         return {}
-    raw = _STORE_PATH.read_bytes()
+    raw = path.read_bytes()
     if not raw:
         return {}
     return json.loads(_unprotect(raw).decode("utf-8"))
 
 
 def _save(values: dict[str, str]) -> None:
-    _STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     enc = _protect(json.dumps(values).encode("utf-8"))
-    tmp = _STORE_PATH.with_suffix(".tmp")
-    tmp.write_bytes(enc)
-    os.replace(tmp, _STORE_PATH)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")  # one temp file per writer
+    try:
+        tmp.write_bytes(enc)
+        for delay in (*_REPLACE_RETRY_DELAYS, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def get(name: str) -> str | None:
-    """Return the stored value, or None. Any failure is treated as absent."""
+    """Return the stored value, or None. Any failure is treated as absent.
+
+    The failure is remembered: see `read_error`.
+    """
+    global _read_error
     try:
-        return _load().get(name)
-    except Exception:
+        value = _load().get(name)
+    except Exception as error:
+        _read_error = type(error).__name__
         return None
+    _read_error = None
+    return value
+
+
+def read_error() -> str | None:
+    """The class name of the error of the last `get`, or None when that read worked."""
+    return _read_error
 
 
 def set_value(name: str, value: str) -> None:
-    """Best-effort mirror write. Never raises: this is a fallback, not primary."""
+    """Write one value. Raise SecretStoreError when the encrypted write does not happen."""
+    step = "read"
     try:
         values = _load()
+        step = "write"
         values[name] = value
         _save(values)
-    except Exception:
-        pass
+    except Exception as error:
+        # An OSError text holds a path or a Windows error number. Other texts can hold data.
+        detail = str(error) if isinstance(error, OSError) else type(error).__name__
+        raise SecretStoreError(f"secret store {step} failed: {detail}") from None

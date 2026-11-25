@@ -60,12 +60,20 @@ def set_value(name: str, value: str) -> None:
     # guaranteed to work headless (no window station needed). Credential
     # Manager stays the primary store when reachable, but its failure alone
     # must not block saving the token/credential from a cron subprocess.
-    dpapi_store.set_value(name, value)
+    # A failed DPAPI write is an error even when the keyring write works:
+    # get_value reads DPAPI first, so it would return the old value.
+    failed = None
+    try:
+        dpapi_store.set_value(name, value)
+    except dpapi_store.SecretStoreError as error:
+        failed = error  # still write the keyring, then raise
     try:
         keyring.set_password(config.KEYRING_SERVICE, name, value)
     except Exception:
-        if dpapi_store.get(name) != value:
+        if failed is None and dpapi_store.get(name) != value:
             raise ConfigError("keyring write failed") from None
+    if failed is not None:
+        raise failed
 
 
 def consumer() -> tuple[str, str]:
