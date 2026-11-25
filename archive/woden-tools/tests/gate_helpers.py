@@ -57,10 +57,10 @@ def put_research(root: Path, g, sym: str, text: str, review: str | None = None) 
     return f
 
 
-def approve(root: Path, g, sym: str, quote="yes buy it") -> None:
+def approve(root: Path, g, sym: str, quote="yes buy it", at="09:00") -> None:
     day = g.now().date().isoformat()
     with open(root / "fleet" / "decisions.md", "a", encoding="utf-8") as f:
-        f.write(f'- {day} 09:00 | {sym} | Owner: "{quote}" | Meaning: approved\n')
+        f.write(f'- {day} {at} | {sym} | Owner: "{quote}" | Meaning: approved\n')
 
 
 def log_lines(root: Path) -> list[dict]:

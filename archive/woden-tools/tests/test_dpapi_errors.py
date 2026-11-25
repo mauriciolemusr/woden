@@ -1,11 +1,12 @@
 """Loud store errors. A temp store file and a fake cipher: no real DPAPI, no real store."""
 
 import os
+from types import SimpleNamespace
 
 import keyring
 import pytest
 
-from woden_etrade import config, dpapi_store, secret_pipe, secrets
+from woden_etrade import config, dpapi_store, login, secret_pipe, secrets
 from woden_etrade.errors import ConfigError
 
 # The real functions, taken before conftest replaces them with an in-memory fake.
@@ -95,3 +96,15 @@ def test_set_value_raises_even_when_the_keyring_write_works(store_file, store, m
         secrets.set_value("ETRADE_ACCESS_TOKEN", DUMMY)
     assert store[("woden-etrade", "ETRADE_ACCESS_TOKEN")] == DUMMY  # the keyring write still ran
     assert issubclass(dpapi_store.SecretStoreError, ConfigError)
+
+
+def test_a_failed_mirror_write_keeps_the_web_credential_and_warns_without_a_value(store_file, monkeypatch, capsys):
+    user, password = "DUMMYUSER_eeee3333", "DUMMYPASS_ffff4444"
+    credential = SimpleNamespace(username=user, password=password)
+    monkeypatch.setattr(keyring, "get_credential", lambda service, name: credential)
+    monkeypatch.setattr(dpapi_store, "_protect", denied)
+    assert login.web_credential() == (user, password)
+    out = capsys.readouterr()
+    assert out.out == "" and len(out.err.splitlines()) == 1
+    assert login.WEB_MIRROR_FAILED in out.err and "CryptProtectData failed: 5" in out.err
+    assert user not in out.err and password not in out.err and not store_file.exists()

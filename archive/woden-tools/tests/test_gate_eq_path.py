@@ -254,7 +254,7 @@ def test_gme_shares_need_mauricios_yes_today(gp, go, tmp_path, monkeypatch, caps
     capsys.readouterr()
     assert order(go, root, sym="GME") == 3  # no yes line for GME today
     assert "no explicit-yes approval line for GME" in capsys.readouterr().out
-    h.approve(root, go.g, "GME", quote="I never said yes")  # a refusal does not count
+    h.approve(root, go.g, "GME", quote="I never said yes", at="09:00")  # a refusal does not count
     assert order(go, root, sym="GME") == 3
-    h.approve(root, go.g, "GME", quote="yes buy the shares")
+    h.approve(root, go.g, "GME", quote="yes buy the shares", at="09:05")  # later in time: a tie is a refusal
     assert order(go, root, sym="GME") == 0

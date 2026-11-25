@@ -805,6 +805,10 @@ def run_assist_flow(
 
 _DPAPI_WEB_USER = "ETRADE_WEB_USERNAME"
 _DPAPI_WEB_PASS = "ETRADE_WEB_PASSWORD"
+WEB_MIRROR_FAILED = (
+    "warning: the web credential was not copied to the encrypted store file: "
+    "a run without the Credential Manager may use an old copy or find none"
+)
 
 
 def web_credential() -> tuple[str, str]:
@@ -818,8 +822,13 @@ def web_credential() -> tuple[str, str]:
     if username and password:
         # Mirror into the same-user DPAPI fallback (see dpapi_store.py) so a
         # headless cron subprocess without window-station access still works.
-        dpapi_store.set_value(_DPAPI_WEB_USER, username)
-        dpapi_store.set_value(_DPAPI_WEB_PASS, password)
+        try:
+            dpapi_store.set_value(_DPAPI_WEB_USER, username)
+            dpapi_store.set_value(_DPAPI_WEB_PASS, password)
+        except dpapi_store.SecretStoreError as error:
+            # A mirror only: this run has both values. The reason holds no value.
+            sys.stderr.write(f"{WEB_MIRROR_FAILED} ({error.reason})\n")
+            sys.stderr.flush()
     else:
         username = dpapi_store.get(_DPAPI_WEB_USER)
         password = dpapi_store.get(_DPAPI_WEB_PASS)
