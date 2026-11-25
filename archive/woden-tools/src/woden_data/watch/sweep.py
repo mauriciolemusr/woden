@@ -160,6 +160,9 @@ def run_sweep(now=None, slot: str | None = None, fetch_fn=feed_mod.fetch, waker=
     feed = fetch_fn(universe.symbols, fetch_seconds)
     warnings += feed.errors
     rows = {s: feed_mod.row_from_quote(s, feed.items.get(s), session, now, day, slot, sweep_id) for s in universe.symbols}
+    for sym, why in feed_mod.rejected(rows).items():  # a bad quote is a MISSING row: no value, no trigger
+        rows[sym] = feed_mod.row_from_quote(sym, None, session, now, day, slot, sweep_id)
+        warnings.append(f"WARNING quote of {sym} not used: {why}")
     history = store.ticks_of_day(conn, day, before_slot=slot)
     sector_moves = _sector_moves(rows)
     market_move = sector_moves.get(rules.MARKET)
@@ -261,6 +264,11 @@ def run_news_hit(symbol: str, tier: str = "std", news_id: str | None = None, new
     feed = fetch_fn([symbol, rules.MARKET], 8.0)
     row = feed_mod.row_from_quote(symbol, feed.items.get(symbol), session, now, day, hhmm, 0)
     warnings = list(feed.errors)
+    market_row = feed_mod.row_from_quote(rules.MARKET, feed.items.get(rules.MARKET), session, now, day, hhmm, 0)
+    why = feed_mod.rejected({rules.MARKET: market_row, symbol: row}).get(symbol)
+    if why:  # a bad quote is a MISSING row: no trigger
+        row = feed_mod.row_from_quote(symbol, None, session, now, day, hhmm, 0)
+        warnings.append(f"WARNING quote of {symbol} not used: {why}")
     if row["status"] == "MISSING":
         warnings.append(f"{symbol}: no quote returned")
     row.update(values.compute(row, [], None, "08:30", False, None, None))

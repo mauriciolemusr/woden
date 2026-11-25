@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import etrade_bridge, market, output
+from . import etrade_bridge, market, output, quotecheck
 from .errors import DataError
 from .sources import yahoo_quote
 
@@ -273,9 +273,15 @@ def yahoo_quotes(ctx, symbols: list[str], now: datetime) -> tuple[dict, str | No
 def live_quotes(ctx, etrade_symbols: list[str], yahoo_symbols: list[str], now: datetime) -> tuple[dict, dict, list[str]]:
     """E*TRADE for `etrade_symbols`; Yahoo for `yahoo_symbols` (futures) and as the backup for any E*TRADE symbol that
     did not come back. Return (rows by key, notes, problems). The key of a row is the symbol asked.
-    Backup rows keep `source` = yahoo_quote, so the reader sees which source gave each number."""
+    Backup rows keep `source` = yahoo_quote, so the reader sees which source gave each number.
+    A fund row that fails `quotecheck` is absent (MISSING); `notes["rejected"]` and `problems` hold the reason."""
     rows, problems = {}, []
     notes: dict = {}
+    wanted = {s.upper() for s in etrade_symbols}
+    # a fund is judged against SPY: pull SPY too when the caller did not ask for it, and take it out again
+    extra_market = quotecheck.MARKET not in wanted and bool(wanted & set(quotecheck.GAP_LIMIT))
+    if extra_market:
+        etrade_symbols = [*etrade_symbols, quotecheck.MARKET]
     got, why = etrade_quotes(etrade_symbols, now, max(5.0, min(25.0, ctx.deadline.remaining() - 8)))
     rows.update(got)
     if why:
@@ -307,7 +313,45 @@ def live_quotes(ctx, etrade_symbols: list[str], yahoo_symbols: list[str], now: d
         notes["yahooBackupFor"] = [asked[n] for n in asked if n in yrows and asked[n] in backup]
         if replaced:
             notes["yahooNewerFor"] = replaced
+    rejected = _rejected(ctx, rows)
+    if extra_market:
+        rows.pop(quotecheck.MARKET, None)
+        rejected.pop(quotecheck.MARKET, None)
+        if notes.get("yahooBackupFor"):
+            notes["yahooBackupFor"] = [s for s in notes["yahooBackupFor"] if s != quotecheck.MARKET]
+    for key, why in rejected.items():
+        rows.pop(key, None)
+        problems.append(f"quote of {key} not used: {why}")
+    if rejected:
+        notes["rejected"] = rejected
     return rows, notes, problems
+
+
+def check_view(row: dict) -> dict:
+    """A quote row in the shape `quotecheck` reads."""
+    stamp = row.get("asOf")
+    day = datetime.fromisoformat(stamp).astimezone(output.NY).date().isoformat() if stamp else None
+    if row.get("priceBasis") == "extended":
+        basis = "extended"
+    elif row.get("session") == "pre" and row.get("source") == ETRADE:
+        basis = "idle"  # pre-market with no trade yet: its 0% is not a move
+    else:
+        basis = "closed" if row.get("session") == "closed" else "regular"
+    return {"price": row.get("price"), "prev": row.get("previousClose"), "pct": row.get("changePct"), "day": day, "basis": basis}
+
+
+def _rejected(ctx, rows: dict) -> dict[str, str]:
+    """{key: reason} for the rows that fail the sanity check, with the stored daily closes as the second reference."""
+    views = {key: check_view(row) for key, row in rows.items() if row.get("price") is not None}
+    refs = {}
+    cache = getattr(ctx, "cache", None)
+    for key, view in views.items():
+        if cache is None or key not in quotecheck.BANDED:
+            continue
+        stored = cache.load_bars(key)
+        if stored is not None:
+            refs[key] = quotecheck.ref_close(stored.rows, view["day"])
+    return quotecheck.screen(views, refs)
 
 
 def _newer(a: dict, b: dict) -> bool:

@@ -14,7 +14,7 @@ import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from .. import clock, etrade_bridge, output
+from .. import clock, etrade_bridge, output, quotecheck
 from ..core import Context, Result
 from ..errors import DataError, UsageError
 from ..setups import earn, history, loader, rank, rules, store as sstore, universe as uni
@@ -71,6 +71,17 @@ def _parse_news(items: list[str]) -> dict[str, str]:
 
 def _round(v, n=4):
     return None if v is None else round(v, n)
+
+
+def _bad_gauges(all_series: dict, gauges: list[str], target: str) -> dict[str, str]:
+    """{gauge: reason} for the funds whose bar of `target` fails the shared sanity check (`quotecheck`)."""
+    views = {}
+    for sym in gauges:
+        s = all_series.get(sym)
+        i = s.index.get(target) if s else None
+        if i:
+            views[sym] = {"price": s.c[i], "prev": s.c[i - 1], "day": target, "basis": "regular"}
+    return quotecheck.screen(views)
 
 
 def _name_row(sym, s: Series, i, m: Market, flags_here, cal_row, group, fund, source_note="bars") -> dict:
@@ -195,6 +206,10 @@ def _run(args, ctx, t0, now, warnings, ws, asked, news, target, target_d, run_ct
     if spy is None or target not in spy.index:
         conn.close()
         raise DataError(f"SPY has no bar for {target}: the scan needs it (market state, RS63)")
+    rejected = _bad_gauges(all_series, gauges, target)
+    for sym, why in rejected.items():  # a bad gauge is MISSING with the reason; no rank or flag reads it
+        del all_series[sym]
+        warnings.append(f"gauge {sym} not used: {why}")
     funds = {f: all_series[f] for f in gauges if f in all_series}
     stock_syms = [s for s in members if s in all_series and types.get(s, "EQUITY") == "EQUITY"]
     fresh = [s for s in stock_syms if all_series[s].dates[-1] == target]
@@ -381,7 +396,7 @@ def _run(args, ctx, t0, now, warnings, ws, asked, news, target, target_d, run_ct
             rows.append({"symbol": sym, "group": "watchlist", "status": "gauge (fund: no setup flag)", "asOf": s.dates[-1], "close": _round(s.c[-1]),
                          "dayMovePct": _round((s.c[-1] / s.c[-2] - 1) * 100, 2), "setups": []})
         else:
-            why = next((n["reason"] for n in not_scanned if n["symbol"] == sym), "MISSING: no stored bars")
+            why = rejected.get(sym) or next((n["reason"] for n in not_scanned if n["symbol"] == sym), "MISSING: no stored bars")
             rows.append({"symbol": sym, "group": "watchlist", "status": "MISSING", "reason": why, "setups": []})
     for sym in held:
         if sym not in watch_all and sym in uni_series:

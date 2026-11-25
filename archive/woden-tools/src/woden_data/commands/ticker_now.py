@@ -469,6 +469,8 @@ def run(args, ctx: Context) -> Result:
         "position": position_block(workspace, symbol, row, now),
         "reportDate": report_block(ctx, row, now, symbol),
     }
+    if symbol in (notes.get("rejected") or {}):
+        blocks["quote"]["reason"] = notes["rejected"][symbol]
     if args.options:
         blocks["options"] = options_block(symbol, price, args, now, ctx.deadline.remaining())
     if blocks["quote"]["status"] != "ok":

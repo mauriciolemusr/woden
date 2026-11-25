@@ -2,6 +2,13 @@
 
 Before a Woden message goes out, compare each price and day % in it with a fresh E*TRADE pull.
 - A stale number is replaced with the live number. The replaced spot gets the mark "(live)".
+- `Company (TICKER)` means the ticker in the parentheses. A letter inside `S&P` is never a ticker (fix M3, 11/25).
+- A quote that fails the sanity check (`quotecheck`), or a live price more than 15% from the written price, is not
+  used. A % with no price that is more than 5 points from the live % is not used either. The written text stays, and
+  the log names the symbol and the reason.
+- A quote with price = prior close and 0.0% is not used. E*TRADE sends such rows overnight with the close of the
+  session before (11/25 01:33 CT: SPY 722.29 +0.0% stamped 11/24 15:00; the 11/24 close was 718.78).
+- After the close, a number that equals the regular session close is right: the after-hours price does not replace it.
 - When the text and the tape disagree (text says "selling", SPY is up; or the reverse) a code line
   "SPY UP 4.7% today at $722.29 (live, 07:58 CT)" is added under the status line.
 - The message always goes out. Any failure here (no quotes, bad text, an error) returns the text unchanged.
@@ -22,10 +29,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import quotecheck
+
 DEFAULT_ETRADE_EXE = "C:/Users/you/Documents/dev/code/woden-tools/.venv/Scripts/woden-etrade.exe"
 BATCH = 25  # symbols per `woden-etrade quotes` call (25 until L1 raises it to 50)
 PRICE_TOL = 0.005  # a price within 0.5% of the live price is fresh
 PCT_TOL = 0.3  # a day % within 0.3 points of the live % is fresh
+# A message is minutes old when it is sent. A live price this far from the written one is another instrument (11/24:
+# "P" $92.18 replaced "RSP" $214.41, 57% away), so it is not used.
+MAX_PRICE_JUMP = 0.15
+MAX_PCT_JUMP = 5.0  # the same rule for a % written with no price, in points
 TAPE_MIN = 1.0  # the tape line needs a SPY move of at least this many %
 MARK = "(live)"
 BARE_PRICE_OK = {"VIX"}  # only an index level may be written without "$"
@@ -36,12 +49,18 @@ MAX_PRIOR_GAP_DAYS = 4  # prior close must be the last session: 1 day, 3 over a 
 # not tickers (words, zones, data names)
 NOT_SYMBOLS = {"CT", "ET", "EST", "EDT", "AM", "PM", "GDP", "PCE", "CPI", "PPI", "FOMC", "NFP", "EPS", "ATR", "RSI",
                "IV", "OI", "DTE", "USD", "ETF", "IPO", "CEO", "CFO", "SEC", "FED", "ADR", "YTD", "BMO", "AMC", "PUT",
-               "PUTS", "CALL", "CALLS", "NO", "NOW", "ARMED", "BLIND", "MACD", "SMA", "EMA", "MA", "VS", "OK"}
+               "PUTS", "CALL", "CALLS", "NO", "NOW", "ARMED", "BLIND", "MACD", "SMA", "EMA", "MA", "VS", "OK",
+               "AI", "US", "EU", "UK", "EV"}
+TICKER_IN_PARENS = re.compile(r"[A-Z]{1,5}(?:\.[A-Z])?")
 
-# `SYM (Name) [label] [$price] [·] [**+x.x%**]`: the ticker must touch its price or its % (after name and label)
+# `Company (TICKER)` or `TICKER (Name)`, then `[label] [$price] [·] [**+x.x%**]`: the price or the % must touch the
+# ticker or its closing parenthesis. `&` joins words: "S&P" holds no ticker "S" or "P".
 CLAIM = re.compile(
-    r"""(?<![\w$.\-])(?P<sym>[A-Z]{1,5})\b
-        (?:\s*\((?P<name>[^)]{0,60})\))?
+    r"""(?:
+            \(\s*(?P<psym>[A-Z]{1,5}(?:\.[A-Z])?)\s*\)
+          | (?<![\w$.\-&])(?P<sym>[A-Z]{1,5})(?![\w&])
+            (?:\s*\((?P<name>[^)]{0,60})\))?
+        )
         (?P<label>\s+(?:pre-?market|premarket|after-?hours|futures|now|last)\b)?
         \s*
         (?:(?P<price>\$\s?\d[\d,]*(?:\.\d+)?|(?<=\s)\d[\d,]*\.\d+(?!\s?%))(?![\d/]))?
@@ -51,6 +70,8 @@ CLAIM = re.compile(
 REF_COST = re.compile(r"\s*(?:vs\.?|versus|since|of)\s+(?:cost|your|entry|account|11/)", re.I)
 PROSE_PCT = re.compile(r"\s+(?:under|over|above|below|from|off|away|of|higher|lower|more|less)\b", re.I)
 BID_ASK_NEXT = re.compile(r"\s*/")
+# a price followed by one of these words is a strike, a target or a level, not today's price
+NOT_A_QUOTE_NEXT = re.compile(r"\s*(?:strike|calls?|puts?|target|cost|entry|stop|support|resistance)\b", re.I)
 
 # a past-tense frame ("after the selling", "since the selloff") is not a claim about today
 _PAST = r"(?<!after the )(?<!after )(?<!following the )(?<!since the )(?<!end of the )(?<!from the )"
@@ -103,6 +124,7 @@ class Result:
     checked: int = 0  # claims compared with a live number
     fresh: int = 0  # claims that were already right
     missing: list[str] = field(default_factory=list)  # symbols with no live quote
+    rejected: dict = field(default_factory=dict)  # {symbol: why its live quote was not used}; also listed in `missing`
     tape_line: str | None = None
     symbols: list[str] = field(default_factory=list)
     seconds: float = 0.0
@@ -134,7 +156,10 @@ def find_claims(text: str) -> list[Claim]:
         if n == 0 or not raw.strip():
             continue
         for m in CLAIM.finditer(raw):
-            sym = m.group("sym")
+            sym = m.group("psym") or m.group("sym")
+            name = (m.group("name") or "").strip()
+            if TICKER_IN_PARENS.fullmatch(name) and name not in NOT_SYMBOLS:
+                sym = name  # "MKS (MKSI)": the first word is the company, the ticker is in the parentheses
             if sym in NOT_SYMBOLS:
                 continue
             price_m, pct_m = m.group("price"), m.group("pct")
@@ -146,6 +171,8 @@ def find_claims(text: str) -> list[Claim]:
                 continue
             if price_m and BID_ASK_NEXT.match(raw, m.end("price")):
                 continue  # "bid/ask $26.66/$26.68"
+            if price_m and NOT_A_QUOTE_NEXT.match(raw, m.end("price")):
+                continue  # "(GME) $30 calls", "$33 target"
             claim = Claim(sym=sym, line=n, start=m.start(), label=(m.group("label") or "").strip().lower())
             if m.group("label"):
                 claim.label_span = (m.start("label"), m.end("label"))
@@ -182,8 +209,13 @@ def parse_quote(item: dict) -> dict | None:
     prev = all_.get("previousClose")
     if not isinstance(pct, (int, float)) and isinstance(prev, (int, float)) and prev:
         pct = (price / prev - 1) * 100
-    return {"price": float(price), "pct": float(pct) if isinstance(pct, (int, float)) else None,
-            "prev": prev, "time": t, "session": session, "status": status, "source": "E*TRADE quotes"}
+    out = {"price": float(price), "pct": float(pct) if isinstance(pct, (int, float)) else None,
+           "prev": prev, "time": t, "session": session, "status": status, "source": "E*TRADE quotes"}
+    last, last_pct = all_.get("lastTrade"), all_.get("changeClosePercentage")
+    if session == "extended" and isinstance(t, (int, float)) and isinstance(last, (int, float)) and last > 0 \
+            and datetime.fromtimestamp(t, _now_ct().tzinfo).hour >= 15:  # after the close, not pre-market
+        out["close"] = {"price": float(last), "pct": float(last_pct) if isinstance(last_pct, (int, float)) else None}
+    return out
 
 
 def fetch_quotes(symbols: list[str], timeout: float = 25.0, exe: str | None = None) -> tuple[dict, str]:
@@ -214,7 +246,9 @@ def fetch_quotes(symbols: list[str], timeout: float = 25.0, exe: str | None = No
         except (OSError, ValueError) as exc:
             note = f"quote pull failed ({type(exc).__name__})"
             continue
-        if not data.get("ok"):
+        # `partial_data` = some symbol is unknown. The other quotes are good and are used (11/24 18:00: one unknown
+        # name dropped the whole pull, so no number was checked).
+        if not data.get("ok") and data.get("error") != "partial_data":
             note = f"quote pull refused: {str(data.get('error') or 'error')[:60]}"
             continue
         for item in (data.get("data") or {}).get("quotes") or []:
@@ -225,6 +259,26 @@ def fetch_quotes(symbols: list[str], timeout: float = 25.0, exe: str | None = No
 
 
 # --- the fix ----------------------------------------------------------------------------------------------------
+
+def _check_view(q: dict) -> dict:
+    """A parsed quote in the shape `quotecheck` reads."""
+    t = q.get("time")
+    day = datetime.fromtimestamp(t, _now_ct().tzinfo).date().isoformat() if isinstance(t, (int, float)) else None
+    return {"price": q.get("price"), "prev": q.get("prev"), "pct": q.get("pct"), "day": day,
+            "basis": "extended" if q.get("session") == "extended" else "regular"}
+
+
+def _rolled(q: dict) -> bool:
+    """True when the quote carries no day move at all: price = prior close and 0.0%."""
+    return q.get("pct") == 0 and q.get("prev") == q.get("price")
+
+
+def _matches_close(c: Claim, close: dict) -> bool:
+    """True when every number of the claim equals the regular session close."""
+    if c.price is not None and abs(c.price[2] / close["price"] - 1) > PRICE_TOL:
+        return False
+    return c.pct is None or (close.get("pct") is not None and abs(c.pct[2] - close["pct"]) <= PCT_TOL)
+
 
 def _fmt_price(value: float, raw: str) -> str:
     dollar = "$" if raw.lstrip().startswith("$") else ""
@@ -345,13 +399,32 @@ def fix_text(text: str, quotes: dict[str, dict] | None = None, fetch=None, now: 
         edits: dict[int, list[tuple[int, int, str]]] = {}
         marked: set[tuple[int, int]] = set()
         priors: dict[str, dict | None] = res.priors
+        bad = quotecheck.screen({s: _check_view(q) for s, q in quotes.items()})
         for c in claims:
             q = quotes.get(c.sym)
-            if not q:
+            why = bad.get(c.sym)
+            at_close = bool(q and q.get("close") and _matches_close(c, q["close"]))
+            if q and not why and not at_close and c.price is not None and c.sym not in BARE_PRICE_OK \
+                    and abs(q["price"] / c.price[2] - 1) > MAX_PRICE_JUMP:
+                why = (f"bad quote: live ${q['price']:,.2f} is {abs(q['price'] / c.price[2] - 1) * 100:.0f}% from the "
+                       f"written {c.price[3].strip()} (limit {MAX_PRICE_JUMP:.0%})")
+            pct_only = c.price is None and c.pct is not None and c.sym not in PCT_FROM_BARS
+            if q and not why and not at_close and pct_only and q.get("pct") is not None \
+                    and abs(q["pct"] - c.pct[2]) > MAX_PCT_JUMP:
+                why = (f"bad quote: live {q['pct']:+.1f}% is {abs(q['pct'] - c.pct[2]):.1f} points from the written "
+                       f"{c.pct[3].strip('*')} (limit {MAX_PCT_JUMP:g})")
+            if q and not why and not at_close and _rolled(q):
+                why = f"bad quote: no day move (price {q['price']:,.2f} = prior close, 0.0%), a rolled-over row"
+            if why:
+                res.rejected[c.sym] = why
+            if not q or why:
                 if c.sym not in res.missing:
                     res.missing.append(c.sym)
                 continue
             res.checked += 1
+            if at_close:
+                res.fresh += 1
+                continue
             last_end = None
             changed = False
             if c.price is not None:
@@ -400,7 +473,10 @@ def fix_text(text: str, quotes: dict[str, dict] | None = None, fetch=None, now: 
                 line = line[:s] + new + tail + line[e:]
             lines[n] = line
         new_text = "\n".join(lines)
-        spy = quotes.get("SPY")
+        if res.rejected:
+            shown = "; ".join(f"{s} not used: {why}" for s, why in sorted(res.rejected.items()))
+            res.note = f"{res.note}; {shown}" if res.note else shown
+        spy = None if "SPY" in bad else quotes.get("SPY")
         if spy and spy.get("pct") is not None and disagrees(new_text, spy["pct"]):
             when = (now or _now_ct()).strftime("%H:%M CT")
             word = tape_word(spy["pct"])
@@ -434,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
     res = fix_text(text, quotes=quotes)
     if args.json:
         print(json.dumps({"changed": res.changed, "checked": res.checked, "fresh": res.fresh, "missing": res.missing,
+                          "rejected": res.rejected,
                           "fixes": [f.__dict__ for f in res.fixes], "tape_line": res.tape_line,
                           "symbols": res.symbols, "seconds": res.seconds, "note": res.note,
                           "text": res.text}, ensure_ascii=False))

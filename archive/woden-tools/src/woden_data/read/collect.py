@@ -7,7 +7,7 @@ One seam: `gather(ctx)` returns the blocks. When L2 merges, replace the body of 
 from argparse import Namespace
 from datetime import date, datetime, timedelta
 
-from .. import bardata, output
+from .. import bardata, output, quotecheck
 from ..core import Context
 from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
 from ..sources import finviz_breadth
@@ -35,7 +35,17 @@ def _quotes(ctx: Context, symbols: list[str], warnings: list, missing: list) -> 
     got = quote.run(Namespace(symbols=symbols, symbols_file=None, force_fallback=False), ctx)
     warnings.extend(f"quote: {w}" for w in got.warnings)
     missing.extend({"item": f"quote {m['symbol']}", "reason": m["reason"], "source": m.get("source")} for m in got.missing)
-    return {r["symbol"]: r for r in got.data["rows"]}
+    rows = {r["symbol"]: r for r in got.data["rows"]}
+    views = {}
+    for sym, row in rows.items():
+        day = session_day(row)
+        views[sym] = {"price": row.get("price"), "prev": row.get("previousClose"), "pct": row.get("changePct"),
+                      "day": day.isoformat() if day else None, "basis": "regular"}
+    for sym, why in quotecheck.screen(views).items():  # a bad quote is MISSING with the reason
+        del rows[sym]
+        missing.append({"item": f"quote {sym}", "reason": why})
+        warnings.append(f"quote of {sym} not used: {why}")
+    return rows
 
 
 def _bars(ctx: Context, symbol: str, warnings: list) -> list[dict]:
