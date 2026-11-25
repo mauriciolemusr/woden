@@ -11,6 +11,7 @@ stops Playwright, then kills any child process that is still alive.
 
 import re
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -363,17 +364,50 @@ class PlaywrightDriver:
             clock.sleep(WINDOW_POLL_SECONDS)
             waited += WINDOW_POLL_SECONDS
 
-    def click_send_code(self) -> bool:
-        """Click "Send code" (never "Resend code": the table anchors the name). False if none."""
+    def click_send_code(self, before_click: Callable[[], None] | None = None) -> bool:
+        """Click "Send code" (never "Resend code": the table anchors the name). False if none.
+        `before_click` runs between the find and the click; if it raises, there is no click."""
         button = self._visible("send_code")
         if button is None:
             return False
+        if before_click is not None:
+            before_click()
         button.click()
         self._wait_load()
         return True
 
     def code_field_visible(self) -> bool:
         return self._visible("twofa_code") is not None
+
+    # ---- the SMS code from a file (see login.py). None of these clicks "Resend code" ----
+
+    def type_sms_code(self, code: str) -> bool:
+        """Real key events into the code field. No click: the keys focus the field."""
+        field = self._visible("twofa_code")
+        if field is None:
+            return False
+        field.press("Control+A")
+        field.press("Delete")
+        self._type_text(field, code)
+        return True
+
+    def keep_device_saved(self) -> bool:
+        """Check "Yes, save this device" if it is not checked. False if there is no such choice."""
+        choice = self._visible("save_device_yes")
+        if choice is None:
+            return False
+        if not choice.is_checked():
+            choice.check()
+        return True
+
+    def submit_sms_code(self) -> bool:
+        self._pause()  # a short pause before the click
+        button = self._visible("twofa_submit")
+        if button is None:
+            return False
+        button.click()
+        self._wait_load()
+        return True
 
     def busy(self) -> bool:
         """The log on form is still shown AND (the submit control is disabled or busy, or a

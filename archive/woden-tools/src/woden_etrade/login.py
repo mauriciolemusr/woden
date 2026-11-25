@@ -12,6 +12,7 @@ NOTE: this lane had no live E*TRADE run. Every selector and URL below is a
 first guess from notes 14 and 22. If a live run fails, fix the table here.
 """
 
+import atexit
 import re
 import sys
 from urllib.parse import urlsplit
@@ -21,7 +22,7 @@ from typing import Protocol
 
 import keyring
 
-from . import api, clock, config, dpapi_store, oauth, secrets, tokens
+from . import api, clock, config, dpapi_store, oauth, secrets, sms_code, tokens
 from .deadline import Deadline
 from .errors import (
     ApiError,
@@ -80,11 +81,24 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("css", "button:text-is('Send code'), input[type='submit'][value='Send code' i]"),
         ("css", "input[type='button'][value='Send code' i]"),
     ],
-    # The field for the SMS code (page B). Used only to know that the page can show a typed code.
+    # The field for the SMS code (page B). It marks a page that can show a typed code. With a code
+    # file (see sms_code.py) the tool also types into it.
     "twofa_code": [
         ("css", "input[name*='otp' i], input[name*='securityCode' i], input[name*='passcode' i]"),
         ("label", r"verification code"),
         ("css", "input[placeholder*='6-digit' i]"),
+    ],
+    # UNPROVEN: first guesses from the page text ("Submit", "Yes, save this device"). No live run
+    # has used these two rows. The tool uses them only with a code file. Fix them here.
+    "twofa_submit": [
+        ("role:button", r"^submit$"),
+        ("css", "input[type='submit'][value='Submit' i], input[type='button'][value='Submit' i]"),
+        ("css", "button:text-is('Submit')"),
+    ],
+    "save_device_yes": [
+        ("label", r"yes,? save this device"),
+        ("role:radio", r"yes,? save this device"),
+        ("css", "input[type='radio'][name*='save' i][value^='y' i]"),
     ],
     "accept": [
         ("role:button", r"^accept$"),
@@ -171,6 +185,27 @@ TWOFA_HEADLESS = (
 )
 MAX_SEND_CODE_POLLS = 6  # the tool looks for "Send code" on this many 2FA polls (3 s), then stops
 SHOT_SKIPPED_CODE = "skipped (2FA code page)"
+# The SMS code from a file (an unattended run with WODEN_ETRADE_SMS_CODE_FILE). Every reason of
+# this path starts with "2FA": token_watch then stops all retries, so no second SMS is sent.
+SMS_CODE_MARGIN_SECONDS = 30.0  # stop the wait for the file this long before the deadline
+SMS_SEND_MIN_SECONDS = 90.0  # click "Send code" only with this much time left: else the SMS is wasted
+MAX_CODE_FIELD_POLLS = 6  # the code field can show late: look this many times (3 s)
+MAX_CODE_PAGE_POLLS = 30  # 2FA polls after the submit (15 s): then the code was not taken
+TWOFA_NO_TIME = (
+    f"2FA: the run started too late: less than {SMS_SEND_MIN_SECONDS:g} s left before the deadline; "
+    "no code sent"
+)
+TWOFA_STALE_FILE = "2FA: cannot delete the old SMS code file; no code sent"
+TWOFA_NO_BUTTON = "2FA: 'Send code' button not found (page changed?); no code sent"
+TWOFA_NO_CODE = "2FA: no SMS code arrived in the code file before the deadline"
+TWOFA_FILE_ERROR = "2FA: the SMS code file cannot be read or deleted"
+TWOFA_NO_FIELD = "2FA: SMS code field not found (page changed?)"
+TWOFA_NO_SUBMIT = "2FA: 'Submit' button not found on the code page (page changed?)"
+TWOFA_STILL_SHOWN = (
+    f"2FA: the code page is still shown {MAX_CODE_PAGE_POLLS * POLL_SECONDS:g} s after the code "
+    "submit (code refused or page changed); no second try"
+)
+SAVE_DEVICE_NOT_FOUND = "the 'save this device' choice was not found: E*TRADE's own choice was left"
 ASSIST_HINT = "assist: log on by hand in the browser window; do not close it"
 ASSIST_CLOSED = "assist: the browser window was closed"
 VERIFIER_POLLS = 4  # human-clicked Accept: the same verifier on this many polls in a row (2 s)
@@ -221,9 +256,19 @@ class PageDriver(Protocol):
     def window_visible(self) -> bool:
         """Headed only: show the browser window and say if it is visible on the desktop."""
 
-    def click_send_code(self) -> bool:
+    def click_send_code(self, before_click: Callable[[], None] | None = None) -> bool:
         """Click the "Send code" button of the 2FA page. False if there is none. Never clicks
-        "Resend code". The flow calls it one time at most in a run."""
+        "Resend code". The flow calls it one time at most in a run. `before_click` runs after
+        the button is found and before the click; if it raises, there is no click."""
+
+    def type_sms_code(self, code: str) -> bool:
+        """Code file only. Type the code with real key events. False if there is no code field."""
+
+    def keep_device_saved(self) -> bool:
+        """Code file only. Make "save this device" yes (leave a yes). False if not found."""
+
+    def submit_sms_code(self) -> bool:
+        """Code file only. Click Submit of the code page one time. False if there is none."""
 
     def code_field_visible(self) -> bool:
         """True if the 2FA page shows the field for the SMS code (a typed code can show)."""
@@ -332,6 +377,8 @@ class Trace:
         self.counts: dict[str, dict[str, list[int]]] = {}  # assist: "login" / "accept" -> counts
         self.busy_seconds = 0.0  # time the page was busy after the submit
         self.code_page = False  # the SMS code page is (or was) shown: no screenshot of it
+        self.sms_run = False  # code file only: the run met 2FA, so no failure may be retried
+        self.warnings: list[str] = []  # warnings of the flow, for the result
         self.failed = False  # the run failed (set before the debug note is saved)
         self.structure: list[str] = []  # note lines: the page shape after Accept, no content
 
@@ -460,6 +507,80 @@ def _fail_on_deadline(timeout: float, waiting_2fa: bool) -> LoginFailed:
     return LoginFailed(f"timeout after {timeout:g} s")
 
 
+class _SmsCodeStep:
+    """The second factor of one unattended run with a code file: at most one "Send code" click,
+    one code and one submit. The code goes only to the driver: no trace, reason or file holds it.
+    The send log (see sms_code.py) allows at most 2 clicks in 24 hours, across runs."""
+
+    def __init__(self, driver: PageDriver, code_file: Path, deadline: Deadline, trace: Trace) -> None:
+        self.driver, self.code_file, self.deadline, self.trace = driver, code_file, deadline, trace
+        self.submitted = False
+        self.polls = 0  # before the submit: no button found; after it: a 2FA page still shows
+
+    def on_twofa_page(self) -> bool:
+        """One poll of a 2FA page. True on the poll that submitted the code."""
+        self.trace.sms_run = True
+        if self.submitted:  # the same page or a second 2FA page: wait a little, never try again
+            self.polls += 1
+            if self.polls > MAX_CODE_PAGE_POLLS:
+                raise LoginFailed(TWOFA_STILL_SHOWN)
+            return False
+        if self.deadline.remaining() < SMS_SEND_MIN_SECONDS:
+            raise LoginFailed(TWOFA_NO_TIME)
+        try:
+            sms_code.discard(self.code_file)  # a file from before the SMS cannot hold its code
+        except OSError:
+            raise LoginFailed(TWOFA_STALE_FILE) from None
+        if not self.driver.click_send_code(before_click=self._log_send):
+            self.polls += 1
+            if self.polls >= MAX_SEND_CODE_POLLS:
+                raise LoginFailed(TWOFA_NO_BUTTON)
+            return False
+        self.trace.code_page = True  # no more screenshots
+        self.trace.step("send_code_clicked")
+        self._enter(self._wait())
+        self.submitted, self.polls = True, 0
+        return True
+
+    def _log_send(self) -> None:
+        """The button is there and the click is next: the log gets the send first."""
+        try:
+            sms_code.record_send(sms_code.send_log_path())
+        except sms_code.SendLogError as error:
+            raise LoginFailed(f"2FA: {error}; no code sent") from None
+
+    def _wait(self) -> str:
+        """The code from the file. A bad file fails at once: there is no second read."""
+        self.trace.step("sms_code_wait")
+        while self.deadline.remaining() > SMS_CODE_MARGIN_SECONDS:
+            try:
+                code = sms_code.take(self.code_file)
+            except sms_code.SmsCodeError as error:
+                raise LoginFailed(f"2FA: {error}") from None
+            except OSError:
+                raise LoginFailed(TWOFA_FILE_ERROR) from None
+            if code is not None:
+                secrets.register(code)  # `scrub` removes it from any later text
+                return code
+            self.deadline.sleep(POLL_SECONDS)
+        raise LoginFailed(TWOFA_NO_CODE)
+
+    def _enter(self, code: str) -> None:
+        for _ in range(MAX_CODE_FIELD_POLLS):
+            if self.driver.type_sms_code(code):
+                break
+            self.deadline.sleep(POLL_SECONDS)
+        else:
+            raise LoginFailed(TWOFA_NO_FIELD)
+        self.trace.step("sms_code_typed")
+        if not self.driver.keep_device_saved():
+            self.trace.step("save_device_not_found")
+            self.trace.warnings.append(SAVE_DEVICE_NOT_FOUND)
+        if not self.driver.submit_sms_code():
+            raise LoginFailed(TWOFA_NO_SUBMIT)
+        self.trace.step("sms_code_submitted")
+
+
 def run_flow(
     driver: PageDriver,
     authorize_url: str,
@@ -470,11 +591,14 @@ def run_flow(
     deadline: Deadline,
     trace: Trace | None = None,
     debug_folder: Path | None = None,
+    code_file: Path | None = None,
 ) -> str:
     """Drive the page from the authorize URL to the verifier. Return the verifier.
 
-    The tool never types the SMS code and never clicks Submit on the code page. In a
-    headed run it clicks "Send code" one time; the human does the rest.
+    Without `code_file` the tool never types the SMS code and never clicks Submit on the code
+    page: an unattended run fails at the 2FA page; a headed run clicks "Send code" one time and
+    the human does the rest. With `code_file` an unattended run does the 2FA step itself, one
+    time (see `_SmsCodeStep`). A headed run ignores `code_file`.
     The credential is typed and submitted at most one time. A login error counts
     only after the submit, and only when it shows on 2 polls in a row. If an error
     candidate was visible before the submit (static text), it never counts that way:
@@ -493,6 +617,7 @@ def run_flow(
     twofa_polls = 0
     submit_at = last_poll = 0.0
     busy_total = 0.0
+    sms = None if headed or code_file is None else _SmsCodeStep(driver, code_file, deadline, trace)
     _first_open(driver, authorize_url, trace)
     while True:
         try:
@@ -506,8 +631,8 @@ def run_flow(
         last_poll, was_busy = now, False
         state = driver.state()
         trace.seen(state)
-        waiting_2fa = state == TWOFA
-        if waiting_2fa and not trace.code_page and driver.code_field_visible():
+        waiting_2fa = state == TWOFA and sms is None  # picks the timeout reason of a headed run
+        if state == TWOFA and not trace.code_page and driver.code_field_visible():
             trace.code_page = True  # a typed code can show: no more screenshots
         if state == VERIFIER and not accepted:
             state = UNKNOWN  # a text field on an earlier page can look like a verifier
@@ -552,6 +677,10 @@ def run_flow(
                     raise LoginFailed("E*TRADE rejected the username or password")
                 if relogin > MAX_RELOGIN_POLLS:
                     raise LoginFailed(FORM_STILL_SHOWN)
+        elif state == TWOFA and sms is not None:
+            trace.step("twofa_seen")
+            if sms.on_twofa_page():
+                unknown = 0  # the pages after the code get their own wait
         elif state == TWOFA:
             trace.step("twofa_seen")
             if not headed:
@@ -690,6 +819,10 @@ def run_assist_flow(
 
 _DPAPI_WEB_USER = "ETRADE_WEB_USERNAME"
 _DPAPI_WEB_PASS = "ETRADE_WEB_PASSWORD"
+WEB_MIRROR_FAILED = (
+    "warning: the web credential was not copied to the encrypted store file: "
+    "a run without the Credential Manager may use an old copy or find none"
+)
 
 
 def web_credential() -> tuple[str, str]:
@@ -703,8 +836,13 @@ def web_credential() -> tuple[str, str]:
     if username and password:
         # Mirror into the same-user DPAPI fallback (see dpapi_store.py) so a
         # headless cron subprocess without window-station access still works.
-        dpapi_store.set_value(_DPAPI_WEB_USER, username)
-        dpapi_store.set_value(_DPAPI_WEB_PASS, password)
+        try:
+            dpapi_store.set_value(_DPAPI_WEB_USER, username)
+            dpapi_store.set_value(_DPAPI_WEB_PASS, password)
+        except dpapi_store.SecretStoreError as error:
+            # A mirror only: this run has both values. The reason holds no value.
+            sys.stderr.write(f"{WEB_MIRROR_FAILED} ({error.reason})\n")
+            sys.stderr.flush()
     else:
         username = dpapi_store.get(_DPAPI_WEB_USER)
         password = dpapi_store.get(_DPAPI_WEB_PASS)
@@ -760,19 +898,43 @@ def run(
     try in hidden mode if the first navigation fails).
     """
     trace = Trace(assist=assist)
+    code_file = None if assist or mode == HEADED else sms_code.code_file_from_env()
     try:
-        return _run(mode, force, browser, debug, deadline, driver_factory, trace, assist)
+        return _run(mode, force, browser, debug, deadline, driver_factory, trace, assist, code_file)
     except DeadlineExceeded:
         failure = LoginFailed(f"timeout after {deadline.seconds:g} s")
     except LoginFailed as error:
         failure = error
+    except Exception as error:
+        if not trace.sms_run:
+            raise
+        reason = error.reason if isinstance(error, ETradeError) else f"unexpected {type(error).__name__}"
+        failure = LoginFailed(reason)
+    finally:
+        if code_file is not None:  # also after a failure, and a code that came after the wait ended
+            _remove_code_file(code_file)
+            atexit.register(_remove_code_file, code_file)  # one more try when the process ends
+    if trace.sms_run and not failure.reason.startswith("2FA"):
+        failure = LoginFailed(f"2FA: {failure.reason}")  # token_watch must not retry: no second SMS
     failure.extra["steps"] = list(trace.steps)  # a failure without --debug still says how far it went
     if trace.modes:
         failure.extra["modes"] = list(trace.modes)  # one entry per browser start
     raise failure from None
 
 
-def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist) -> api.Result:
+def _remove_code_file(path: Path) -> None:
+    """Never raises. A file that stays is tried again: at process exit, and at the next run."""
+    try:
+        sms_code.discard(path)
+    except OSError:
+        pass
+
+
+def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist, code_file) -> api.Result:
+    if code_file is not None:
+        # A file from before this run holds a stale code. If it stays, it is tried again before
+        # "Send code": no code is sent while the file stays.
+        _remove_code_file(code_file)
     if not force:
         renewed = _renew_first(deadline)
         if renewed is not None:
@@ -790,7 +952,9 @@ def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist) -
         for index, run_mode in enumerate(modes):
             driver = _start(driver_factory, browser, run_mode, deadline, trace)
             try:
-                verifier = _drive(driver, run_mode, url, username, password, debug, deadline, trace, assist)
+                verifier = _drive(
+                    driver, run_mode, url, username, password, debug, deadline, trace, assist, code_file
+                )
                 break
             except NavigationFailed as failed:
                 logout = False  # the page never opened: no web session to end
@@ -809,7 +973,8 @@ def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist) -
     finally:
         warnings = _cleanup(driver, logout=logout)
     # The token is stored. A web logout failure is only a warning.
-    return _result("assist" if assist else "browser", token, warnings, trace.modes[-1])
+    method = "assist" if assist else "browser"
+    return _result(method, token, trace.warnings + warnings, trace.modes[-1])
 
 
 def _start(driver_factory, browser: str, run_mode: str, deadline: Deadline, trace: Trace) -> PageDriver:
@@ -824,7 +989,7 @@ def _start(driver_factory, browser: str, run_mode: str, deadline: Deadline, trac
     return driver
 
 
-def _drive(driver, run_mode, url, username, password, debug, deadline, trace, assist) -> str:
+def _drive(driver, run_mode, url, username, password, debug, deadline, trace, assist, code_file) -> str:
     """One browser try: the window check (headed), then the flow. Return the verifier."""
     headed = run_mode == HEADED
     try:
@@ -844,6 +1009,7 @@ def _drive(driver, run_mode, url, username, password, debug, deadline, trace, as
             deadline=deadline,
             trace=trace,
             debug_folder=_debug_folder() if debug else None,
+            code_file=code_file,
         )
     except ETradeError:
         trace.failed = True

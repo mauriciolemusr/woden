@@ -42,6 +42,34 @@ The web login for `login` is a Windows generic credential, not a keyring passwor
 - The tool never prints or logs a key, token, secret, verifier, `Authorization` header or signed URL.
 - Error output holds fixed words plus the E*TRADE error code. It never holds a response body.
 
+## Secrets on the server
+
+A server with nobody logged in can encrypt only inside a scheduled task with a stored Windows password. An SSH session cannot. The values go there through a named pipe:
+
+1. Server, one time: a task `Woden-SecretPut` (stored password, no trigger) with the action `<venv>\Scripts\python.exe -I -m woden_etrade.cli secrets serve`.
+2. This PC: `woden-etrade secrets push --start-task Woden-SecretPut` reads the 4 values, then starts `ssh` and writes all lines at once.
+3. Server, SSH session: `secrets relay` reads stdin to the end and starts the task.
+4. Server, task: `secrets serve` owns `\\.\pipe\woden-etrade-secrets` (current user only, one client, no remote client).
+5. It stores each item in the encrypted store file, reads it back, answers with a proof, then exits (no client in 120 s: exit 3).
+6. `push` checks each proof and prints `NAME stored=True|False proof_ok=True|False`. Exit 0 only when all are true.
+
+Rules:
+
+- A value is never on a command line and never printed. Do not write your own script that prints one.
+- Prove the path first with a dummy: `woden-etrade secrets push --test-item TEST_X=dummy --start-task Woden-SecretPut` (reads no real secret). `--dry-run` prints the names only and opens no connection.
+- Allowed names: `ETRADE_CONSUMER_KEY`, `ETRADE_CONSUMER_SECRET`, `ETRADE_WEB_USERNAME`, `ETRADE_WEB_PASSWORD`, `TEST_*`. `ETRADE_ACCESS_TOKEN` only with `--allow-token` on both `push` and the task's `serve`.
+- `woden-etrade secrets check [--names ...]` prints `present=True|False store=dpapi|keyring|none|unreadable`. Exit 0 when all are present and readable. In a server SSH session the store is `unreadable`: run `check` in a stored-password task.
+- A failed write of the encrypted store file is an error (exit 9). `WODEN_ETRADE_DPAPI_FILE` overrides the file path (tests and proofs only).
+- Proof on a PC, no server: `uv run python scripts/proof_secret_pipe.py`.
+
+Trusted browser profile (no SMS code on the server). Edge wraps its cookie key with DPAPI of one user on one machine:
+
+1. Close Edge on both profiles. Copy `var/browser-profile`: `Local State` and, in `Default`, `Network`, `Local Storage`, `Session Storage`, `IndexedDB`, `WebStorage`, `Service Worker`, `Preferences`, `Secure Preferences`.
+2. **Do not start Edge or `login` on the copy before step 3: Edge replaces the key it cannot read and deletes the cookies.**
+3. This PC: `woden-etrade secrets push-browser-key --start-task Woden-SecretPut` -> `EDGE_PROFILE_KEY stored=True proof_ok=True cookies_good=N/N` (`serve --browser-profile <dir>` when the copy is not in `<repo>/var/browser-profile`).
+4. Server, stored-password task: `woden-etrade secrets check-browser-key` -> `key=readable cookies_good=N/N`. App-bound (`v20`) cookies are refused: this method does not work for them.
+5. Proof on a PC with a temp profile and Edge, no server: `uv run python scripts/proof_browser_key.py`.
+
 ## Commands
 
 Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` (hard deadline, default 60).
@@ -238,6 +266,16 @@ uv run woden-etrade login --headed --force
 When the window shows the 2FA step, the tool clicks "Send code". E*TRADE texts a 6-digit code to your phone. Type the code in the window, keep "Yes, save this device", and click Submit. The browser profile in `var/browser-profile/` keeps the "trusted device" state, so later headless runs may skip the prompt. If E*TRADE asks for 2FA every day, headless `login` exits 8 each morning with the 2FA reason. Then the daily login needs a human, or a later design change.
 
 The request token lives 5 minutes. Type the SMS code fast: a 2FA wait longer than that ends with `token exchange failed: E*TRADE rejected the verifier`. Run `login --headed` again.
+
+### SMS code without a window
+
+- **Variable.** `WODEN_ETRADE_SMS_CODE_FILE=<path>` changes one thing in an unattended run (headless, hidden, auto): at the 2FA page the tool does the step itself. Unset, or `--headed` / `--assist`: everything above stays as written. `WODEN_ETRADE_SMS_FIX_TEXT` replaces the fix text of the `token-watch` alert.
+- **Helper.** `echo <code> | python -m woden_etrade.sms_code put --file <path>` reads the 6 digits from stdin (never argv) and writes the file for the current user only. Write it after the SMS arrives: the tool deletes an older file.
+- **Time.** The tool clicks "Send code" only when at least 90 s remain before the deadline. It waits for the file until 30 s before the deadline. Use `--timeout 300`; the request token lives 5 minutes.
+- **Rules.** One "Send code" click, never "Resend", one code, one "Yes, save this device", one "Submit". No second try. The code is never in a trace, log, error, debug file or screenshot. The file is overwritten and deleted when it is read, and removed again at the end of every run and at process exit. A killed process can leave it; the next run deletes it first.
+- **At most 2 SMS in 24 hours.** The tool writes the time into `var/sms-sends.json` and flushes it before the click. With 2 sends in the last 24 hours it clicks nothing: `2FA: SMS limit reached (2 in 24 h); next allowed at <local time>; no code sent`. A damaged or unreadable log, or one that cannot be written, also stops the click. There is no override. `WODEN_ETRADE_SMS_SEND_LOG` is for tests only. The log counts only runs of this path in this checkout: not `--headed`, `--assist` or a click by hand.
+- **Failure.** Every failure after the 2FA page has a reason that starts with `2FA`, so `token-watch` stops all retries. It also stops them after any failed login during which a send was logged (timeout or kill too). Steps: `send_code_clicked`, `sms_code_wait`, `sms_code_typed`, `sms_code_submitted`.
+- **Unproven.** The `twofa_submit` and `save_device_yes` rows of `SELECTORS` are guesses; no live run used them. If the save choice is not found, the tool warns and submits with E*TRADE's own choice.
 
 ### Assist mode (`login --assist`)
 
