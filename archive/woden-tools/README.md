@@ -239,6 +239,15 @@ When the window shows the 2FA step, the tool clicks "Send code". E*TRADE texts a
 
 The request token lives 5 minutes. Type the SMS code fast: a 2FA wait longer than that ends with `token exchange failed: E*TRADE rejected the verifier`. Run `login --headed` again.
 
+### SMS code without a window
+
+- **Variable.** `WODEN_ETRADE_SMS_CODE_FILE=<path>` changes one thing in an unattended run (headless, hidden, auto): at the 2FA page the tool does the step itself. Unset, or `--headed` / `--assist`: everything above stays as written. `WODEN_ETRADE_SMS_FIX_TEXT` replaces the fix text of the `token-watch` alert.
+- **Helper.** `echo <code> | python -m woden_etrade.sms_code put --file <path>` reads the 6 digits from stdin (never argv) and writes the file for the current user only. Write it after the SMS arrives: the tool deletes an older file.
+- **Time.** The tool waits for the file until 30 s before the deadline. Use `--timeout 300`; the request token lives 5 minutes.
+- **Rules.** One "Send code" click, never "Resend", one code, one "Yes, save this device", one "Submit". No second try. The code is never in a trace, log, error, debug file or screenshot. The file is overwritten and deleted when it is read.
+- **Failure.** Every failure after the 2FA page has a reason that starts with `2FA`, so `token-watch` stops all retries. Steps: `send_code_clicked`, `sms_code_wait`, `sms_code_typed`, `sms_code_submitted`.
+- **Unproven.** The `twofa_submit` and `save_device_yes` rows of `SELECTORS` are guesses; no live run used them. If the save choice is not found, the tool warns and submits with E*TRADE's own choice.
+
 ### Assist mode (`login --assist`)
 
 Use it when the automatic log on fails or when you do not want the tool to type your credential.
