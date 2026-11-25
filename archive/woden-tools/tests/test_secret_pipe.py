@@ -220,3 +220,20 @@ def test_test_items_read_no_real_secret_and_bad_input_stops_before_ssh(monkeypat
     with pytest.raises(secret_pipe.ConfigError, match="nothing sent"):
         secret_pipe.push(names=["ETRADE_CONSUMER_KEY"], run=never)
     assert DUMMY not in "".join(capsys.readouterr())
+
+
+def test_push_starts_the_system_ssh_by_full_path(monkeypatch, tmp_path, capsys):
+    assert secret_pipe.SSH == r"C:\Windows\System32\OpenSSH\ssh.exe"
+    assert r"\Users\you\Documents" in secret_pipe.DEFAULT_REMOTE_PYTHON
+    fake, ssh = tmp_path / "ssh.exe", FakeSsh()
+    fake.write_bytes(b"")
+    monkeypatch.setattr(secret_pipe, "SSH", str(fake))
+    monkeypatch.setattr(subprocess, "run", ssh)  # the default `run` of push ends here
+    assert secret_pipe.push(test_items=[f"TEST_A={DUMMY}"]) == 0
+    assert ssh.calls[0][0][:3] == [str(fake), "-o", "BatchMode=yes"]
+
+    monkeypatch.setattr(secret_pipe, "SSH", str(tmp_path / "gone" / "ssh.exe"))
+    assert cli.main(["secrets", "push", "--test-item", f"TEST_A={DUMMY}"]) == config.EXIT_CONFIG
+    out = capsys.readouterr()
+    assert "ssh not found" in out.err and "nothing sent" in out.err and DUMMY not in out.out + out.err
+    assert len(ssh.calls) == 1  # no second start
