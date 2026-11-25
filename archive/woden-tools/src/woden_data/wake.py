@@ -308,12 +308,25 @@ def hermes_command(prompt_file: Path) -> list[str]:
     return [HERMES_EXE, "-p", PROFILE, "chat", "--query-file", str(prompt_file), "--oneshot", "-Q"]
 
 
+# Win32 process creation flags, as numbers because older Pythons lack some of the names.
+_NEW_PROCESS_GROUP = 0x00000200  # the parent's Ctrl+C does not reach the child
+_NO_WINDOW = 0x08000000  # a hidden console that every descendant inherits, so no terminal window opens
+_BREAKAWAY_FROM_JOB = 0x01000000  # the child survives the end of the parent's job
+
+
 def start_hermes(command: list[str]) -> int:
-    """Start the session detached (no wait) and return its pid."""
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    proc = subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags
-    )
+    """Start the session in the background (no wait, no window) and return its pid.
+
+    Never start it without a console: a console program below it then opens a visible one of its own.
+    """
+    windows = os.name == "nt"
+    flags = _NEW_PROCESS_GROUP | _NO_WINDOW if windows else 0
+    breakaway = _BREAKAWAY_FROM_JOB if windows else 0
+    stdio = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        proc = subprocess.Popen(command, creationflags=flags | breakaway, **stdio)
+    except OSError:  # the parent's job forbids breakaway
+        proc = subprocess.Popen(command, creationflags=flags, **stdio)
     return proc.pid
 
 
