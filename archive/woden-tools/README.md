@@ -62,6 +62,14 @@ Rules:
 - A failed write of the encrypted store file is an error (exit 9). `WODEN_ETRADE_DPAPI_FILE` overrides the file path (tests and proofs only).
 - Proof on a PC, no server: `uv run python scripts/proof_secret_pipe.py`.
 
+Trusted browser profile (no SMS code on the server). Edge wraps its cookie key with DPAPI of one user on one machine:
+
+1. Close Edge on both profiles. Copy `var/browser-profile`: `Local State` and, in `Default`, `Network`, `Local Storage`, `Session Storage`, `IndexedDB`, `WebStorage`, `Service Worker`, `Preferences`, `Secure Preferences`.
+2. **Do not start Edge or `login` on the copy before step 3: Edge replaces the key it cannot read and deletes the cookies.**
+3. This PC: `woden-etrade secrets push-browser-key --start-task Woden-SecretPut` -> `EDGE_PROFILE_KEY stored=True proof_ok=True cookies_good=N/N` (`serve --browser-profile <dir>` when the copy is not in `<repo>/var/browser-profile`).
+4. Server, stored-password task: `woden-etrade secrets check-browser-key` -> `key=readable cookies_good=N/N`. App-bound (`v20`) cookies are refused: this method does not work for them.
+5. Proof on a PC with a temp profile and Edge, no server: `uv run python scripts/proof_browser_key.py`.
+
 ## Commands
 
 Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` (hard deadline, default 60).

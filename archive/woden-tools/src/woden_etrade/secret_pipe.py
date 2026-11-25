@@ -14,8 +14,8 @@ Protocol: one JSON object per line, ASCII only.
     last      {"done": true}
 `proof` is the first 16 hex of sha256(nonce + value read back). The nonce is new for every push.
 
-`kind` selects a sink in SINKS. A new kind of item (a binary key as base64 text) is a new
-entry there; the protocol does not change.
+`kind` selects a sink (`_sinks`). Kind "browser_key" is the Edge cookie key as base64 text (see
+`browser_key`); its answer has two more fields, `cookies_checked` and `cookies_good`.
 
 No value ever goes on a command line, into a message or into a log.
 """
@@ -23,6 +23,7 @@ No value ever goes on a command line, into a message or into a log.
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 import hashlib
 import json
@@ -33,11 +34,12 @@ import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
 import keyring
 
-from . import config, dpapi_store, login, secrets
+from . import browser_key, config, dpapi_store, login, secrets
 from .errors import ConfigError, ETradeError, UsageError
 
 PIPE_NAME = r"\\.\pipe\woden-etrade-secrets"
@@ -55,6 +57,9 @@ DEFAULT_REMOTE_PYTHON = r"C:\Users\you\Documents\dev\code\woden-tools\.venv\Scri
 WEB_NAMES = (login._DPAPI_WEB_USER, login._DPAPI_WEB_PASS)
 STATIC_NAMES = (config.KEY_CONSUMER_KEY, config.KEY_CONSUMER_SECRET, *WEB_NAMES)
 TOKEN_NAME = config.KEY_ACCESS_TOKEN
+BROWSER_KIND = "browser_key"
+BROWSER_KEY_NAME = "EDGE_PROFILE_KEY"
+_COUNTS = ("cookies_checked", "cookies_good")
 TEST_NAME = re.compile(r"TEST_[A-Za-z0-9_]{1,60}")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_]{1,80}")
 
@@ -117,6 +122,7 @@ class Sink:
     allowed: Callable[[str, bool], bool]  # (name, allow_token)
     store: Callable[[str, str], None]  # (name, value); raises on a failed write
     read_back: Callable[[str], str | None]  # (name) -> the stored value
+    extra: Callable[[str], dict] | None = None  # (stored value) -> more answer fields, no secret
 
 
 def _secret_allowed(name: str, allow_token: bool) -> bool:
@@ -142,7 +148,43 @@ def _secret_read_back(name: str) -> str | None:
 SINKS: dict[str, Sink] = {"secret": Sink(_secret_allowed, _secret_store, _secret_read_back)}
 
 
-def handle_item(line: bytes, allow_token: bool = False) -> dict:
+def default_profile() -> Path:
+    return config.ROOT / config.LOGIN_PROFILE_DIR
+
+
+def _browser_key_of(value: str) -> bytes:
+    try:
+        key = base64.b64decode(value, validate=True)
+    except ValueError:
+        key = b""
+    if len(key) != browser_key.KEY_BYTES:
+        raise UsageError("the value is not base64 of 32 bytes")
+    return key
+
+
+def _browser_sink(profile: Path) -> Sink:
+    """The cookie key goes into `Local State` of one browser profile, wrapped by this machine."""
+
+    def store(name: str, value: str) -> None:
+        key = _browser_key_of(value)
+        browser_key.refuse_if_in_use(profile)  # first: a running Edge also locks the database
+        browser_key.cookie_sample(profile)  # refuse v20 or no database BEFORE the write
+        browser_key.write_wrapped(profile, browser_key.wrap(key))
+
+    def read_back(name: str) -> str:
+        return base64.b64encode(browser_key.unwrap(browser_key.read_wrapped(profile))).decode("ascii")
+
+    def counts(stored: str) -> dict:
+        return dict(zip(_COUNTS, browser_key.verify_cookies(profile, _browser_key_of(stored))))
+
+    return Sink(lambda name, allow_token: name == BROWSER_KEY_NAME, store, read_back, counts)
+
+
+def _sinks(browser_profile: Path | None) -> dict[str, Sink]:
+    return {**SINKS, BROWSER_KIND: _browser_sink(Path(browser_profile or default_profile()))}
+
+
+def handle_item(line: bytes, allow_token: bool = False, browser_profile: Path | None = None) -> dict:
     """Store one request line and read it back. Never raises; the answer holds no value."""
     request = _parse(line) or {}
     name, kind = request.get("name"), request.get("kind")
@@ -152,7 +194,7 @@ def handle_item(line: bytes, allow_token: bool = False) -> dict:
     if safe_name == "?" or not (isinstance(value, str) and value and isinstance(nonce, str) and nonce):
         answer["error"] = "bad request line"
         return answer
-    sink = SINKS.get(kind) if isinstance(kind, str) else None
+    sink = _sinks(browser_profile).get(kind) if isinstance(kind, str) else None
     if sink is None:
         answer["error"] = "unknown kind"
         return answer
@@ -176,6 +218,14 @@ def handle_item(line: bytes, allow_token: bool = False) -> dict:
     answer["stored"] = stored == value
     if not answer["stored"]:
         answer["error"] = "read back differs"
+        return answer
+    if sink.extra:
+        try:
+            answer.update(sink.extra(stored))
+        except ETradeError as error:
+            answer["error"] = _without(error.reason, [value])
+        except Exception as error:  # the message may hold the value
+            answer["error"] = f"check failed: {type(error).__name__}"
     return answer
 
 
@@ -420,7 +470,12 @@ def connect(name: str, wait: float) -> int:
 # ---- serve, relay, push, check -----------------------------------------
 
 
-def serve(name: str = PIPE_NAME, timeout: float = SERVE_TIMEOUT, allow_token: bool = False) -> int:
+def serve(
+    name: str = PIPE_NAME,
+    timeout: float = SERVE_TIMEOUT,
+    allow_token: bool = False,
+    browser_profile: Path | None = None,
+) -> int:
     """Inside the server task: take one client, store its items, answer, exit."""
     handle = create_server(name)
     try:
@@ -433,7 +488,7 @@ def serve(name: str = PIPE_NAME, timeout: float = SERVE_TIMEOUT, allow_token: bo
         if lines is None:
             _warn("serve: incomplete request: nothing stored")
             return config.EXIT_CONFIG
-        answers = [handle_item(line, allow_token) for line in lines]
+        answers = [handle_item(line, allow_token, browser_profile) for line in lines]
         for answer in answers:
             _say(f"{answer['name']} stored={answer['stored']}" + (f" error={answer['error']}" if answer["error"] else ""))
         try:
@@ -498,6 +553,7 @@ def relay(data: bytes, name: str = PIPE_NAME, start_task: str | None = None, wai
             "proof": _without(str(got.get("proof", "")), values),
             "error": _without(str(got.get("error", "")), values),
         }
+        clean.update({key: got[key] for key in _COUNTS if type(got.get(key)) is int})
         good += clean["stored"]
         _say(_line(clean).decode("ascii").strip())
     return config.EXIT_OK if good == len(items) == len(answers) else config.EXIT_CONFIG
@@ -541,40 +597,15 @@ def _read_values(names: list[str]) -> dict[str, str]:
     return values
 
 
-def push(
-    host: str = DEFAULT_HOST,
-    remote_python: str = DEFAULT_REMOTE_PYTHON,
-    start_task: str | None = None,
-    names: list[str] | None = None,
-    test_items: list[str] | None = None,
-    allow_token: bool = False,
-    dry_run: bool = False,
-    run=subprocess.run,
-) -> int:
-    """On this PC: send the items to the server and check each proof. Prints no value."""
-    if names and test_items:
-        raise UsageError("--names does not go with --test-item")
+def _remote(host: str, remote_python: str, start_task: str | None) -> str:
+    """Check the host name; return the command that ssh runs."""
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", host):
         raise UsageError("--host is not a plain host name")
-    command = remote_command(remote_python, start_task)
-    dummies = _test_items(test_items or [])
-    wanted = list(dummies) if dummies else list(dict.fromkeys(names or STATIC_NAMES))
-    if not all(_secret_allowed(name, allow_token) for name in wanted):
-        allowed = ", ".join(STATIC_NAMES)
-        raise UsageError(f"name not allowed. Allowed: {allowed}, TEST_*; {TOKEN_NAME} needs --allow-token")
-    if dry_run:
-        for name in wanted:
-            _say(name)
-        return config.EXIT_OK
+    return remote_command(remote_python, start_task)
 
-    values = dummies or _read_values(wanted)  # ALL data is ready before ssh starts
-    secrets.register(*values.values())
-    nonces = {name: os.urandom(16).hex() for name in values}
-    payload = b"".join(
-        _line({"name": name, "kind": "secret", "value": value, "nonce": nonces[name]})
-        for name, value in values.items()
-    ) + _line({"done": True})
 
+def _send(host: str, command: str, payload: bytes, values: list[str], run) -> tuple[dict[str, dict], str]:
+    """Run ssh once with all of `payload` on stdin: (answers by name, problem text or "")."""
     answers: dict[str, dict] = {}
     problem = ""
     try:
@@ -596,7 +627,43 @@ def push(
                 answers[got["name"]] = got
         if done.returncode != 0:
             detail = " ".join(done.stderr.decode("utf-8", "replace").split())
-            problem = f"ssh exit {done.returncode}: {_without(detail, values.values())[:400]}"
+            problem = f"ssh exit {done.returncode}: {_without(detail, values)[:400]}"
+    return answers, problem
+
+
+def push(
+    host: str = DEFAULT_HOST,
+    remote_python: str = DEFAULT_REMOTE_PYTHON,
+    start_task: str | None = None,
+    names: list[str] | None = None,
+    test_items: list[str] | None = None,
+    allow_token: bool = False,
+    dry_run: bool = False,
+    run=subprocess.run,
+) -> int:
+    """On this PC: send the items to the server and check each proof. Prints no value."""
+    if names and test_items:
+        raise UsageError("--names does not go with --test-item")
+    command = _remote(host, remote_python, start_task)
+    dummies = _test_items(test_items or [])
+    wanted = list(dummies) if dummies else list(dict.fromkeys(names or STATIC_NAMES))
+    if not all(_secret_allowed(name, allow_token) for name in wanted):
+        allowed = ", ".join(STATIC_NAMES)
+        raise UsageError(f"name not allowed. Allowed: {allowed}, TEST_*; {TOKEN_NAME} needs --allow-token")
+    if dry_run:
+        for name in wanted:
+            _say(name)
+        return config.EXIT_OK
+
+    values = dummies or _read_values(wanted)  # ALL data is ready before ssh starts
+    secrets.register(*values.values())
+    nonces = {name: os.urandom(16).hex() for name in values}
+    payload = b"".join(
+        _line({"name": name, "kind": "secret", "value": value, "nonce": nonces[name]})
+        for name, value in values.items()
+    ) + _line({"done": True})
+
+    answers, problem = _send(host, command, payload, list(values.values()), run)
 
     all_good = True
     for name, value in values.items():
@@ -610,6 +677,56 @@ def push(
     if problem:
         _warn(problem)
     return config.EXIT_OK if all_good and not problem else config.EXIT_CONFIG
+
+
+def push_browser_key(
+    profile: Path | None = None,
+    host: str = DEFAULT_HOST,
+    remote_python: str = DEFAULT_REMOTE_PYTHON,
+    start_task: str | None = None,
+    dry_run: bool = False,
+    run=subprocess.run,
+) -> int:
+    """On this PC: send the cookie key of the profile to the server. The profile is only read.
+
+    Exit 0 only when the key is stored, the proof is right and every checked cookie decrypts.
+    """
+    command = _remote(host, remote_python, start_task)
+    if dry_run:
+        _say(BROWSER_KEY_NAME)
+        return config.EXIT_OK
+    key = browser_key.unwrap(browser_key.read_wrapped(profile or default_profile()))
+    value = base64.b64encode(key).decode("ascii")
+    secrets.register(value)
+    nonce = os.urandom(16).hex()
+    item = {"name": BROWSER_KEY_NAME, "kind": BROWSER_KIND, "value": value, "nonce": nonce}
+    answers, problem = _send(host, command, _line(item) + _line({"done": True}), [value], run)
+
+    got = answers.get(BROWSER_KEY_NAME, {})
+    stored = got.get("stored") is True
+    proof_ok = got.get("proof") == proof_of(nonce, value)
+    checked, good = (got[name] if type(got.get(name)) is int else 0 for name in _COUNTS)
+    _say(f"{BROWSER_KEY_NAME} stored={stored} proof_ok={proof_ok} cookies_good={good}/{checked}")
+    if got.get("error"):
+        _warn(f"{BROWSER_KEY_NAME}: {_without(str(got['error']), [value])}")
+    if problem:
+        _warn(problem)
+    all_good = stored and proof_ok and 0 < checked == good
+    return config.EXIT_OK if all_good and not problem else config.EXIT_CONFIG
+
+
+def check_browser_key(profile: Path | None = None) -> int:
+    """Can this process unwrap the cookie key of the profile, and does the key read the cookies?"""
+    profile = profile or default_profile()
+    wrapped = browser_key.read_wrapped(profile)
+    try:
+        key = browser_key.unwrap(wrapped)
+    except browser_key.BrowserKeyError as error:
+        key = None
+        _warn(error.reason)
+    checked, good = browser_key.verify_cookies(profile, key)
+    _say(f"key={'readable' if key else 'unreadable'} cookies_good={good}/{checked}")
+    return config.EXIT_OK if key and 0 < checked == good else config.EXIT_CONFIG
 
 
 def _keyring_has(name: str) -> bool:
@@ -667,9 +784,18 @@ def add_parser(sub, parser_class: type[argparse.ArgumentParser]) -> None:
     p.add_argument("--allow-token", action="store_true", help=f"permit {TOKEN_NAME} in --names (serve needs it too)")
     p.add_argument("--test-item", action="append", metavar="TEST_X=dummy", help="send only dummy items; read no real secret")
     p.add_argument("--dry-run", action="store_true", help="print the names only; read nothing, open no connection")
+    p = add("push-browser-key", "On this PC: send the Edge cookie key of the browser profile to the server.")
+    p.add_argument("--profile", type=Path, help="browser profile of this PC, only read (default <repo>/var/browser-profile)")
+    p.add_argument("--host", default=DEFAULT_HOST, help="ssh host (default %(default)s)")
+    p.add_argument("--remote-python", default=DEFAULT_REMOTE_PYTHON, help="python.exe of the server venv (default %(default)s)")
+    p.add_argument("--start-task", metavar="NAME", help="the server task that runs `secrets serve`")
+    p.add_argument("--dry-run", action="store_true", help="print the name only; read nothing, open no connection")
+    p = add("check-browser-key", "Print key=readable|unreadable cookies_good=N/M. Run it in a stored-password task.")
+    p.add_argument("--profile", type=Path, help="browser profile folder (default <repo>/var/browser-profile)")
     p = add("serve", "In the server task: take one client on the pipe, store its items, exit.")
     p.add_argument("--timeout", type=float, default=SERVE_TIMEOUT, help="seconds to wait for the client (default %(default)g)")
     p.add_argument("--allow-token", action="store_true", help=f"accept {TOKEN_NAME}")
+    p.add_argument("--browser-profile", type=Path, help="profile that gets a browser key (default <repo>/var/browser-profile)")
     p.add_argument("--pipe", default=PIPE_NAME, help="pipe name (default %(default)s)")
     p = add("relay", "In the server SSH session: forward stdin to the pipe and print the answers.")
     p.add_argument("--start-task", metavar="NAME", help="run this scheduled task first")
@@ -681,7 +807,11 @@ def run_command(args) -> int:
     if args.action == "check":
         return check(args.names)
     if args.action == "serve":
-        return serve(args.pipe, args.timeout, args.allow_token)
+        return serve(args.pipe, args.timeout, args.allow_token, args.browser_profile)
+    if args.action == "check-browser-key":
+        return check_browser_key(args.profile)
+    if args.action == "push-browser-key":
+        return push_browser_key(args.profile, args.host, args.remote_python, args.start_task, args.dry_run)
     if args.action == "relay":
         data = sys.stdin.buffer.read(MAX_BYTES + 1)  # to EOF, before anything else
         if len(data) > MAX_BYTES:
