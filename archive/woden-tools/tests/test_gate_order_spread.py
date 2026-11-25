@@ -72,34 +72,34 @@ def q(bid, ask, age=1.0):
     return ({"All": {"bid": bid, "ask": ask}}, age, None)
 
 
-def test_inside_spread_passes_and_logs(go, tmp_path, monkeypatch, capsys):
+def _no_quote(sym):
+    raise AssertionError("gate_order must not read a quote for a real order")
+
+
+def test_gate_passes_without_a_quote_read(go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = _setup(tmp_path, go)
     rc, out, log = _run(go, root, monkeypatch, capsys, q(10.0, 10.1), 10.05)
-    assert rc == 0
-    assert "SPREAD: bid 10.0000 / ask 10.1000 / mid 10.0500 / spread 1.00%" in out
-    last = log[-1]
-    assert last["result"] == "DRY_RUN_OK"
-    assert last["facts"]["bid"] == 10.0 and last["facts"]["ask"] == 10.1 and last["facts"]["mid"] == 10.05
-    assert "spread_pct" in last["facts"] and "quote_pulled_at" in last["facts"]
+    assert rc == 0 and "SPREAD:" not in out
+    assert log[-1]["result"] == "DRY_RUN_OK" and "bid" not in log[-1]["facts"]
+    monkeypatch.setattr(go.g, "stock_quote", _no_quote)
+    monkeypatch.setattr(go.g, "option_quote", _no_quote)
+    assert go.main(["--account", "1744", "--symbol", "TEST", "--type", "EQ", "--action", "BUY", "--qty", "1", "--max-price",
+                    "10.10", "--term", "DAY", "--reason", "test run reason", "--dry-run", "--no-preview", "--root", str(root)]) == 0
 
 
-def test_at_ask_refused_even_with_reason_mentioning_ask(go, tmp_path, monkeypatch, capsys):
+def test_a_price_at_the_ask_is_only_a_cap_and_is_not_refused(go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = _setup(tmp_path, go)
-    rc, out, log = _run(go, root, monkeypatch, capsys, q(10.0, 10.1), 10.10, reason="paying the ask on purpose")
-    assert rc == 3 and "outside the live spread" in out and "SPREAD:" in out
-    assert log[-1]["result"] == "REFUSED"
+    rc, out, log = _run(go, root, monkeypatch, capsys, q(10.0, 10.1), 10.10)
+    assert rc == 0 and log[-1]["result"] == "DRY_RUN_OK"
 
 
-def test_no_quote_fails_closed(go, tmp_path, monkeypatch, capsys):
+def test_gate_order_does_not_refuse_on_a_quote(go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = _setup(tmp_path, go)
     rc, out, _ = _run(go, root, monkeypatch, capsys, (None, None, "quote pull failed: boom"), 10.05)
-    assert rc == 3 and "fail closed" in out
-
-
-def test_stale_quote_fails_closed(go, tmp_path, monkeypatch, capsys):
-    root = _setup(tmp_path, go)
-    rc, out, _ = _run(go, root, monkeypatch, capsys, q(10.0, 10.1, age=900.0), 10.05)
-    assert rc == 3 and "stale" in out
+    assert rc == 0 and "fail closed" not in out
 
 
 # ---- p0x 2026-11-06: one-cent spread (live MNST 46.51 / 46.52) ----

@@ -6,7 +6,8 @@ Hard rules (each one is also a test in tests/test_orders_gate.py):
 * `place_stored_preview` is the only code that reaches the place endpoint. It takes a
   preview id and a gate token. It rebuilds nothing: the body is the request JSON that
   `preview` stored, plus the preview id.
-* It refuses unless `gate_order.py` logged a matching `PLACE_AUTHORIZED` record (gate.py).
+* It refuses unless `gate_order.py` logged a matching `PLACE_AUTHORIZED` record (gate.py), or
+  the step is inside a `work-order` run that `gate_order.py` authorised (work_order.py).
 * A place call is sent once. It never retries. If its result is unknown, the stored
   preview is marked `unknown` and a new place is refused.
 """
@@ -350,9 +351,12 @@ def verify_option_exists(client: Client, spec: OrderSpec) -> None:
         )
 
 
-def preview(client: Client, account: dict, spec: OrderSpec) -> Result:
-    """Ask E*TRADE to preview one order and store the answer. This places nothing."""
-    if spec.type == "OPTN":
+def preview(client: Client, account: dict, spec: OrderSpec, *, verify_contract: bool = True) -> Result:
+    """Ask E*TRADE to preview one order and store the answer. This places nothing.
+
+    `verify_contract=False`: the caller already checked that the option exists (work_order.py).
+    """
+    if spec.type == "OPTN" and verify_contract:
         verify_option_exists(client, spec)
     client_order_id = new_client_order_id()
     request = build_order_request(spec, client_order_id)
@@ -481,17 +485,24 @@ def _refuse_stored(record: previews.Record) -> None:
         raise ApiError(STORED_INVALID)
 
 
-def place_stored_preview(client: Client, preview_id: str, gate_token: str | None) -> Result:
+def place_stored_preview(client: Client, preview_id: str, gate_token: str | None, authorize=None) -> Result:
     """Place the order of one stored, unused, fresh preview. Sent once, never retried.
 
     `gate_token` is the one-use token that scripts/gate_order.py logged for this preview.
     Without a matching gate record the call is refused before any network call (see gate.py).
+
+    `authorize(preview_id, request)` replaces that check for one step of a work-order run. The
+    run checked and claimed its own gate token (work_order.py); the callable raises on a step
+    outside that order. The `place` command cannot set it.
     """
     if not _PREVIEW_ID.fullmatch(preview_id or ""):
         raise UsageError("--preview-id has characters that are not allowed")
     checked = previews.check(preview_id)
     _refuse_stored(checked)  # an invalid stored preview is marked failed, token or not
-    gate.verify_place(preview_id, checked.request, gate_token)  # no gate_order record: refused here
+    if authorize is None:
+        gate.verify_place(preview_id, checked.request, gate_token)  # no gate_order record: refused here
+    else:
+        authorize(preview_id, checked.request)
     tokens.require_live()  # a dead token must not burn the preview
     record = previews.claim(preview_id)  # unused -> placing, atomic
     _refuse_stored(record)  # the row that will be sent, as claimed

@@ -58,6 +58,8 @@ class FakeEtrade:
             return {"ok": True, "data": {"orderId": self.order_id}}
         if args[0] == "cancel":
             return {"ok": self.cancel_ok, "data": {"orderId": self.order_id}}
+        if args[0] == "work-order":
+            return {"ok": True, "data": {"orderIds": [self.order_id], "state": "filled", "filledQty": 1, "steps": []}}
         return {"ok": False}
 
     def names(self):
@@ -105,19 +107,20 @@ def run_gate(go, root, monkeypatch, capsys, fake, quote, *, sym="MNST", action="
 # ---- gate_order: normal order places only with a gate token -------------------------------------------
 
 
-def test_a_normal_order_placed_through_gate_order_sends_the_gate_token(go, tmp_path, monkeypatch, capsys):
+def test_a_normal_order_goes_to_work_order_with_a_gate_token(go, tmp_path, monkeypatch, capsys):
     root, _ = make_root(tmp_path, go, buy_approval=True)
     fake = FakeEtrade(order_id=901)
     rc, out = run_gate(go, root, monkeypatch, capsys, fake, q(10.0, 10.1), sym="TEST", limit="10.05")
-    assert rc == 0 and "GATE_ORDER PLACED" in out
-    assert fake.names() == ["preview", "place"]  # a normal order is never cancelled
+    assert rc == 0 and "GATE_ORDER PLACED" in out and "orderId=901" in out
+    assert fake.names() == ["work-order"]  # one step; a normal order is never cancelled by the gate
     rows = log_rows(root)
-    auth = next(r for r in rows if r["result"] == "PLACE_AUTHORIZED")
-    place_args = fake.calls[1]
-    assert place_args[place_args.index("--gate-token") + 1] == auth["place_token"]
-    assert auth["previewId"] == "777" and auth["gate"] == "order" and auth["order"]["symbol"] == "TEST"
-    assert rows[-1]["result"] == "PLACED" and rows[-1]["orderId"] == 901
-    assert not rows[-1]["facts"].get("test_order")
+    auth = next(r for r in rows if r["result"] == "WORK_AUTHORIZED")
+    args = fake.calls[0]
+    assert args[args.index("--gate-token") + 1] == auth["work_token"]
+    assert args[args.index("--max-price") + 1] == "10.05"
+    placed = next(r for r in rows if r["result"] == "PLACED")
+    assert placed["orderId"] == 901 and placed["gate"] == "order" and not placed["facts"].get("test_order")
+    assert rows[-1]["result"] == "WORK_DONE"
 
 
 def test_dry_run_never_authorizes_a_place(go, tmp_path, monkeypatch, capsys):
@@ -128,22 +131,28 @@ def test_dry_run_never_authorizes_a_place(go, tmp_path, monkeypatch, capsys):
     assert all(r["result"] != "PLACE_AUTHORIZED" for r in log_rows(root))
 
 
-def test_the_token_gate_gate_order_writes_is_the_one_the_repo_place_check_accepts(go, tmp_path, monkeypatch, capsys):
-    """The two sides agree on the record format: gate_order's record satisfies woden_etrade.gate.verify_place."""
-    from woden_etrade import clock, gate
+def test_the_token_gate_gate_order_writes_is_the_one_the_repo_work_order_check_accepts(go, tmp_path, monkeypatch, capsys):
+    """The two sides agree on the record format: gate_order's record satisfies work_order.verify_authorization."""
+    from woden_etrade import clock, work_order
     from woden_etrade.errors import UsageError
 
     root, _ = make_root(tmp_path, go, buy_approval=True)
     fake = FakeEtrade()
     run_gate(go, root, monkeypatch, capsys, fake, q(10.0, 10.1), sym="TEST", limit="10.05")
-    token = next(r for r in log_rows(root) if r["result"] == "PLACE_AUTHORIZED")["place_token"]
+    token = next(r for r in log_rows(root) if r["result"] == "WORK_AUTHORIZED")["work_token"]
     monkeypatch.setenv("WODEN_GATE_LOG", str(root / "workspace" / "governance" / "gate-log.jsonl"))
     monkeypatch.setattr(clock, "now", lambda: datetime.now(timezone.utc))
-    stored = {"orderType": "EQ", "Order": [{"limitPrice": 10.05, "Instrument": [
-        {"Product": {"symbol": "TEST"}, "orderAction": "BUY", "quantity": 1}]}]}
-    assert gate.verify_place("777", stored, token)["result"] == "PLACE_AUTHORIZED"
-    with pytest.raises(UsageError):
-        gate.verify_place("777", stored, "not-the-token")
+    job = work_order.make_job(symbol="TEST", type="EQ", side="BUY", qty=1, max_price="10.05")
+    work_order.verify_authorization(job, "1744", token)
+    for bad_job, account, tok in (
+        (job, "1744", "not-the-token"),
+        (job, "9999", token),
+        (work_order.make_job(symbol="TEST", type="EQ", side="BUY", qty=1, max_price="10.06"), "1744", token),
+        (work_order.make_job(symbol="TEST", type="EQ", side="BUY", qty=2, max_price="10.05"), "1744", token),
+        (work_order.make_job(symbol="TEST", type="EQ", side="SELL", qty=1, min_price="10.05"), "1744", token),
+    ):
+        with pytest.raises(UsageError):
+            work_order.verify_authorization(bad_job, account, tok)
 
 
 # ---- gate_order: the approved test order --------------------------------------------------------------

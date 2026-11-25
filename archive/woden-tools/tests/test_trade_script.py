@@ -139,6 +139,9 @@ class Et:
         if c == "place":
             assert self.allow_place, "place endpoint was called without --place"
             return {"ok": True, "data": {"orderId": 901}}
+        if c == "work-order":
+            assert self.allow_place, "a live work-order was started without --place"
+            return {"ok": True, "data": {"orderIds": [901], "state": "filled", "filledQty": 1, "steps": []}}
         if c == "orders":
             return {"ok": True, "data": {"orders": [{"orderId": 901, "status": "EXECUTED", "quantity": {"ordered": 1, "filled": 1}}]}}
         raise AssertionError("unexpected etrade call %r" % args)
@@ -286,5 +289,5 @@ def test_place_flag_places_once_and_polls_status(tr, go, tmp_path, monkeypatch, 
     et = Et(allow_place=True)
     root, _ = setup(tmp_path, monkeypatch, tr, go, yes=my_yes("MNST", "buy", 1), et=et)
     rc, out = run(tr, capsys, "buy", "MNST", "--qty", "1", "--owner-trade", "--place", "--root", str(root))
-    assert rc == 0 and et.names().count("place") == 1 and "order 901 EXECUTED" in out and "FINAL" in out
-    assert et.names().index("preview") < et.names().index("place") < et.names().index("orders")
+    assert rc == 0 and et.names().count("work-order") == 1 and "order 901 EXECUTED" in out and "FINAL" in out
+    assert et.names().index("work-order") < et.names().index("orders") and "place" not in et.names()

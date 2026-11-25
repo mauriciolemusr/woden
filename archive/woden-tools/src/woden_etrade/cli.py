@@ -1,12 +1,14 @@
 """Command line: `woden-etrade <command>`.
 
 Success: one JSON object on stdout, exit 0. Failure: nothing on stdout, one
-JSON line on stderr, a non-zero exit code. The one exception is `quotes` with
-missing symbols: it prints the envelope on stdout and exits with the partial
-code. Every command ends by itself; there is no daemon.
+JSON line on stderr, a non-zero exit code. Two exceptions print the envelope on
+stdout with a non-zero code: `quotes` with missing symbols, and a `work-order`
+run that failed after it started (the report holds the order ids). Every command
+ends by itself; there is no daemon.
 """
 
 import argparse
+import contextlib
 import os
 import sys
 from datetime import date, datetime
@@ -21,9 +23,11 @@ from . import (
     output,
     portfolio_state,
     procs,
+    sessions,
     snapshots,
     straddle,
     tokens,
+    work_order,
 )
 from .deadline import Deadline, Watchdog
 from .errors import ETradeError, PartialData, UsageError
@@ -82,7 +86,8 @@ def build_parser() -> argparse.ArgumentParser:
             "--timeout",
             type=_positive_float,
             default=deadline,
-            help="hard deadline for the whole command, in seconds (default %(default)s)",
+            help="hard deadline for the whole command, in seconds"
+            + (" (default %(default)s)" if deadline is not None else ""),
         )
         if account:
             p.add_argument("--account", required=True, help="last 4 digits of the account number")
@@ -202,6 +207,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--symbol")
     p = add("cancel", "Cancel one order. Sent once, never retried.", account=True)
     p.add_argument("--order-id", required=True, type=_positive_int)
+    p = add(
+        "work-order",
+        "Read the live quote and place one LIMIT order in one step, then re-price it while it rests "
+        "(never past the mid). A live run needs the token from scripts/gate_order.py; --dry-run does not.",
+        account=True,
+        deadline=None,  # --max-seconds + 90, set in main()
+    )
+    p.add_argument("--symbol", required=True)
+    p.add_argument("--side", required=True, choices=work_order.SIDES)
+    p.add_argument("--qty", required=True, type=_positive_int)
+    p.add_argument("--type", choices=orders.TYPES, default="EQ")
+    p.add_argument("--right", choices=orders.RIGHTS, help="OPTN only")
+    p.add_argument("--strike", help="OPTN only")
+    p.add_argument("--expiry", type=_date, help="OPTN only, YYYY-MM-DD")
+    p.add_argument("--term", choices=sorted(orders.TERMS), default="DAY")
+    p.add_argument("--max-price", help="BUY: the most you pay. Required for a BUY")
+    p.add_argument("--min-price", help="SELL: the least you take. Required for a SELL")
+    p.add_argument(
+        "--max-seconds",
+        type=_positive_float,
+        default=work_order.DEFAULT_SECONDS,
+        help="how long to work the order (default %(default)g)",
+    )
+    p.add_argument("--leave-open", action="store_true", help="at the end, leave the resting order open")
+    p.add_argument("--dry-run", action="store_true", help="live quote, limit plan and previews; place nothing")
+    p.add_argument("--gate-token", help="one-use token from scripts/gate_order.py; without it a live run is refused")
     p = sub.add_parser(
         "login",
         help="Get a new access token with a browser login (renew first).",
@@ -323,8 +354,8 @@ def _watchdog(args) -> Watchdog:
             reason=f"timeout after {args.timeout:g} s",
             exit_code=config.EXIT_LOGIN_FAILURE,
         )
-    if args.command in ("place", "cancel"):  # a hard stop mid-call leaves the state unknown
-        what = "place" if args.command == "place" else "cancel"
+    if args.command in ("place", "cancel", "work-order"):  # a hard stop mid-call leaves the state unknown
+        what = "order" if args.command == "work-order" else args.command
         return Watchdog(
             args.timeout + config.WATCHDOG_GRACE,
             reason=f"timeout after {args.timeout:g} s; {what} state unknown: "
@@ -368,10 +399,45 @@ def _preview(args, deadline) -> api.Result:
     return _on_account(args, deadline, lambda c, acct: orders.preview(c, acct, spec))
 
 
-def _place(args, deadline) -> api.Result:
-    return _with_client(
-        deadline, lambda c: orders.place_stored_preview(c, args.preview_id, args.gate_token)
+def _place(args, deadline, client=None, authorize=None) -> api.Result:
+    """The one caller of the place function. work-order sends each of its steps through here."""
+
+    with contextlib.nullcontext(client) if client is not None else Client(deadline) as c:
+        return orders.place_stored_preview(c, args.preview_id, args.gate_token, authorize)
+
+
+def _work_order(args, deadline) -> api.Result:
+    job = work_order.make_job(  # every order rule is checked here, before any network call
+        symbol=args.symbol,
+        type=args.type,
+        side=args.side,
+        qty=args.qty,
+        max_price=args.max_price,
+        min_price=args.min_price,
+        term=args.term,
+        right=args.right,
+        strike=args.strike,
+        expiry=args.expiry,
+        max_seconds=args.max_seconds,
+        leave_open=args.leave_open,
     )
+    if not args.dry_run:  # all local: a refusal sends nothing
+        work_order.verify_authorization(job, args.account, args.gate_token)
+        if sessions.session_of(clock.now()) != sessions.REGULAR:
+            raise UsageError("the market is not in its regular session: nothing placed (use --dry-run)")
+
+    def work(client, account):
+        if args.dry_run:
+            return work_order.dry_run(client, account, job)
+        work_order.claim_token(args.gate_token)
+
+        def send(preview_id, authorize):
+            step = argparse.Namespace(preview_id=preview_id, gate_token=args.gate_token)
+            return _place(step, deadline, client, authorize)
+
+        return work_order.run(client, account, job, send)
+
+    return _on_account(args, deadline, work)
 
 
 NL = chr(10)
@@ -404,6 +470,7 @@ HANDLERS = {
     ),
     "preview": _preview,
     "place": _place,
+    "work-order": _work_order,
     "orders": lambda a, d: _on_account(
         a, d, lambda c, acct: orders.list_orders(c, acct, a.status, a.start, a.end, a.symbol)
     ),
@@ -440,6 +507,8 @@ def main(argv: list[str] | None = None) -> int:
         args.headed = True
     if args.command == "login" and args.timeout is None:
         args.timeout = config.LOGIN_DEADLINE_HEADED if args.headed else config.LOGIN_DEADLINE
+    if args.command == "work-order" and args.timeout is None:
+        args.timeout = args.max_seconds + work_order.EXTRA_SECONDS
     watchdog = _watchdog(args)
     watchdog.start()
     try:
@@ -474,6 +543,12 @@ def main(argv: list[str] | None = None) -> int:
         return partial.exit_code
     except ETradeError as error:
         watchdog.disarm()
+        report = error.extra.pop("report", None)
+        if report is not None:  # work-order: the caller needs the order ids and steps also on a failure
+            body = output.envelope(args.command, report, error=error.name, reason=error.reason)
+            body["ok"] = False
+            output.write_ok(body)
+            return error.exit_code
         output.write_error(error.name, error.reason, **error.extra)
         return error.exit_code
     except Exception as error:  # never print the message: it may hold a secret
