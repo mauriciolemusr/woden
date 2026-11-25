@@ -42,6 +42,26 @@ The web login for `login` is a Windows generic credential, not a keyring passwor
 - The tool never prints or logs a key, token, secret, verifier, `Authorization` header or signed URL.
 - Error output holds fixed words plus the E*TRADE error code. It never holds a response body.
 
+## Secrets on the server
+
+A server with nobody logged in can encrypt only inside a scheduled task with a stored Windows password. An SSH session cannot. The values go there through a named pipe:
+
+1. Server, one time: a task `Woden-SecretPut` (stored password, no trigger) with the action `<venv>\Scripts\python.exe -I -m woden_etrade.cli secrets serve`.
+2. This PC: `woden-etrade secrets push --start-task Woden-SecretPut` reads the 4 values, then starts `ssh` and writes all lines at once.
+3. Server, SSH session: `secrets relay` reads stdin to the end and starts the task.
+4. Server, task: `secrets serve` owns `\\.\pipe\woden-etrade-secrets` (current user only, one client, no remote client).
+5. It stores each item in the encrypted store file, reads it back, answers with a proof, then exits (no client in 120 s: exit 3).
+6. `push` checks each proof and prints `NAME stored=True|False proof_ok=True|False`. Exit 0 only when all are true.
+
+Rules:
+
+- A value is never on a command line and never printed. Do not write your own script that prints one.
+- Prove the path first with a dummy: `woden-etrade secrets push --test-item TEST_X=dummy --start-task Woden-SecretPut` (reads no real secret). `--dry-run` prints the names only and opens no connection.
+- Allowed names: `ETRADE_CONSUMER_KEY`, `ETRADE_CONSUMER_SECRET`, `ETRADE_WEB_USERNAME`, `ETRADE_WEB_PASSWORD`, `TEST_*`. `ETRADE_ACCESS_TOKEN` only with `--allow-token` on both `push` and the task's `serve`.
+- `woden-etrade secrets check [--names ...]` prints `present=True|False store=dpapi|keyring|none|unreadable`. Exit 0 when all are present and readable. In a server SSH session the store is `unreadable`: run `check` in a stored-password task.
+- A failed write of the encrypted store file is an error (exit 9). `WODEN_ETRADE_DPAPI_FILE` overrides the file path (tests and proofs only).
+- Proof on a PC, no server: `uv run python scripts/proof_secret_pipe.py`.
+
 ## Commands
 
 Run as `uv run woden-etrade <command>`. Every command takes `--timeout SECONDS` (hard deadline, default 60).

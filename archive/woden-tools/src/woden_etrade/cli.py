@@ -23,6 +23,7 @@ from . import (
     output,
     portfolio_state,
     procs,
+    secret_pipe,
     sessions,
     snapshots,
     straddle,
@@ -274,6 +275,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"on failure, save a screenshot and the page title to {config.LOGIN_DEBUG_DIR}/",
     )
     add("status", "Token state. No network call.")
+    secret_pipe.add_parser(sub, Parser)
     return parser
 
 
@@ -496,6 +498,17 @@ def _validate(args) -> None:
             raise UsageError("--from is after --to")
 
 
+def _secrets(args) -> int:
+    try:
+        return secret_pipe.run_command(args)
+    except ETradeError as error:
+        output.write_error(error.name, error.reason)
+        return error.exit_code
+    except Exception as error:  # never print the message: it may hold a secret
+        output.write_error("internal_error", f"unexpected {type(error).__name__}")
+        return config.EXIT_API_ERROR
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
@@ -503,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as stop:  # --help (0) or a usage error (2)
         return int(stop.code or 0)
 
+    if args.command == "secrets":  # plain text lines and its own time limits, no JSON envelope
+        return _secrets(args)
     if args.command == "login" and args.assist:
         args.headed = True
     if args.command == "login" and args.timeout is None:
