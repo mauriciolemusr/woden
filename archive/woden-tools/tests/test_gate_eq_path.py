@@ -183,7 +183,7 @@ def test_one_share_eq_dry_run_passes(gp, go, tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert order(go, root) == 0
     out = capsys.readouterr().out
-    assert "DRY-RUN OK BUY MNST x1 @ 66.00" in out and "SPREAD: bid 65.9800 / ask 66.0200" in out
+    assert "DRY-RUN OK BUY MNST x1 @ 66.00" in out and "SPREAD:" not in out  # no quote check in the gate (11/25)
     rec = h.log_lines(root)[-1]
     assert rec["result"] == "DRY_RUN_OK" and rec["facts"]["pitch_vehicle"] == "EQ 1 sh" and rec["order"]["type"] == "EQ"
 
@@ -213,19 +213,13 @@ def test_eq_order_with_strike_or_expiry_is_refused(gp, go, tmp_path, monkeypatch
     assert "EQ takes no --right, --strike or --expiry" in capsys.readouterr().out
 
 
-def test_eq_order_with_no_live_quote_fails_closed(gp, go, tmp_path, monkeypatch, capsys):
+def test_eq_gate_does_not_read_a_quote_and_a_price_at_the_ask_is_only_a_cap(gp, go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = passed(gp, go, tmp_path, monkeypatch)
     capsys.readouterr()
     monkeypatch.setattr(go.g, "stock_quote", lambda s: (None, None, "quote pull failed: down"))
-    assert order(go, root) == 3
-    assert "fail closed" in capsys.readouterr().out
-
-
-def test_eq_order_at_the_ask_is_refused(gp, go, tmp_path, monkeypatch, capsys):
-    root = passed(gp, go, tmp_path, monkeypatch)
-    capsys.readouterr()
-    assert order(go, root, limit="66.02") == 3
-    assert "outside the live spread" in capsys.readouterr().out
+    assert order(go, root) == 0
+    assert order(go, root, limit="66.02") == 0
 
 
 def test_eq_order_without_a_yes_is_refused(gp, go, tmp_path, monkeypatch, capsys):

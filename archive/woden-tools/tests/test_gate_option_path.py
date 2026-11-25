@@ -73,15 +73,15 @@ def test_option_buy_after_a_legacy_pass_reaches_dry_run_ok(gp, go, tmp_path, mon
     monkeypatch.setattr(go.g, "option_quote", lambda *a: (0.80, 0.95, None))
     assert order(go, root) == 0
     assert h.log_lines(root)[-1]["result"] == "DRY_RUN_OK"
-    assert "SPREAD: bid 0.8000 / ask 0.9500" in capsys.readouterr().out
+    assert "SPREAD:" not in capsys.readouterr().out  # no quote check in the gate (11/25)
 
 
-def test_option_buy_at_the_ask_is_refused(gp, go, tmp_path, monkeypatch, capsys):
+def test_option_price_at_the_ask_is_only_a_cap(gp, go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = legacy_setup(tmp_path, gp, monkeypatch)
     gp.main(["GME", "--root", str(root)])
     h.approve(root, gp.g, "GME")
-    assert order(go, root, limit="0.95") == 3
-    assert "outside the live spread" in capsys.readouterr().out
+    assert order(go, root, limit="0.95") == 0
 
 
 def test_option_buy_with_no_pass_or_no_yes_is_refused(gp, go, tmp_path, monkeypatch, capsys):
@@ -91,10 +91,10 @@ def test_option_buy_with_no_pass_or_no_yes_is_refused(gp, go, tmp_path, monkeypa
     assert "no GATE_PITCH PASS" in out and "no explicit-yes approval" in out
 
 
-def test_option_buy_with_no_live_quote_fails_closed(gp, go, tmp_path, monkeypatch, capsys):
+def test_option_gate_does_not_read_a_quote(gp, go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = legacy_setup(tmp_path, gp, monkeypatch, bid=None, ask=None)
     gp.main(["GME", "--root", str(root)])
     h.approve(root, gp.g, "GME")
     monkeypatch.setattr(go.g, "option_quote", lambda *a: (None, None, "chain pull failed: down"))
-    assert order(go, root) == 3
-    assert "fail closed" in capsys.readouterr().out
+    assert order(go, root) == 0

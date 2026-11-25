@@ -106,21 +106,12 @@ def _run_order(go, root, monkeypatch, capsys, quote):
     return rc, out, [json.loads(l) for l in (root / "workspace/governance/gate-log.jsonl").read_text().splitlines()]
 
 
-def test_gate_order_record_and_line_carry_spread_pct_and_cost_and_a_wide_spread_does_not_refuse(go, tmp_path, monkeypatch, capsys):
+def test_a_wide_spread_does_not_refuse_and_the_spread_numbers_stay_data(go, tmp_path, monkeypatch, capsys):
+    # 2026-11-25 (owner 11/24 23:47): gate_order checks the approval once. work-order does the price check.
     root = _order_root(tmp_path, go)
-    rc, out, log = _run_order(go, root, monkeypatch, capsys, ({"All": {"bid": 8.0, "ask": 13.0}}, 1.0, None))   # 47.6% wide, limit at the mid
+    rc, out, log = _run_order(go, root, monkeypatch, capsys, ({"All": {"bid": 8.0, "ask": 13.0}}, 1.0, None))
     assert rc == 0, out
-    assert "spread 47.62% / spread_cost_usd 500.00" in out
-    f = log[-1]["facts"]
-    assert log[-1]["result"] == "DRY_RUN_OK" and f["spread_pct"] == pytest.approx(47.62, abs=0.01) and f["spread_cost_usd"] == 500.0
+    assert log[-1]["result"] == "DRY_RUN_OK"
     r, prob = go.check_spread(1.40, 3.03, 2.215, "BUY", 1, 100)       # an option: x100 per contract
     assert prob is None and r["facts"]["spread_cost_usd"] == 163.0 and r["facts"]["spread_pct"] == pytest.approx(73.58, abs=0.05)
-
-
-def test_stale_and_missing_quote_still_fail_closed(go, tmp_path, monkeypatch, capsys):
-    root = _order_root(tmp_path, go)
-    rc, out, _ = _run_order(go, root, monkeypatch, capsys, ({"All": {"bid": 10.0, "ask": 10.1}}, 900.0, None))
-    assert rc == 3 and "stale" in out
-    rc, out, _ = _run_order(go, root, monkeypatch, capsys, (None, None, "quote pull failed: boom"))
-    assert rc == 3 and "fail closed" in out
-    assert go.check_spread(None, 10.1, 10.05)[0] is None   # no bid/ask: no result, a problem
+    assert go.check_spread(None, 10.1, 10.05)[0] is None   # no bid/ask: no result, a problem (test orders use it)
