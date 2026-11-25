@@ -3,10 +3,11 @@
 Every symbol gets a row: a symbol with no quote in the reply is a `MISSING` row (all values NULL). Never a 0.
 """
 
+import datetime as dt
 import time
 from dataclasses import dataclass, field
 
-from .. import etrade_bridge
+from .. import etrade_bridge, output, quotecheck
 from . import rules, schedule
 
 
@@ -50,6 +51,22 @@ def fetch(symbols: list[str], seconds: float = rules.FEED_SECONDS, bridge=etrade
                 feed.errors.append(f"quote call failed for {len(chunk)} symbol(s) from {chunk[0]}: {reply.reason}")
     feed.seconds = time.monotonic() - started
     return feed
+
+
+def rejected(rows: dict[str, dict]) -> dict[str, str]:
+    """{symbol: reason} for the tick rows that fail the shared sanity check (`quotecheck`)."""
+    views = {}
+    for symbol, row in rows.items():
+        if row.get("last") is None:
+            continue
+        ts = row.get("trade_ts")
+        day = dt.datetime.fromtimestamp(ts, dt.timezone.utc).astimezone(output.NY).date().isoformat() if ts else None
+        if row.get("price_kind") == "extended":
+            basis = "extended"
+        else:  # pre-market with no trade yet: its 0% is not a move
+            basis = "idle" if row.get("session") == "pre" else "regular"
+        views[symbol] = {"price": row["last"], "prev": row.get("prev_close"), "day": day, "basis": basis}
+    return quotecheck.screen(views)
 
 
 def _num(value, positive: bool = True):

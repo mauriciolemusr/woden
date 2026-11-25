@@ -26,7 +26,7 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from .. import bardata, etrade_bridge, market, output
+from .. import bardata, etrade_bridge, market, output, quotecheck
 from ..core import Context, Result
 from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
 from ..sources import cboe, finviz_breadth, vix_live, yahoo_quote
@@ -189,6 +189,21 @@ def quote_base(row: dict, now: datetime, limit: int) -> dict:
         "previousClose": _r(prev, 4),
         "pctToday": _r(row.get("changePct") if isinstance(row.get("changePct"), (int, float)) else _pct(price, prev)),
     }
+
+
+def screen_quotes(ctx: Context, quotes: dict) -> dict[str, str]:
+    """{symbol: reason} for the Yahoo rows that fail the shared sanity check (`quotecheck`)."""
+    views, refs = {}, {}
+    for name, row in quotes.items():
+        moment = _parse_time(row.get("priceTime"))
+        day = moment.astimezone(output.NY).date().isoformat() if moment else None
+        views[name] = {"price": row.get("price"), "prev": row.get("previousClose"), "pct": row.get("changePct"),
+                       "day": day, "basis": "regular"}
+        if name in quotecheck.BANDED:
+            stored = ctx.cache.load_bars(name)
+            if stored is not None:
+                refs[name] = quotecheck.ref_close(stored.rows, day)
+    return quotecheck.screen(views, refs)
 
 
 def bar_stats(loaded, now: datetime) -> dict:
@@ -613,6 +628,10 @@ def run(args, ctx: Context) -> Result:
     for name in names:
         if name not in quotes:
             missing.append({"source": yahoo_quote.SOURCE, "item": name, "reason": "symbol not in the Yahoo quote reply"})
+    for name, why in screen_quotes(ctx, quotes).items():  # a bad quote is MISSING with the reason, never a number
+        del quotes[name]
+        missing.append({"source": yahoo_quote.SOURCE, "item": name, "reason": why})
+        warnings.append(f"quote of {name} not used: {why}")
 
     # 2. daily bars for indexes and drivers (cache first; Yahoo chart when stale)
     stats: dict[str, dict] = {}

@@ -403,8 +403,11 @@ def _stale_tag(row: dict) -> str:
     return " STALE" if row.get("stale") else ""
 
 
-def render(blocks: dict, line: str, now: datetime, session: str) -> list[str]:
+def render(blocks: dict, line: str, now: datetime, session: str, rejected: dict | None = None) -> list[str]:
+    rejected = rejected or {}
     out = [f"MARKET NOW {output.iso_ct(now)} | session {session}", line]
+    # a quote that failed the sanity check is MISSING with its reason, whatever block it belongs to
+    out += [f"MISSING: {s}: {why}" for s, why in sorted(rejected.items())]
 
     def head(b, title):
         out.append("")
@@ -420,12 +423,15 @@ def render(blocks: dict, line: str, now: datetime, session: str) -> list[str]:
             pace = f", pace {r['volumePace']}x" if r.get("volumePace") is not None else ""
             out.append(f"  {r['symbol']} {r['price']:.2f} {_signed(r['changePct'])}{pace}{_stale_tag(r)}")
         for s in b.get("missingSymbols") or []:
-            out.append(f"  MISSING: {s}")
+            out.append(f"  MISSING: {s}" + (f": {rejected[s]}" if s in rejected else ""))
     b = blocks["sectors"]
     if head(b, "SECTORS (by % today; 5d / 20d vs SPY in points)"):
         for r in b["rows"]:
             out.append(f"  {r['symbol']} {r['name']}: {_signed(r['changePct'])}; 5d {_signed(r['vsSpy5'])} 20d {_signed(r['vsSpy20'])}{_stale_tag(r)}")
         out.append(f"  leaders {', '.join(b['leaders']) or 'none'}; laggards {', '.join(b['laggards']) or 'none'}")
+        for s in b.get("missingSymbols") or []:
+            if s in rejected:
+                out.append(f"  MISSING: {s}: {rejected[s]}")
         if b.get("noPremarketTrade"):
             out.append(f"  no pre-market trade yet (prior close shown, not ranked): {', '.join(b['noPremarketTrade'])}")
     b = blocks["breadth"]
@@ -532,7 +538,8 @@ def run(args, ctx: Context) -> Result:
         "quoteSources": qnotes,
         "blocks": [{"name": b["name"], "status": b["status"], "source": b["source"], "asOf": b["asOf"]} for b in blocks.values()],
         **blocks,
-        "text": render(blocks, line, now, session),
+        "rejectedQuotes": qnotes.get("rejected") or {},
+        "text": render(blocks, line, now, session, qnotes.get("rejected")),
     }
     elapsed = (ctx.now() - started).total_seconds()
     data["runtimeSec"] = round(elapsed, 1)
