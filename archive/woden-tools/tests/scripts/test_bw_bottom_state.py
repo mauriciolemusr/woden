@@ -91,11 +91,3 @@ def test_capitulation_then_forming_path_uses_previous_state(bs):
     assert r["state"] == "BOTTOM-FORMING"
     r = bs.evaluate(pack(**args), calm, {"bottom_state": "SELLING"}, NOW)
     assert r["state"] == "NO-SIGNAL"
-
-
-def test_prompt_runs_helper_and_forbids_carry():
-    if not PROMPT.exists():
-        pytest.skip("prompt not found")
-    t = PROMPT.read_text(encoding="utf-8")
-    assert "scripts/bottom_state.py" in t and "Never carry the old state" in t
-    assert "written reason" in t

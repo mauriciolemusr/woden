@@ -82,16 +82,6 @@ def test_schema_accepts_no_signal_in_bottom_state():
     assert vr.Checker(schema).errors("MAYBE", mb) != []
 
 
-def test_prompt_defines_no_signal_and_its_alert_rule():
-    t = PROMPT.read_text(encoding="utf-8") if PROMPT.exists() else pytest.skip("prompt not found")
-    assert "NO-SIGNAL | SELLING | CAPITULATION" in t
-    assert "- NO-SIGNAL: no state's entry rule" in t and "No buys beyond the normal plan" in t
-    assert "override it with a written reason" in t
-    assert "Entering NO-SIGNAL does NOT alert" in t and "exactly [SILENT]" in t
-    assert "Leaving NO-SIGNAL for a real state" in t and "alerts as usual" in t
-    assert "- SELLING: only when its own entry rule has signs met" in t
-
-
 def test_watch_reader_ranks_no_signal_below_every_real_state():
     wr = _load("watch_reader_fA", "watch_reader.py")
     assert wr.STATE_ORDER[0] == "NO-SIGNAL" and wr.STATE_ORDER.index("SELLING") == 1

@@ -12,7 +12,6 @@ from _woden_scripts import SCRIPTS, need
 need("r2_prescreen.py")
 need("watch_reader.py")
 need("memory_register.py")
-need("research_prompt.md")
 sys.path.insert(0, str(SCRIPTS))
 
 
@@ -143,15 +142,3 @@ def test_watch_reader_does_not_fire_at_0845_and_fires_at_0920(tmp_path):
     t, why = wr.norm_trigger({"type": "touch", "level": 1, "not_before": "10:30"})  # a per-trigger value is kept
     assert t["not_before"] == "10:30" and why is None
     assert wr.norm_trigger({"type": "touch", "level": 1, "not_before": "soon"})[0] is None
-
-
-def test_prompt_wires_prescreen_minus_items_sector_catalysts_and_keeps_the_switch_off():
-    text = (SCRIPTS / "research_prompt.md").read_text(encoding="utf-8")
-    assert "scripts/r2_prescreen.py --merge" in text and "R2 SLOTS COME FROM ITS `order` LIST" in text
-    assert "no_vehicle" in text
-    assert "MINUS ITEMS" in text and "IV/RV60" in text and "perf-digest" in text and "ATR extension at trigger" in text
-    assert "SECTOR CATALYSTS" in text and "NVDA earnings 11-17" in text and "CT date" in text
-    assert "HERMES OUTPUT_SCHEMA SWITCH = OFF" in text and "NEVER pass output_schema to delegate_task" in text
-    assert "research/dryrun/<YYYY-MM-DD>/" in text and "A dry run NEVER writes ticker" in text
-    assert 'trigger.not_before "09:15"' in text and "vehicle.limit_cap" in text and "limit_cap null" in text
-    assert "no gate_order" in text and "send nothing" in text

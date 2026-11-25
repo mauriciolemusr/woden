@@ -17,7 +17,7 @@ need_scripts = pytest.mark.skipif(not (SCRIPTS / "send_checked.py").exists(), re
 
 # the 11/23 07:55 message ("still SELLING" on a +4.7% day), as sent
 STILL_SELLING = """**☀️ Morning · 07:55 AM CT**
-**DEFEND · still SELLING, futures attempt a bounce after chips' worst week since 2001**
+**Down market · still SELLING, futures attempt a bounce after chips' worst week since 2001**
 
 **Market**
 Futures point to a strong gap up led by chips, but SPY sits 5.9% under its 200-day and QQQ 10.9% under. This is a relief attempt, pending the close; VIX is still above VIX3M, so fear has not cleared.
@@ -127,7 +127,7 @@ def test_still_selling_text_gets_spy_up_line():
     res = lf.fix_text(STILL_SELLING, quotes=QUOTES)
     assert res.tape_line.startswith("SPY UP 4.7% today at $722.29 (live,")
     lines = res.text.split("\n")
-    assert lines[1].startswith("**DEFEND") and lines[2] == "" and lines[3] == res.tape_line and lines[4] == ""
+    assert lines[1].startswith("**Down market") and lines[2] == "" and lines[3] == res.tape_line and lines[4] == ""
 
 
 def test_tape_line_only_when_text_and_tape_disagree():

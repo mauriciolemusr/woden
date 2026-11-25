@@ -1,7 +1,7 @@
 """Lane pc (Geass order 9): PITCH CARD = 4 required fields (hold_period, why, catalysts, setup).
 
 validate_report ticker: one PASS case, one FAIL case per field (incl. an undated catalyst), NO verdict optional.
-format_check: a pitch without a PITCH CARD block FAILS (rule pitch_card), with it PASSES, an overview is unaffected.
+format_check (changed 2026-11-25, v2 alert standard): a pitch needs NO card block; a PITCH CARD block now FAILS.
 Offline. The scripts and the schema live in the Woden profile (not in git)."""
 import copy
 import importlib.util
@@ -154,7 +154,7 @@ CARD = (
     "• Setup: entry $515-520, trigger close in zone, exit $507 (-2.5%), retest of the shelf\n"
 )
 OVERVIEW = (
-    "**🕛 Midday · 12:00 PM CT**\n**DEFEND · bounce day**\n\n**Market**\n"
+    "**🕛 Midday · 12:00 PM CT**\n**Down market · bounce day**\n\n**Market**\n"
     "• SPY (S&P 500 ETF) $736.22 · **+0.5%**\n"
 )
 
@@ -163,34 +163,20 @@ def _rules(fc, text):
     return [f["rule"] for f in fc.check(text)["failures"]]
 
 
-def test_pitch_without_card_fails(fc):
-    assert _rules(fc, PITCH.format(card="")) == ["pitch_card"]
-
-
-def test_pitch_with_card_passes(fc):
-    r = fc.check(PITCH.format(card=CARD))
+def test_pitch_without_card_passes(fc):
+    r = fc.check(PITCH.format(card=""))
     assert r["ok"], r["failures"]
 
 
-@pytest.mark.parametrize("drop", ["Hold", "Why", "Catalysts", "Setup"])
-def test_pitch_card_missing_a_line_fails(fc, drop):
-    card = "".join(line for line in CARD.splitlines(True) if not line.startswith(f"• {drop}:"))
-    fails = fc.check(PITCH.format(card=card))["failures"]
-    assert [f["rule"] for f in fails] == ["pitch_card"]
-    assert drop in fails[0]["reason"]
-
-
-def test_undated_catalyst_line_fails(fc):
-    card = CARD.replace("2027-01-29 FQ2 report", "next report")
-    assert "pitch_card" in _rules(fc, PITCH.format(card=card))
+def test_the_old_card_block_now_fails(fc):
+    fails = fc.check(PITCH.format(card=CARD))["failures"]
+    assert {f["rule"] for f in fails} == {"plain_english"}
+    named = " ".join(f["reason"] for f in fails)
+    for word in ("PITCH CARD", "Hold:", "Why:", "Catalysts:", "Setup:"):
+        assert f"({word})" in named, word
 
 
 def test_overview_and_non_pitch_unaffected(fc):
     assert _rules(fc, OVERVIEW) == []
-    alert = "**🚨 Alert · 9:20 AM CT**\n\n**News**\n• AMD (Advanced Micro Devices) **-2.0%** on a downgrade\n"
-    assert "pitch_card" not in _rules(fc, alert)
-
-
-def test_option_vehicle_pitch_without_tag_needs_card(fc):
-    text = "**🚨 Alert · 9:20 AM CT**\n\n**Idea**\n• CALL 25 on ABC · **+1.0%** today\n• spread 5.0%, $10\n"
-    assert "pitch_card" in _rules(fc, text)
+    option = "**🚨 Alert · 9:20 AM CT**\n\n**Idea**\n• CALL 25 on ABC · **+1.0%** today\n• spread 5.0%, $10\n"
+    assert _rules(fc, option) == []
