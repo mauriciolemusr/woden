@@ -52,6 +52,8 @@ MAX_BYTES = 64 * 1024
 EXIT_NO_PEER = 3  # serve: no client; relay: no pipe
 
 DEFAULT_HOST = "mauricio-server"
+# Full path: a bare "ssh" lets Windows take an ssh.exe from the current folder, and this process gets the secrets.
+SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
 DEFAULT_REMOTE_PYTHON = r"C:\Users\you\Documents\dev\code\woden-tools\.venv\Scripts\python.exe"
 
 WEB_NAMES = (login._DPAPI_WEB_USER, login._DPAPI_WEB_PASS)
@@ -604,6 +606,13 @@ def _remote(host: str, remote_python: str, start_task: str | None) -> str:
     return remote_command(remote_python, start_task)
 
 
+def _run_ssh(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """The real `run` of a push: start `SSH` in place of the name in argv[0]."""
+    if not os.path.isfile(SSH):
+        raise ConfigError(f"ssh not found: {SSH} (install the Windows OpenSSH client): nothing sent")
+    return subprocess.run([SSH, *argv[1:]], **kwargs)
+
+
 def _send(host: str, command: str, payload: bytes, values: list[str], run) -> tuple[dict[str, dict], str]:
     """Run ssh once with all of `payload` on stdin: (answers by name, problem text or "")."""
     answers: dict[str, dict] = {}
@@ -639,7 +648,7 @@ def push(
     test_items: list[str] | None = None,
     allow_token: bool = False,
     dry_run: bool = False,
-    run=subprocess.run,
+    run=_run_ssh,
 ) -> int:
     """On this PC: send the items to the server and check each proof. Prints no value."""
     if names and test_items:
@@ -685,7 +694,7 @@ def push_browser_key(
     remote_python: str = DEFAULT_REMOTE_PYTHON,
     start_task: str | None = None,
     dry_run: bool = False,
-    run=subprocess.run,
+    run=_run_ssh,
 ) -> int:
     """On this PC: send the cookie key of the profile to the server. The profile is only read.
 
