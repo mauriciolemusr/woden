@@ -1,0 +1,104 @@
+"""v2msg item 14: log in at once after the daily expiry, retry, alert only after 2 failures."""
+
+import subprocess
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from woden_etrade import token_watch as tw
+
+# 11/24 22:55 CT = 23:55 New York (dead guard). 23:00 CT = midnight New York (the real expiry).
+GUARD = datetime(2026, 11, 25, 4, 55, tzinfo=timezone.utc)
+MIDNIGHT = GUARD + timedelta(minutes=5)
+
+
+class Fake(tw.Probes):
+    """A dead token. Each login takes the next result; exit 0 makes the token ACTIVE."""
+
+    def __init__(self, *logins):
+        self.state, self.results, self.logins = "DEAD", list(logins), 0
+        super().__init__(lambda: (self.state, 1), lambda: (True, None, False), self.login, lambda now, log: (True, None))
+
+    def login(self):
+        self.logins += 1
+        result = self.results.pop(0)
+        if result[0] == 0:
+            self.state = "ACTIVE"
+        return result
+
+
+def at(minutes):
+    return MIDNIGHT + timedelta(minutes=minutes)
+
+
+def test_no_login_before_midnight_then_login_at_once():
+    st, probe = {}, Fake((0, ""))
+    guard = tw.run(GUARD, st, probe)
+    assert guard["etrade"] == "EXPIRING" and guard["lines"] == [] and probe.logins == 0
+    first = tw.run(MIDNIGHT, st, probe)
+    assert first["etrade"] == "LOGGED_IN" and first["lines"] == [] and probe.logins == 1
+
+
+def test_fail_fail_gives_one_alert_then_one_recovery_line():
+    st, probe = {}, Fake((5, "x"), (5, "x"), (0, ""))
+    lines = [tw.run(at(m), st, probe)["lines"] for m in (0, 5, 10)]
+    assert probe.logins == 3  # every run tries; no 30 minute wait
+    assert lines[0] == []
+    assert lines[1][0].startswith("E*TRADE DOWN: login failed 2 time(s)")
+    assert lines[2] == ["E*TRADE is back (ACTIVE). It was down since 23:05 CT."]
+    assert tw.run(at(15), st, probe)["lines"] == [] and st["etrade"] == {}
+
+
+def test_fail_then_ok_gives_no_alert_and_resets_the_count():
+    st, probe = {}, Fake((8, "timeout after 240 s"), (0, ""))
+    assert tw.run(at(0), st, probe)["lines"] == []
+    assert tw.run(at(5), st, probe)["lines"] == [] and probe.logins == 2
+    assert st["etrade"] == {}
+
+
+def test_fast_tries_then_every_30_minutes():
+    st, probe = {}, Fake(*[(8, "browser error (TimeoutError)")] * 5)
+    for minutes in range(0, 45, 5):
+        tw.run(at(minutes), st, probe)
+    assert probe.logins == 4  # 23:00, 23:05, 23:10, then 23:40
+
+
+@pytest.mark.parametrize("why", [
+    "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window",
+    "E*TRADE rejected the username or password",
+    "login form still shown 15 s after submit (rejected or page changed)",
+    "page after login not recognised (page changed?)",
+    "",
+])
+def test_sms_or_password_failure_alerts_at_once_and_never_retries(why):
+    st, probe = {}, Fake((8, why))
+    first = tw.run(at(0), st, probe)
+    assert len(first["lines"]) == 1 and "no retry" in first["lines"][0]
+    assert ("needs an SMS code" in first["lines"][0]) == why.startswith("2FA")
+    for minutes in (5, 45, 120):
+        tw.run(at(minutes), st, probe)
+    assert probe.logins == 1
+
+
+def test_login_command_names_the_mode_and_success_has_no_reason(monkeypatch):
+    seen = {}
+
+    def fake_run(command, **kwargs):
+        seen.update(command=command, timeout=kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout='{"ok":true}\n', stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert tw.etrade_login() == (0, "")
+    assert seen["command"][3:6] == ["login", "--mode", "auto"]
+    assert seen["timeout"] < tw.LOCK_STALE_MIN * 60  # the lock outlives the longest login
+
+
+def test_dry_run_prints_the_plan_and_changes_nothing(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(tw.clock, "now", lambda: MIDNIGHT)
+    probe = Fake()
+    args = ["--dry-run", "--state", str(tmp_path / "s.json"), "--log", str(tmp_path / "l.log")]
+    assert tw.main(args, probe) == 0
+    out = capsys.readouterr().out
+    assert "this run would: login --mode auto" in out and "next expiry 2026-11-25 23:00 CT" in out
+    assert probe.logins == 0 and list(tmp_path.iterdir()) == []

@@ -2,16 +2,19 @@
 
 Run it from a scheduler every 5 minutes, 24 hours a day, 7 days a week:
 
-    python -m woden_etrade.token_watch [--verbose]
+    python -m woden_etrade.token_watch [--verbose | --dry-run]
 
 Each run does three things:
 1. E*TRADE keepalive. A token that has not renewed for 30 minutes is renewed (one GET, no browser).
    An idle token (IDLE_RISK) is renewed at once. After the midnight New York expiry (DEAD) or with no
-   token, it tries one headless `login`. It retries at most every 30 minutes. Exit 8 of `login` means
-   an SMS code is needed: it never retries that, it says so, and it waits for a human.
+   token, the first run at or after midnight runs `login --mode auto` at once. It does not log in in the
+   last 5 minutes before midnight: that token would end at midnight. A failed login is tried again on the
+   next 2 runs, then every 30 minutes. The alert comes after 2 failed logins in a row. Exit 8 of `login`
+   is every browser failure: only the reasons in _RETRYABLE are tried again. An SMS code request, a
+   refused password or an unknown reason gets one alert at once and no retry; it waits for a human.
 2. Claude login probe. `claude auth status` (the check Hermes itself makes), plus a scan of the
    Hermes errors.log for a ClaudeCodeLoggedOut or HTTP 401 line in the last 10 minutes.
-3. One alert line per incident on stdout, within one run (5 minutes) of the failure. The line repeats
+3. One alert line per incident on stdout (E*TRADE login: after the second failed try). The line repeats
    every 60 minutes while the failure lasts, and one line says when it ends. Nothing prints on success.
 
 It never prints a token, a key or an account number. It sends no write call. It uses no model.
@@ -25,13 +28,16 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from . import clock, config, output, secrets, tokens
 
 RENEW_AFTER_MIN = 30
-LOGIN_RETRY_MIN = 30
+LOGIN_FAST_TRIES = 3  # this many failed logins in a row retry on the next run (5 min)
+LOGIN_RETRY_MIN = 30  # after those: one try every 30 minutes
+ALERT_AFTER_FAILS = 2
+LOGIN_MODE = "auto"  # the CLI default: headless; one hidden try only if the first page does not load
 REPEAT_ALERT_MIN = 60
 CLAUDE_WINDOW_MIN = 10
 LOCK_STALE_MIN = 12
@@ -44,6 +50,17 @@ SMS_FIX = r"run `powershell -File C:\Users\you\Documents\dev\code\woden-tools\sc
 
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})")
 _CLAUDE_MARKS = ("ClaudeCodeLoggedOut", "HTTP 401")
+# Exit 8 is every browser login failure (login.py). Only these reasons are tried again: none of them is
+# an SMS code request or a refused password. Any other exit 8 reason stops the tries (fail closed).
+_RETRYABLE = (
+    "timeout after", "browser error", "browser could not start", "login form not found",
+    "login still processing", "accept button not found", "verifier not found", "token exchange failed",
+)
+_PENDING = ("EXPIRING", "RETRY")  # no alert and no recovery line yet
+_LOGIN_KEYS = (
+    "sms_needed", "blocked_why", "login_fails",
+    "last_login_at", "last_login_clock", "last_login_code", "last_login_reason",
+)
 
 
 # ---- the probes (real ones; tests pass fakes) ------------------------------
@@ -79,16 +96,18 @@ def etrade_renew() -> tuple[bool, str | None, bool]:
 
 
 def etrade_login() -> tuple[int, str]:
-    """One headless login (`woden-etrade login`, which tries a renew first). Return (exit code, short reason)."""
+    """One unattended login (`woden-etrade login`, which tries a renew first). Return (exit code, short reason)."""
     try:
         done = subprocess.run(
-            [sys.executable, "-m", "woden_etrade.cli", "login", "--timeout", str(LOGIN_TIMEOUT)],
+            [sys.executable, "-m", "woden_etrade.cli", "login", "--mode", LOGIN_MODE, "--timeout", str(LOGIN_TIMEOUT)],
             cwd=config.ROOT, capture_output=True, text=True, timeout=LOGIN_TIMEOUT + 60,
         )
     except subprocess.TimeoutExpired:
         return 124, "login timed out"
     except OSError as error:
         return 127, f"login could not start ({type(error).__name__})"
+    if done.returncode == 0:
+        return 0, ""
     lines = [x for x in ((done.stderr or "") + "\n" + (done.stdout or "")).splitlines() if x.strip()]
     reason = lines[-1] if lines else ""
     try:
@@ -184,8 +203,22 @@ def _minutes(since_iso: str | None, now: datetime) -> float | None:
         return None
 
 
+def _before_midnight(now: datetime) -> bool:
+    """True in the dead guard before midnight New York. A login then gives a token that ends at midnight."""
+    local = now.astimezone(tokens.NY)
+    return local.hour == 23 and local.minute >= 60 - config.DEAD_GUARD_MINUTES
+
+
+def _login_wait(now: datetime, st: dict) -> bool:
+    """True when the fast tries are used up and the last try is less than 30 minutes old."""
+    if st.get("login_fails", 0) < LOGIN_FAST_TRIES:
+        return False
+    waited = _minutes(st.get("last_login_at"), now)
+    return waited is not None and waited < LOGIN_RETRY_MIN
+
+
 def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER_MIN) -> tuple[str, str | None]:
-    """Return (word, reason): word is OK, RENEWED, LOGGED_IN or DOWN."""
+    """Return (word, reason): word is OK, RENEWED, LOGGED_IN, EXPIRING, RETRY or DOWN."""
     state, since = probes.etrade_status()
     login_needed = state in (tokens.DEAD, tokens.NO_TOKEN)
     reason = {
@@ -202,11 +235,12 @@ def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RE
         reason = why or "the renew failed"
     if not login_needed:
         return "DOWN", reason
-    # The token is dead: one headless login, spaced out, never after an SMS demand.
+    # A login is needed. Never again after an SMS demand or a refused password.
     if st.get("sms_needed"):
-        return "DOWN", f"login needs an SMS code; {SMS_FIX}"
-    waited = _minutes(st.get("last_login_at"), now)
-    if waited is not None and waited < LOGIN_RETRY_MIN:
+        return "DOWN", st.get("blocked_why") or f"login needs an SMS code; {SMS_FIX}"
+    if _before_midnight(now):
+        return "EXPIRING", "the token ends at midnight New York; the login runs on the first run after it"
+    if _login_wait(now, st):
         return "DOWN", f"{reason}; last login try at {st.get('last_login_clock')} failed: {st.get('last_login_reason')}"
     code, why = probes.etrade_login()
     st.update(last_login_at=now.isoformat(), last_login_clock=_ct(now), last_login_code=code, last_login_reason=why)
@@ -214,11 +248,15 @@ def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RE
         after, _ = probes.etrade_status()
         if after in (tokens.ACTIVE, tokens.IDLE_RISK):
             return "LOGGED_IN", None
-        return "DOWN", "login said OK but the token is not active"
-    if code == config.EXIT_LOGIN_FAILURE:
-        st["sms_needed"] = True
-        return "DOWN", f"login needs an SMS code (exit 8); no retry; {SMS_FIX}"
-    return "DOWN", f"login failed (exit {code}): {why}"
+        why = st["last_login_reason"] = "login said OK but the token is not active"
+    elif code == config.EXIT_LOGIN_FAILURE and not why.lower().startswith(_RETRYABLE):
+        what = "login needs an SMS code" if why.startswith("2FA") else f"login failed: {why}"
+        fix = SMS_FIX if why.startswith("2FA") else SMS_FIX.replace(" and type the SMS code", " and watch the log on")
+        st.update(sms_needed=True, blocked_why=f"{what}; no retry; {fix}")
+        return "DOWN", st["blocked_why"]
+    fails = st["login_fails"] = st.get("login_fails", 0) + 1
+    word = "DOWN" if fails >= ALERT_AFTER_FAILS else "RETRY"
+    return word, f"login failed {fails} time(s) in a row: {why}"
 
 
 def _alert(now: datetime, st: dict, ok: bool, down_line: str, up_line: str) -> str | None:
@@ -249,13 +287,17 @@ def run(
     cl = state.setdefault("claude", {})
     lines: list[str] = []
     word, reason = _watch_etrade(now, et, probes, renew_after)
-    note = _alert(
-        now, et, word != "DOWN",
-        f"E*TRADE DOWN: {reason}. Since {{since}}. Quotes, options and positions are blind until fixed.",
-        "E*TRADE is back (ACTIVE). It was down since {since}.",
-    )
-    if note:
-        lines.append(note)
+    if word not in _PENDING:
+        note = _alert(
+            now, et, word != "DOWN",
+            f"E*TRADE DOWN: {reason}. Since {{since}}. Quotes, options and positions are blind until fixed.",
+            "E*TRADE is back (ACTIVE). It was down since {since}.",
+        )
+        if note:
+            lines.append(note)
+        if word != "DOWN":  # a good token ends the count of failed logins
+            for key in _LOGIN_KEYS:
+                et.pop(key, None)
     result = {"etrade": word, "etradeReason": reason, "claude": "SKIPPED", "claudeReason": None}
     if claude:
         ok, why = probes.claude(now, errors_log)
@@ -316,6 +358,35 @@ class _Lock:
             self.path.unlink(missing_ok=True)
 
 
+def plan(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER_MIN) -> str:
+    """What a run would do now and at the next expiry. Reads the token state only; calls nothing else."""
+    state, since = probes.etrade_status()
+    if state in (tokens.DEAD, tokens.NO_TOKEN):
+        if st.get("sms_needed"):
+            action = "nothing: automatic login is stopped until a human logs in"
+        elif _before_midnight(now):
+            action = "wait for midnight New York"
+        elif _login_wait(now, st):
+            action = "wait: the next login try is 30 minutes after the last one"
+        else:
+            action = f"login --mode {LOGIN_MODE}"
+    elif state == tokens.IDLE_RISK or since is None or since >= renew_after:
+        action = "renew"
+    else:
+        action = "nothing"
+    day = now.astimezone(tokens.NY).date() + timedelta(days=1)
+    expiry = datetime.combine(day, time(0), tokens.NY).astimezone(output.CT)
+    return "\n".join([
+        "token-watch dry run: no renew, no login, no state write, no log write.",
+        f"now {now.astimezone(output.CT):%Y-%m-%d %H:%M} CT; E*TRADE token {state}; last renew {since} min ago",
+        f"this run would: {action}",
+        f"next expiry {expiry:%Y-%m-%d %H:%M} CT; the first run at or after it does: "
+        f"login --mode {LOGIN_MODE} --timeout {LOGIN_TIMEOUT}",
+        f"failed login: {LOGIN_FAST_TRIES} tries 5 min apart, then every {LOGIN_RETRY_MIN} min; "
+        f"alert after {ALERT_AFTER_FAILS} failed logins; SMS code or refused password: alert at once, no retry",
+    ])
+
+
 def main(argv: list[str] | None = None, probes: Probes | None = None) -> int:
     parser = argparse.ArgumentParser(prog="token-watch", description=__doc__.split("\n")[0])
     parser.add_argument("--state", default=os.environ.get(STATE_ENV) or str(config.ROOT / DEFAULT_STATE))
@@ -324,10 +395,14 @@ def main(argv: list[str] | None = None, probes: Probes | None = None) -> int:
     parser.add_argument("--renew-after", type=int, default=RENEW_AFTER_MIN, help="renew when the last renew is this many minutes old (default %(default)s)")
     parser.add_argument("--no-claude", action="store_true", help="skip the Claude login probe")
     parser.add_argument("--verbose", action="store_true", help="print one status line even when all is well")
+    parser.add_argument("--dry-run", action="store_true", help="print the plan; no renew, no login, no state or log write")
     args = parser.parse_args(argv)
 
     now = clock.now()
     state_path, log_path = Path(args.state), Path(args.log)
+    if args.dry_run:
+        print(plan(now, _load(state_path).get("etrade", {}), probes or Probes(), args.renew_after))
+        return 0
     with _Lock(state_path.with_suffix(".lock"), now) as lock:
         if not lock.held:
             if args.verbose:
