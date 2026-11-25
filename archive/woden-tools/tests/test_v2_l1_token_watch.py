@@ -40,13 +40,13 @@ def test_dead_token_one_login_one_down_line_then_repeat_and_recovery():
     st = {}
     probe = Fake(state=("DEAD", None), login=(5, "browser failed"))
     first = tw.run(T0, st, probe)
-    assert len(first["lines"]) == 1 and first["lines"][0].startswith("E*TRADE DOWN:") and probe.logins == 1
+    assert first["lines"] == [] and probe.logins == 1  # one failure: no line yet
     again = tw.run(T0 + timedelta(minutes=5), st, probe)
-    assert again["lines"] == [] and probe.logins == 1  # no second line, no login spam
-    later = tw.run(T0 + timedelta(minutes=65), st, probe)
-    assert later["lines"][0].startswith("E*TRADE STILL DOWN:") and probe.logins == 2
+    assert again["lines"][0].startswith("E*TRADE DOWN:") and probe.logins == 2
+    later = tw.run(T0 + timedelta(minutes=70), st, probe)
+    assert later["lines"][0].startswith("E*TRADE STILL DOWN:") and probe.logins == 3
     probe.state, probe.login_result = ("ACTIVE", 1), (0, "")
-    back = tw.run(T0 + timedelta(minutes=70), st, probe)
+    back = tw.run(T0 + timedelta(minutes=75), st, probe)
     assert back["lines"][0].startswith("E*TRADE is back") and st["etrade"] == {}
 
 
@@ -78,9 +78,11 @@ def test_errors_log_scan_finds_recent_401_only(tmp_path):
     assert ok is False and "23:57:10" in why
 
 
-def test_main_writes_state_log_and_prints_alert(tmp_path, capsys):
+def test_main_writes_state_log_and_prints_alert(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(tw.clock, "now", lambda: T0)  # outside the pre-midnight guard
     probe = Fake(state=("DEAD", None), login=(5, "x"))
     args = ["--state", str(tmp_path / "s.json"), "--log", str(tmp_path / "l.log"), "--no-claude"]
+    assert tw.main(args, probe) == 0 and capsys.readouterr().out == ""  # first failed login
     assert tw.main(args, probe) == 0
     assert capsys.readouterr().out.startswith("E*TRADE DOWN:")
     assert json.loads((tmp_path / "s.json").read_text())["etrade"]["down_since"]
