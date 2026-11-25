@@ -12,6 +12,7 @@ NOTE: this lane had no live E*TRADE run. Every selector and URL below is a
 first guess from notes 14 and 22. If a live run fails, fix the table here.
 """
 
+import atexit
 import re
 import sys
 from urllib.parse import urlsplit
@@ -187,9 +188,13 @@ SHOT_SKIPPED_CODE = "skipped (2FA code page)"
 # The SMS code from a file (an unattended run with WODEN_ETRADE_SMS_CODE_FILE). Every reason of
 # this path starts with "2FA": token_watch then stops all retries, so no second SMS is sent.
 SMS_CODE_MARGIN_SECONDS = 30.0  # stop the wait for the file this long before the deadline
+SMS_SEND_MIN_SECONDS = 90.0  # click "Send code" only with this much time left: else the SMS is wasted
 MAX_CODE_FIELD_POLLS = 6  # the code field can show late: look this many times (3 s)
 MAX_CODE_PAGE_POLLS = 30  # 2FA polls after the submit (15 s): then the code was not taken
-TWOFA_NO_TIME = "2FA: not enough time left to wait for an SMS code; no code sent"
+TWOFA_NO_TIME = (
+    f"2FA: the run started too late: less than {SMS_SEND_MIN_SECONDS:g} s left before the deadline; "
+    "no code sent"
+)
 TWOFA_STALE_FILE = "2FA: cannot delete the old SMS code file; no code sent"
 TWOFA_NO_BUTTON = "2FA: 'Send code' button not found (page changed?); no code sent"
 TWOFA_NO_CODE = "2FA: no SMS code arrived in the code file before the deadline"
@@ -251,9 +256,10 @@ class PageDriver(Protocol):
     def window_visible(self) -> bool:
         """Headed only: show the browser window and say if it is visible on the desktop."""
 
-    def click_send_code(self) -> bool:
+    def click_send_code(self, before_click: Callable[[], None] | None = None) -> bool:
         """Click the "Send code" button of the 2FA page. False if there is none. Never clicks
-        "Resend code". The flow calls it one time at most in a run."""
+        "Resend code". The flow calls it one time at most in a run. `before_click` runs after
+        the button is found and before the click; if it raises, there is no click."""
 
     def type_sms_code(self, code: str) -> bool:
         """Code file only. Type the code with real key events. False if there is no code field."""
@@ -503,7 +509,8 @@ def _fail_on_deadline(timeout: float, waiting_2fa: bool) -> LoginFailed:
 
 class _SmsCodeStep:
     """The second factor of one unattended run with a code file: at most one "Send code" click,
-    one code and one submit. The code goes only to the driver: no trace, reason or file holds it."""
+    one code and one submit. The code goes only to the driver: no trace, reason or file holds it.
+    The send log (see sms_code.py) allows at most 2 clicks in 24 hours, across runs."""
 
     def __init__(self, driver: PageDriver, code_file: Path, deadline: Deadline, trace: Trace) -> None:
         self.driver, self.code_file, self.deadline, self.trace = driver, code_file, deadline, trace
@@ -518,13 +525,13 @@ class _SmsCodeStep:
             if self.polls > MAX_CODE_PAGE_POLLS:
                 raise LoginFailed(TWOFA_STILL_SHOWN)
             return False
-        if self.deadline.remaining() <= SMS_CODE_MARGIN_SECONDS:
+        if self.deadline.remaining() < SMS_SEND_MIN_SECONDS:
             raise LoginFailed(TWOFA_NO_TIME)
         try:
             sms_code.discard(self.code_file)  # a file from before the SMS cannot hold its code
         except OSError:
             raise LoginFailed(TWOFA_STALE_FILE) from None
-        if not self.driver.click_send_code():
+        if not self.driver.click_send_code(before_click=self._log_send):
             self.polls += 1
             if self.polls >= MAX_SEND_CODE_POLLS:
                 raise LoginFailed(TWOFA_NO_BUTTON)
@@ -534,6 +541,13 @@ class _SmsCodeStep:
         self._enter(self._wait())
         self.submitted, self.polls = True, 0
         return True
+
+    def _log_send(self) -> None:
+        """The button is there and the click is next: the log gets the send first."""
+        try:
+            sms_code.record_send(sms_code.send_log_path())
+        except sms_code.SendLogError as error:
+            raise LoginFailed(f"2FA: {error}; no code sent") from None
 
     def _wait(self) -> str:
         """The code from the file. A bad file fails at once: there is no second read."""
@@ -884,8 +898,9 @@ def run(
     try in hidden mode if the first navigation fails).
     """
     trace = Trace(assist=assist)
+    code_file = None if assist or mode == HEADED else sms_code.code_file_from_env()
     try:
-        return _run(mode, force, browser, debug, deadline, driver_factory, trace, assist)
+        return _run(mode, force, browser, debug, deadline, driver_factory, trace, assist, code_file)
     except DeadlineExceeded:
         failure = LoginFailed(f"timeout after {deadline.seconds:g} s")
     except LoginFailed as error:
@@ -895,6 +910,10 @@ def run(
             raise
         reason = error.reason if isinstance(error, ETradeError) else f"unexpected {type(error).__name__}"
         failure = LoginFailed(reason)
+    finally:
+        if code_file is not None:  # also after a failure, and a code that came after the wait ended
+            _remove_code_file(code_file)
+            atexit.register(_remove_code_file, code_file)  # one more try when the process ends
     if trace.sms_run and not failure.reason.startswith("2FA"):
         failure = LoginFailed(f"2FA: {failure.reason}")  # token_watch must not retry: no second SMS
     failure.extra["steps"] = list(trace.steps)  # a failure without --debug still says how far it went
@@ -903,13 +922,19 @@ def run(
     raise failure from None
 
 
-def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist) -> api.Result:
-    code_file = None if assist or mode == HEADED else sms_code.code_file_from_env()
+def _remove_code_file(path: Path) -> None:
+    """Never raises. A file that stays is tried again: at process exit, and at the next run."""
+    try:
+        sms_code.discard(path)
+    except OSError:
+        pass
+
+
+def _run(mode, force, browser, debug, deadline, driver_factory, trace, assist, code_file) -> api.Result:
     if code_file is not None:
-        try:
-            sms_code.discard(code_file)  # a file from before this run holds a stale code
-        except OSError:
-            pass  # tried again before "Send code": no code is sent if the file stays
+        # A file from before this run holds a stale code. If it stays, it is tried again before
+        # "Send code": no code is sent while the file stays.
+        _remove_code_file(code_file)
     if not force:
         renewed = _renew_first(deadline)
         if renewed is not None:

@@ -11,6 +11,7 @@ stops Playwright, then kills any child process that is still alive.
 
 import re
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -363,11 +364,14 @@ class PlaywrightDriver:
             clock.sleep(WINDOW_POLL_SECONDS)
             waited += WINDOW_POLL_SECONDS
 
-    def click_send_code(self) -> bool:
-        """Click "Send code" (never "Resend code": the table anchors the name). False if none."""
+    def click_send_code(self, before_click: Callable[[], None] | None = None) -> bool:
+        """Click "Send code" (never "Resend code": the table anchors the name). False if none.
+        `before_click` runs between the find and the click; if it raises, there is no click."""
         button = self._visible("send_code")
         if button is None:
             return False
+        if before_click is not None:
+            before_click()
         button.click()
         self._wait_load()
         return True

@@ -1,18 +1,25 @@
-"""The SMS code file: how a human gives the 6-digit code to a login that has no window.
+"""The SMS code file: how a human gives the 6-digit code to a login that has no window. And the
+SMS send log: at most 2 SMS in 24 hours, across runs.
 
     python -m woden_etrade.sms_code put --file <path>     (the code comes on stdin, never in argv)
 
 `login` uses a code file only when WODEN_ETRADE_SMS_CODE_FILE names one (see login.py). It reads
 the file one time, overwrites it and deletes it. No message from this module holds the code.
+
+Such a login also writes the time of each SMS into the send log (var/sms-sends.json) before it
+clicks "Send code". The log holds times only. There is no override of the limit.
 """
 
 import argparse
+import contextlib
+import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import clock
+from . import clock, config
 
 CODE_FILE_ENV = "WODEN_ETRADE_SMS_CODE_FILE"
 CODE_FORMAT = re.compile(r"[0-9]{6}")
@@ -20,6 +27,11 @@ BAD_CODE = "the SMS code must be exactly 6 digits"
 MAX_BYTES = 64  # 6 digits and white space: a longer file is not a code
 FILE_TRIES = 5  # Windows can hold a file for a moment (a reader, a virus scan)
 FILE_WAIT_SECONDS = 0.2
+SEND_LOG_ENV = "WODEN_ETRADE_SMS_SEND_LOG"  # path override, for tests
+DEFAULT_SEND_LOG = "var/sms-sends.json"  # under the repo root; gitignored
+SEND_LIMIT = 2
+SEND_WINDOW = timedelta(hours=24)
+MAX_LOG_BYTES = 65536  # the log holds a few times: a longer file is damaged
 
 
 class SmsCodeError(Exception):
@@ -77,6 +89,95 @@ def take(path: Path) -> str | None:
         return None
     discard(path)
     return parse(data.decode("ascii", "replace"))
+
+
+# ---- the send log: at most SEND_LIMIT SMS in SEND_WINDOW ------------------
+
+
+class SendLogError(Exception):
+    """No SMS may be sent. The message is safe for an alert: a file name and times only."""
+
+
+def send_log_path() -> Path:
+    """A relative override is under the repo root, so every caller reads the same file."""
+    return config.ROOT / (os.environ.get(SEND_LOG_ENV) or DEFAULT_SEND_LOG)
+
+
+def read_sends(path: Path) -> list[datetime]:
+    """The send times, oldest first. No file: no send yet. SendLogError if it cannot be trusted."""
+    data = b""
+
+    def read() -> None:
+        nonlocal data
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_LOG_BYTES + 1)
+
+    try:
+        _retry(read)
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        raise SendLogError(f"the SMS send log {path.name} cannot be read ({type(error).__name__})") from None
+    try:
+        if len(data) > MAX_LOG_BYTES:
+            raise ValueError
+        entries = json.loads(data.decode("utf-8"))["sends"]
+        if not isinstance(entries, list):
+            raise ValueError
+        times = [datetime.fromisoformat(entry) for entry in entries]
+        # no time zone, or a year at the edge of the calendar (the date arithmetic would overflow)
+        if any(moment.tzinfo is None or not 2000 <= moment.year < 9000 for moment in times):
+            raise ValueError
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise SendLogError(f"the SMS send log {path.name} is damaged") from None
+    return sorted(times)
+
+
+@contextlib.contextmanager
+def _locked(path: Path):
+    """One process at a time. The system drops the lock when the process ends, also on a kill."""
+    with open(path, "a+b") as handle:
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+
+            _retry(lambda: msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1))
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            _retry(lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB))
+            yield  # closing the file drops the lock
+
+
+def record_send(path: Path) -> None:
+    """Call BEFORE the click on "Send code": check the limit, then write the time and flush it to
+    disk. SendLogError means: do not click."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _locked(path.with_name(f"{path.name}.lock")):
+            now = clock.now()
+            recent = [moment for moment in read_sends(path) if now - moment < SEND_WINDOW]
+            if len(recent) >= SEND_LIMIT:
+                free = recent[-SEND_LIMIT] + SEND_WINDOW + timedelta(seconds=59)  # round up to a minute
+                local = free.astimezone().isoformat(sep=" ", timespec="minutes")
+                raise SendLogError(f"SMS limit reached ({SEND_LIMIT} in 24 h); next allowed at {local}")
+            entries = [moment.astimezone(timezone.utc).isoformat() for moment in [*recent, now]]
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump({"sends": entries}, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            _retry(lambda: os.replace(tmp, path))
+    except OSError as error:
+        raise SendLogError(f"cannot write the SMS send log {path.name} ({type(error).__name__})") from None
+
+
+# ---- the code file ---------------------------------------------------------
 
 
 def _create_owner_only(path: Path) -> int:

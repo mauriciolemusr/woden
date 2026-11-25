@@ -12,6 +12,8 @@ Each run does three things:
    next 2 runs, then every 30 minutes. The alert comes after 2 failed logins in a row. Exit 8 of `login`
    is every browser failure: only the reasons in _RETRYABLE are tried again. An SMS code request, a
    refused password or an unknown reason gets one alert at once and no retry; it waits for a human.
+   With a code file (WODEN_ETRADE_SMS_CODE_FILE), a failed login during which an SMS send was logged
+   is the same as an SMS code request, whatever its exit code or reason says.
 2. Claude login probe. `claude auth status` (the check Hermes itself makes), plus a scan of the
    Hermes errors.log for a ClaudeCodeLoggedOut or HTTP 401 line in the last 10 minutes.
 3. One alert line per incident on stdout (E*TRADE login: after the second failed try). The line repeats
@@ -31,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from . import clock, config, output, secrets, tokens
+from . import clock, config, output, secrets, sms_code, tokens
 
 RENEW_AFTER_MIN = 30
 LOGIN_FAST_TRIES = 3  # this many failed logins in a row retry on the next run (5 min)
@@ -218,6 +220,17 @@ def _login_wait(now: datetime, st: dict) -> bool:
     return waited is not None and waited < LOGIN_RETRY_MIN
 
 
+def _sms_sends() -> list | str | None:
+    """The SMS send log, to compare before and after a login. None without a code file: the log is
+    then not read."""
+    if sms_code.code_file_from_env() is None:
+        return None
+    try:
+        return sms_code.read_sends(sms_code.send_log_path())
+    except sms_code.SendLogError:
+        return "unreadable"
+
+
 def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER_MIN) -> tuple[str, str | None]:
     """Return (word, reason): word is OK, RENEWED, LOGGED_IN, EXPIRING, RETRY or DOWN."""
     state, since = probes.etrade_status()
@@ -243,16 +256,20 @@ def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RE
         return "EXPIRING", "the token ends at midnight New York; the login runs on the first run after it"
     if _login_wait(now, st):
         return "DOWN", f"{reason}; last login try at {st.get('last_login_clock')} failed: {st.get('last_login_reason')}"
+    sends_before = _sms_sends()
     code, why = probes.etrade_login()
+    sms_sent = _sms_sends() != sends_before
     st.update(last_login_at=now.isoformat(), last_login_clock=_ct(now), last_login_code=code, last_login_reason=why)
     if code == 0:
         after, _ = probes.etrade_status()
         if after in (tokens.ACTIVE, tokens.IDLE_RISK):
             return "LOGGED_IN", None
         why = st["last_login_reason"] = "login said OK but the token is not active"
-    elif code == config.EXIT_LOGIN_FAILURE and not why.lower().startswith(_RETRYABLE):
-        what = "login needs an SMS code" if why.startswith("2FA") else f"login failed: {why}"
-        fix = SMS_FIX if why.startswith("2FA") else SMS_FIX.replace(" and type the SMS code", " and watch the log on")
+    # A send during a failed run is a 2FA failure, also after a timeout or a kill: no second SMS.
+    if sms_sent or (code == config.EXIT_LOGIN_FAILURE and not why.lower().startswith(_RETRYABLE)):
+        twofa = sms_sent or why.startswith("2FA")
+        what = "login needs an SMS code" if twofa else f"login failed: {why}"
+        fix = SMS_FIX if twofa else SMS_FIX.replace(" and type the SMS code", " and watch the log on")
         st.update(sms_needed=True, blocked_why=f"{what}; no retry; {fix}")
         return "DOWN", st["blocked_why"]
     fails = st["login_fails"] = st.get("login_fails", 0) + 1

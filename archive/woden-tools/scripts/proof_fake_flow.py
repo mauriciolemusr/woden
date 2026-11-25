@@ -1,6 +1,7 @@
 """Manual proof: the real browser driver runs the login flow against a LOCAL fake page. Not part of pytest.
 
 Run:  uv run python scripts/proof_fake_flow.py --mode headless|hidden [--browser msedge] [--twofa|--twofa-wrong]
+          [--runs N] [--send-log <temp path>]
 
 A tiny HTTP server on 127.0.0.1 (a free port, closed at the end) plays the pages of the flow:
 log on form -> Accept page -> verifier page. The real `PlaywrightDriver` and the real
@@ -14,12 +15,16 @@ the text of a real browser error (`login.safe_error_text`).
 the fake human writes the code file with `python -m woden_etrade.sms_code put` (FAKE digits). A
 stale code file is there before the run. The site takes the right code one time only.
 --twofa-wrong: the human writes a wrong code. The run must fail with one submit.
+The SMS send log of these runs is a temp file, never var/sms-sends.json. --send-log keeps it in a
+file you name, so several commands share it. --runs N does N logins against one fake site. A run
+that finds 2 sends in the log must be refused before any click.
 
 No E*TRADE URL is opened. No logout URL is called. No secret is read.
 """
 
 import argparse
 import http.server
+import os
 import socketserver
 import subprocess
 import sys
@@ -28,7 +33,7 @@ import threading
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from woden_etrade import login, procs
+from woden_etrade import clock, config, login, procs, sms_code
 from woden_etrade.browser import PlaywrightDriver
 from woden_etrade.deadline import Deadline
 from woden_etrade.errors import LoginFailed
@@ -69,6 +74,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     resends = 0
     code_posts: list = []  # (code, save choice) per submit of the code page
     code_used = False
+    refused = 0  # runs that the send log refused
 
     def _page(self, body: str, code: int = 200, headers=()) -> None:
         data = body.encode()
@@ -128,32 +134,49 @@ def write_code(code_file: Path, code: str) -> None:
     )
 
 
-def twofa_proof(args, driver, trace: "login.Trace", url: str, folder: Path) -> bool:
+def recent_sends(send_log: Path) -> int:
+    return sum(clock.now() - moment < sms_code.SEND_WINDOW for moment in sms_code.read_sends(send_log))
+
+
+def twofa_proof(args, driver, trace: "login.Trace", url: str, folder: Path, send_log: Path) -> bool:
     """The SMS code step against the fake site. `folder` is a temp folder."""
     wrong = args.twofa_wrong
     code_file = folder / "sms-code.txt"
     code = WRONG_CODE if wrong else FAKE_CODE
     write_code(code_file, STALE_CODE)  # left over from an earlier day: never typed
     Handler.human = lambda: write_code(code_file, code)
+    Handler.code_posts, Handler.code_used = [], False
+    sends_before, logged_before = Handler.sends, recent_sends(send_log)
     verifier = reason = None
     try:
         verifier = login.run_flow(
             driver, url, FAKE_USER, FAKE_PASSWORD,
-            headed=False, deadline=Deadline(90), trace=trace, code_file=code_file,
+            headed=False, deadline=Deadline(180), trace=trace, code_file=code_file,
         )
     except LoginFailed as error:
         reason = error.reason
         driver.save_debug(folder / "debug", trace)
     notes = "".join(p.read_text(encoding="utf-8") for p in (folder / "debug").glob("*.txt"))
     shots = list((folder / "debug").glob("*.png"))
+    clicks, logged = Handler.sends - sends_before, recent_sends(send_log)
     clean = not any(code in text for text in (str(trace.steps), str(reason), notes, str(trace.warnings)))
     print(f"mode={args.mode} steps={trace.steps}")
-    print(f"send code clicks={Handler.sends} resend requests={Handler.resends} code submits={len(Handler.code_posts)}")
+    print(f"send code clicks={clicks} resend requests={Handler.resends} code submits={len(Handler.code_posts)}")
+    print(f"sends in the log: before={logged_before} after={logged}")
+    if logged_before >= sms_code.SEND_LIMIT:
+        Handler.refused += 1
+        print(f"failure reason: {reason}")
+        print(f"code file gone: {not code_file.exists()}; refused before any click: {clicks == 0}")
+        return (
+            clicks == 0 and Handler.resends == 0 and Handler.code_posts == [] and logged == logged_before
+            and verifier is None and (reason or "").startswith("2FA: SMS limit reached") and not code_file.exists()
+        )
     print(f"typed code is the one the human wrote: {[c for c, _ in Handler.code_posts] == [code]}")
     print(f"save this device sent as: {[save for _, save in Handler.code_posts]}")
     print(f"code file gone: {not code_file.exists()}; code absent from steps, reason, warnings and note: {clean}")
     common = (
-        Handler.sends == 1 and Handler.resends == 0 and Handler.code_posts == [(code, "yes")]
+        clicks == 1 and logged == logged_before + 1 and Handler.resends == 0
+        and Handler.code_posts == [(code, "yes")]
         and not code_file.exists() and clean and not shots and not trace.warnings
     )
     if not wrong:
@@ -164,6 +187,21 @@ def twofa_proof(args, driver, trace: "login.Trace", url: str, folder: Path) -> b
     return common and verifier is None and reason == login.TWOFA_STILL_SHOWN
 
 
+def one_run(args, url: str, send_log: Path | None) -> bool:
+    """One browser, one login, one temp profile."""
+    with tempfile.TemporaryDirectory(prefix="woden-fake-") as profile:
+        driver = PlaywrightDriver(args.browser, args.mode, Path(profile), 30.0)
+        trace = login.Trace()
+        trace.started(args.mode)
+        try:
+            if send_log is None:
+                return plain_proof(args, driver, trace, url)
+            with tempfile.TemporaryDirectory(prefix="woden-code-") as folder:
+                return twofa_proof(args, driver, trace, url, Path(folder), send_log)
+        finally:
+            driver.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--browser", default="msedge")
@@ -171,6 +209,8 @@ def main() -> int:
     twofa = ap.add_mutually_exclusive_group()
     twofa.add_argument("--twofa", action="store_true", help="the SMS code step with the right code")
     twofa.add_argument("--twofa-wrong", action="store_true", help="a wrong code: one submit, then fail")
+    ap.add_argument("--runs", type=int, default=1, help="with --twofa: this many logins, one send log")
+    ap.add_argument("--send-log", help="with --twofa: keep the SMS send log in this temp file")
     args = ap.parse_args()
     Handler.twofa = args.twofa or args.twofa_wrong
     server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
@@ -178,25 +218,29 @@ def main() -> int:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     ok = False
     try:
-        with tempfile.TemporaryDirectory(prefix="woden-fake-") as profile:
-            driver = PlaywrightDriver(args.browser, args.mode, Path(profile), 30.0)
-            trace = login.Trace()
-            trace.started(args.mode)
-            try:
-                url = f"http://127.0.0.1:{port}/e/t/etws/authorize?fake=1"
-                if Handler.twofa:
-                    with tempfile.TemporaryDirectory(prefix="woden-code-") as folder:
-                        ok = twofa_proof(args, driver, trace, url, Path(folder))
-                else:
-                    ok = plain_proof(args, driver, trace, url)
-            finally:
-                driver.close()
+        url = f"http://127.0.0.1:{port}/e/t/etws/authorize?fake=1"
+        if Handler.twofa:
+            with tempfile.TemporaryDirectory(prefix="woden-sends-") as sends:
+                send_log = Path(args.send_log or Path(sends) / "sms-sends.json").resolve()
+                if send_log == (config.ROOT / sms_code.DEFAULT_SEND_LOG).resolve():
+                    ap.error("--send-log must not be the real send log")
+                os.environ[sms_code.SEND_LOG_ENV] = str(send_log)  # never the real log
+                results = []
+                for number in range(1, args.runs + 1):
+                    results.append(one_run(args, url, send_log))
+                    print(f"run {number} of {args.runs}: {'as designed' if results[-1] else 'NOT as designed'}")
+                print(f"send code clicks in total={Handler.sends}")
+                ok = bool(results) and all(results)
+        else:
+            ok = one_run(args, url, None)
     finally:
         server.shutdown()
         server.server_close()
     left = [name for _pid, name in procs.descendants() if "msedge" in name.lower() or "node" in name.lower()]
     print(f"browser or node processes left: {left}")
     passed = "wrong code refused as designed" if args.twofa_wrong else "flow passed"
+    if Handler.refused:
+        passed = f"send limit held: {Handler.refused} run(s) refused before any click"
     print(f"RESULT: {passed if ok and not left else 'FLOW FAILED'}")
     return 0 if ok and not left else 1
 

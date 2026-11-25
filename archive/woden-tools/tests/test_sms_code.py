@@ -33,7 +33,9 @@ class CodeDriver(FakeDriver):
         self.path, self.code, self.typed = path, code, None
         self.save_found, self.submit_error = save_found, submit_error
 
-    def click_send_code(self):
+    def click_send_code(self, before_click=None):
+        if self.send_code and before_click is not None:
+            before_click()  # like the real driver: only with a button, and before the click
         found = super().click_send_code()
         if found and self.code is not None:
             self.path.write_bytes(self.code.encode())
@@ -59,7 +61,13 @@ class CodeDriver(FakeDriver):
 def code_file(tmp_path, monkeypatch):
     path = tmp_path / "sms-code.txt"
     monkeypatch.setenv(sms_code.CODE_FILE_ENV, str(path))
+    monkeypatch.setenv(sms_code.SEND_LOG_ENV, str(tmp_path / "sms-sends.json"))  # never the real log
     return path
+
+
+def new_day():
+    """A test that does many runs: forget the sends, or the limit of 2 stops the third run."""
+    sms_code.send_log_path().unlink(missing_ok=True)
 
 
 def test_without_the_variable_or_with_a_window_nothing_changes(login_run, use, tmp_path, monkeypatch):
@@ -119,6 +127,7 @@ def test_a_stale_file_is_deleted_and_never_typed(login_run, use, code_file, fake
 
 def test_bad_content_fails_at_once_with_no_second_read(login_run, use, code_file):
     for bad in ("12345", "1234567", "12345a", "123 456", "", "١٢٣٤٥٦", CODE + " " * 80 + "x"):
+        new_day()
         driver = CodeDriver(code_file, (LOGIN, TWOFA), code=bad)
         use(driver)
         code, _, lines = login_run("--force")
@@ -151,6 +160,7 @@ def test_one_submit_only_and_a_second_2fa_page_fails(login_run, use, code_file):
         for call in ("send_code", *NEW_CALLS):
             assert driver.events.count(call) == 1, call
     # a code page that stays for a moment after the submit is not a failure
+    new_day()
     driver = CodeDriver(code_file, (LOGIN, TWOFA, TWOFA, TWOFA, ACCEPT, VERIFIER))
     use(driver)
     assert login_run("--force")[0] == 0 and driver.events.count("submit_code") == 1
@@ -215,6 +225,7 @@ def test_every_failure_after_2fa_stops_the_token_watch_retries(login_run, use, c
     reasons = []
 
     def fail(driver):
+        new_day()
         use(driver)
         code, _, lines = login_run("--force")
         assert code == 8
