@@ -36,7 +36,7 @@ def message(bullet):
 
 @pytest.mark.parametrize("bullet", [
     "PITCH CARD", "**PITCH CARD**", "DEFEND stance: wait", "the name is ARMED", "a T4 trigger fired", "LULD pause",
-    "two names on the board", "**Board**", "fired in the 12:00 sweep", "Hold: 3 weeks", "**Why:** relative strength",
+    "two names on the board", "**Board**", "fired in the 12:00 sweep", "board names that fired", "today's board is empty", "Hold: 3 weeks", "**Why:** relative strength",
     "Catalysts: 2026-12-16 earnings", "Setup: a close above the high", "price 35 -> 37",
 ])
 def test_each_old_word_fails_the_format_check(bullet):
