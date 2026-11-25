@@ -1,6 +1,8 @@
 """The shared sanity check of fund quotes (item M3, 11/25). Standard library only: `livefix` runs it at send time.
 
 A fund quote is dropped, and the caller prints MISSING with the reason, when:
+- every fund of the pull shows price = prior close (at least `ROLLED_MIN` funds): a rolled-over overnight feed
+  (11/25 01:33 CT E*TRADE sent the 11/23 close, 0.0%, stamped 11/24 15:00), or
 - its day move is too far from the SPY day move (`GAP_LIMIT`, in percentage points), or
 - its price is more than `BAND_PCT` percent from the prior close (the quote's own, or a stored daily close).
 
@@ -26,6 +28,7 @@ GAP_LIMIT = {
 BAND_PCT = 25.0
 BANDED = frozenset(GAP_LIMIT) | {MARKET, "USO", "GLD", "UUP", "HYG", "LQD"}
 REF_MAX_AGE_DAYS = 7  # a stored close older than this is no reference
+ROLLED_MIN = 3  # this many funds exactly unchanged together, and none that moved, does not happen in a market
 
 
 def _num(value) -> float | None:
@@ -86,10 +89,22 @@ def ref_close(bars: list[dict], day: str | None) -> float | None:
     return None
 
 
+def _rolled_feed(quotes: dict[str, dict]) -> dict[str, str]:
+    """{symbol: reason} for all funds when not one of them moved at all. A pre-market `idle` row is not counted."""
+    funds = {s: q for s, q in quotes.items()
+             if s in BANDED and q.get("basis") != "idle" and _num(q.get("price")) and _num(q.get("prev"))}
+    if len(funds) < ROLLED_MIN or any(q["price"] != q["prev"] for q in funds.values()):
+        return {}
+    why = f"bad quote: all {len(funds)} funds show price = prior close (0.0%), a rolled-over feed"
+    return {s: why for s in funds}
+
+
 def screen(quotes: dict[str, dict], ref_closes: dict[str, float] | None = None) -> dict[str, str]:
     """{symbol: reason} for the quotes to drop. SPY is checked first: a bad SPY is not used to judge the others."""
     refs = ref_closes or {}
-    out: dict[str, str] = {}
+    out = _rolled_feed(quotes)
+    if out:
+        return out
     market = quotes.get(MARKET)
     if market:
         why = reason(MARKET, market, None, refs.get(MARKET))

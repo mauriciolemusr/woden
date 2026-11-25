@@ -117,6 +117,13 @@ def test_the_real_chip_selloff_day_passes_and_the_bad_rows_do_not():
     assert quotecheck.screen({"SPY": view(660, 722), "XLP": view(80, 80, day="2026-11-23")}) == {}
 
 
+def test_a_feed_where_no_fund_moved_is_rolled_over_and_all_of_it_is_missing():
+    flat = {s: view(p, p) for s, p in (("SPY", 722.29), ("RSP", 212.82), ("SMH", 460.18))}  # real rows 11/25 01:33 CT
+    assert set(quotecheck.screen(flat)) == {"SPY", "RSP", "SMH"}
+    assert quotecheck.screen({**flat, "QQQ": view(652.0, 651.03)}) == {}  # one fund moved: the feed is live
+    assert quotecheck.screen({s: view(q["price"], q["prev"], "idle") for s, q in flat.items()}) == {}  # pre-market
+
+
 def test_reference_close_is_the_last_one_before_the_day_and_not_an_old_one():
     bars = [{"date": "2026-11-23", "close": 212.82}, {"date": "2026-11-24", "close": 213.96}]
     assert quotecheck.ref_close(bars, "2026-11-24") == 212.82
