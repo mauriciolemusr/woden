@@ -333,8 +333,10 @@ def check_view(row: dict) -> dict:
     day = datetime.fromisoformat(stamp).astimezone(output.NY).date().isoformat() if stamp else None
     if row.get("priceBasis") == "extended":
         basis = "extended"
-    else:  # pre-market with no trade yet: its 0% is not a move
-        basis = "idle" if row.get("session") == "pre" and row.get("source") == ETRADE else "regular"
+    elif row.get("session") == "pre" and row.get("source") == ETRADE:
+        basis = "idle"  # pre-market with no trade yet: its 0% is not a move
+    else:
+        basis = "closed" if row.get("session") == "closed" else "regular"
     return {"price": row.get("price"), "prev": row.get("previousClose"), "pct": row.get("changePct"), "day": day, "basis": basis}
 
 

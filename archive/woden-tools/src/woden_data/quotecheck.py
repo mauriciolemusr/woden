@@ -1,7 +1,8 @@
 """The shared sanity check of fund quotes (item M3, 11/25). Standard library only: `livefix` runs it at send time.
 
 A fund quote is dropped, and the caller prints MISSING with the reason, when:
-- every fund of the pull shows price = prior close (at least `ROLLED_MIN` funds): a rolled-over overnight feed
+- the market is closed and every fund of the pull shows price = prior close (at least `ROLLED_MIN` funds): a
+  rolled-over overnight feed
   (11/25 01:33 CT E*TRADE sent the 11/23 close, 0.0%, stamped 11/24 15:00), or
 - its day move is too far from the SPY day move (`GAP_LIMIT`, in percentage points), or
 - its price is more than `BAND_PCT` percent from the prior close (the quote's own, or a stored daily close).
@@ -90,9 +91,10 @@ def ref_close(bars: list[dict], day: str | None) -> float | None:
 
 
 def _rolled_feed(quotes: dict[str, dict]) -> dict[str, str]:
-    """{symbol: reason} for all funds when not one of them moved at all. A pre-market `idle` row is not counted."""
+    """{symbol: reason} for all funds when not one of them moved at all. Only quotes pulled while the market is closed
+    (`basis` = "closed") count: in a session or pre-market a flat fund is normal."""
     funds = {s: q for s, q in quotes.items()
-             if s in BANDED and q.get("basis") != "idle" and _num(q.get("price")) and _num(q.get("prev"))}
+             if s in BANDED and q.get("basis") == "closed" and _num(q.get("price")) and _num(q.get("prev"))}
     if len(funds) < ROLLED_MIN or any(q["price"] != q["prev"] for q in funds.values()):
         return {}
     why = f"bad quote: all {len(funds)} funds show price = prior close (0.0%), a rolled-over feed"

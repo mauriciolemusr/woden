@@ -117,11 +117,20 @@ def test_the_real_chip_selloff_day_passes_and_the_bad_rows_do_not():
     assert quotecheck.screen({"SPY": view(660, 722), "XLP": view(80, 80, day="2026-11-23")}) == {}
 
 
-def test_a_feed_where_no_fund_moved_is_rolled_over_and_all_of_it_is_missing():
-    flat = {s: view(p, p) for s, p in (("SPY", 722.29), ("RSP", 212.82), ("SMH", 460.18))}  # real rows 11/25 01:33 CT
+def test_a_closed_market_feed_where_no_fund_moved_is_rolled_over_and_all_of_it_is_missing(monkeypatch):
+    real = (("SPY", 722.29), ("RSP", 212.82), ("SMH", 460.18))  # real rows 11/25 01:33 CT
+    flat = {s: view(p, p, "closed") for s, p in real}
     assert set(quotecheck.screen(flat)) == {"SPY", "RSP", "SMH"}
-    assert quotecheck.screen({**flat, "QQQ": view(652.0, 651.03)}) == {}  # one fund moved: the feed is live
-    assert quotecheck.screen({s: view(q["price"], q["prev"], "idle") for s, q in flat.items()}) == {}  # pre-market
+    assert quotecheck.screen({**flat, "QQQ": view(652.0, 651.03, "closed")}) == {}  # one fund moved: the feed is live
+    assert quotecheck.screen({s: view(p, p) for s, p in real}) == {}  # in a session a flat fund is not judged
+    night = dt.datetime(2026, 11, 25, 1, 40, tzinfo=schedule.CT)
+    ts = int(dt.datetime(2026, 11, 24, 15, 0, tzinfo=schedule.CT).timestamp())
+    monkeypatch.setattr(drv, "etrade_quotes",
+                        lambda s, now, sec: ({n: drv.etrade_row(item(n, p, p, 0.0, ts), now) for n, p in real}, None))
+    monkeypatch.setattr(drv, "yahoo_quotes", lambda ctx, s, now: ({}, None))
+    ctx = SimpleNamespace(cache=None, deadline=SimpleNamespace(remaining=lambda: 30.0))
+    rows, notes, _ = drv.live_quotes(ctx, [s for s, _p in real], [], night)
+    assert rows == {} and "rolled-over feed" in notes["rejected"]["SPY"]
 
 
 def test_reference_close_is_the_last_one_before_the_day_and_not_an_old_one():
