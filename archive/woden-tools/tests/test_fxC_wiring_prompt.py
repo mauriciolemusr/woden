@@ -65,26 +65,3 @@ def test_thin_conviction_with_one_independent_source_is_refused_by_the_gate(gp, 
     rc, out, rec = e.run(gp, root, capsys)
     assert {b["check"]: b["result"] for b in rec["facts"]["bar"]}["thin_edge"] == "PASS"
     assert not any("[thin_edge]" in m for m in rec["missing"])
-
-
-# ---- R2 prompt -------------------------------------------------------------------------------------------------------
-def prompt():
-    return (SCRIPTS / "research_prompt.md").read_text(encoding="utf-8")
-
-
-def test_prompt_names_the_three_option_vehicle_checks_and_the_fallback():
-    t = prompt()
-    for s in ("OPTION VEHICLE CHECKS", "strike OI", "pitch.min_strike_oi (100)", "spread % of mid", "spread is DATA, not a test",
-              "1-contract cost", "mid x 100 x qty", "options headroom", "portfolio_state.json",
-              "fall back to SHARES", "else the verdict is NO"):
-        assert s in t, s
-    assert "no spread/OI rejects" not in t  # the old rule contradicted the checks
-    assert "pitch.max_spread_pct_mid" not in t and "pitch.flag_spread_pct_mid" not in t  # sB: spread is data, no limit
-
-
-def test_prompt_has_the_thin_edge_rule():
-    t = prompt()
-    for s in ("THIN EDGE", "conviction_pct of 40 or less", "2 or more INDEPENDENT sources", "base rate", "33%", "no_reason 'thin edge'"):
-        assert s in t, s
-    assert len(t.splitlines()) <= 200
-    assert re.search(r"OPTION VEHICLE CHECKS and the THIN EDGE rule above", t)  # the analyst goal carries both

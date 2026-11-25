@@ -189,6 +189,6 @@ def test_overview_bullet_filled_empty_and_switch(root):
 
 def test_overview_bullet_passes_format_check(root):
     out = run(root, "--overview-bullet")[1].strip()
-    msg = "**☀️ Morning · 07:55 AM CT**\n**DEFEND · test**\n\n**Memory**\n" + out + "\n"
+    msg = "**☀️ Morning · 07:55 AM CT**\n**Down market · test**\n\n**Memory**\n" + out + "\n"
     p = subprocess.run([sys.executable, "-I", str(need("format_check.py"))], input=msg, capture_output=True, text=True, encoding="utf-8")
     assert p.returncode == 0, p.stdout + p.stderr

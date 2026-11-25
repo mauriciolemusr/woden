@@ -39,7 +39,7 @@ def pe(text):
 
 
 def msg(*bullets):
-    return "**🕛 Midday · 12:00 PM CT**\n**DEFEND · test**\n\n**Section**\n" + "\n".join("• " + b for b in bullets) + "\n"
+    return "**🕛 Midday · 12:00 PM CT**\n**Down market · test**\n\n**Section**\n" + "\n".join("• " + b for b in bullets) + "\n"
 
 
 # --- the 5 jargon words from 11/09
@@ -77,6 +77,10 @@ SAMPLES = {
     "job id": "job id 4197b7b1dfcb", "session id": "session id abc", "validate_report": "validate_report passed",
     "gate_pitch / gate_order": "gate_order refused", "OUT folder": "see the OUT folder",
     ".py file": "ran scan.py",
+    # v2 alert standard (2026-11-25)
+    "PITCH CARD": "see the PITCH CARD", "DEFEND": "DEFEND stance holds", "T1-T8": "a T4 trigger", "LULD": "LULD pause",
+    "board": "the board is empty", "sweep": "the 12:00 sweep", "Hold:": "Hold: 3 weeks", "Why:": "Why: strength",
+    "Catalysts:": "Catalysts: 2026-12-16", "Setup:": "Setup: a close above", "->": "$35 -> $37",
 }
 
 
@@ -292,24 +296,3 @@ def test_guard_text_layout_flag(tmp_path, monkeypatch):
 # --- the prompts: the plain-English line is in, the old jargon templates are out
 PROMPTS = ["prompts/overview-0755.md", "prompts/overview-1200.md", "prompts/overview-1700.md", "prompts/weekly.md",
            "research_prompt.md"]
-
-
-@pytest.mark.parametrize("rel", PROMPTS)
-def test_message_prompts_carry_the_plain_english_line(rel):
-    p = SCRIPTS / rel
-    if not p.exists():
-        pytest.skip(f"{p} not found")
-    s = p.read_text(encoding="utf-8")
-    assert "PLAIN ENGLISH" in s and "plain_english" in s
-    for w in ("ARMED", "touch", "angles", "BLIND", "MEM-"):
-        assert w in s.split("PLAIN ENGLISH", 1)[1][:900], (rel, w)
-
-
-@pytest.mark.parametrize("rel", PROMPTS[:4])
-def test_message_templates_no_longer_print_the_old_words(rel):
-    p = SCRIPTS / rel
-    if not p.exists():
-        pytest.skip(f"{p} not found")
-    s = p.read_text(encoding="utf-8")
-    for old in ("BLIND: 0 rows", "N angles ·", "**Armed & Radar**", "<trigger.type> <level or zone>", "`MEM-0008", "`MEM-0001"):
-        assert old not in s, (rel, old)

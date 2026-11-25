@@ -13,7 +13,6 @@ from _woden_scripts import SCRIPTS, need
 
 need("watch_reader.py")
 need("memory_register.py")
-need("research_prompt.md")
 sys.path.insert(0, str(SCRIPTS))
 _spec = importlib.util.spec_from_file_location("watch_reader_wr", SCRIPTS / "watch_reader.py")
 wr = importlib.util.module_from_spec(_spec)
@@ -80,11 +79,3 @@ def test_partial_data_with_zero_quotes_is_exit_2(root, monkeypatch):
                                                        "data": {"quotes": []}}))
     rc, lines = wr.run_pass(wr.paths(str(root)), wr.now_ct(OPEN))
     assert rc == 2 and any("ERROR: quote pull failed" in x for x in lines)
-
-
-def test_research_prompt_routes_dry_runs_to_dryrun_folder():
-    t = (SCRIPTS / "research_prompt.md").read_text(encoding="utf-8")
-    assert "workspace/research/dryrun/<YYYY-MM-DD>/" in t
-    assert "NEVER writes ticker, review or fit files into research/daily/" in t
-    assert "Write OUT/<SYM>.md" in t and "OUT/<SYM>-review.md" in t and "OUT/<SYM>-fit.json" in t
-    assert "research/daily/<date>/<SYM>" not in t

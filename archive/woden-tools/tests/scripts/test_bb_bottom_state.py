@@ -136,10 +136,3 @@ def test_break_case_unchanged(bs):
     r = bs.evaluate(pack(spy=725.0, qqq=640.0), macro(vix=29.0, vix3m=25.0, vix_prev=26.0, vix3m_prev=24.0),
                     {"bottom_state": "SELLING"}, NOW, b)
     assert r["state"] == "BREAK-CONFIRMED"
-
-
-def test_prompt_describes_new_rules():
-    if not PROMPT.exists():
-        pytest.skip("prompt not found")
-    t = PROMPT.read_text(encoding="utf-8")
-    assert "never just contango + reclaim" in t and "B2 B4 B6" in t

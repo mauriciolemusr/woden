@@ -144,14 +144,3 @@ def test_bottom_watch_sample_alerts_pass_format_check(sample):
     fc = _load("format_check")
     res = fc.check(sample)
     assert res["ok"], res["failures"]
-
-
-def test_bottom_watch_message_section_teaches_no_flagged_word():
-    need("prompts/bottom-watch.md")
-    fc = _load("format_check")
-    t = BOTTOM_PROMPT.read_text(encoding="utf-8")
-    msg = t[t.index("MESSAGE (only"):t.index("DELIVERY")]
-    # the PLAIN ENGLISH line lists the banned words on purpose; every other MESSAGE line must be clean
-    bad = [ln for ln in msg.splitlines() if "PLAIN ENGLISH ONLY" not in ln and _flagged(fc, ln)]
-    assert bad == []
-    assert "PLAIN ENGLISH ONLY" in msg

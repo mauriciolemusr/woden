@@ -70,7 +70,7 @@ def test_sun_emoji_with_variation_selector_is_accepted():
 
 
 def test_status_line_is_optional():
-    assert fc.check(GOOD.replace("**DEFEND · bounce day, thesis holding**\n", ""))["ok"]
+    assert fc.check(GOOD.replace("**Down market · bounce day, thesis holding**\n", ""))["ok"]
 
 
 def test_dash_bullets_are_accepted():

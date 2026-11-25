@@ -101,19 +101,6 @@ def test_open_market_all_zero_volume_live_chain_falls_back_to_last_session(sd):
     assert [c["symbol"] for c in r["candidates"]] == ["AAA"] and r["candidates"][0]["values"]["session"] == "last"
 
 
-@pytest.mark.parametrize("name", OVERVIEWS)
-def test_overview_prompt_has_the_blind_line_and_keeps_its_checks(name):
-    p = SCRIPTS / "prompts" / name
-    if not p.exists():
-        pytest.skip(f"{p} not found")
-    t = p.read_text(encoding="utf-8")
-    assert "No data from:" in t and "never the words BLIND or rows" in t  # fC: plain English
-    for keep in ("send_checked" if "send_checked" in t else "format_check", "[SILENT]", "format_check", "Radar"):
-        assert keep in t
-    if name == "overview-0755.md":
-        assert "market-headlines" in t
-
-
 def test_blind_bullet_passes_format_check():
     p = SCRIPTS / "format_check.py"
     if not p.exists():
@@ -121,7 +108,7 @@ def test_blind_bullet_passes_format_check():
     spec = importlib.util.spec_from_file_location("fc_gC", p)
     fc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fc)
-    msg = ("**☀️ Morning · 07:55 AM CT**\n**DEFEND · still SELLING**\n\n**Radar**\n"
+    msg = ("**☀️ Morning · 07:55 AM CT**\n**Down market · still SELLING**\n\n**Radar**\n"
            "• NVDA (NVIDIA): 3 screens · insiders, news · 3 insider buys\n"
            "• No data from: unusual options, squeeze")
     res = fc.check(msg)

@@ -12,14 +12,19 @@ Fields:  v, ts (ISO CT), source, kind, symbol, summary, data, dedupe_key.
 Dedupe:  the same `dedupe_key` inside 6 hours (pending or launched) gives no new file (returns None).
 
 Every number in `data` carries asOf + source. A missing number is the word MISSING, never 0.
+
+The message a wake session may send is built here too (`render_alert`, `python -m woden_data.wake alert`):
+v2 alert standard, and [SILENT] when the event changes nothing we do.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -169,8 +174,103 @@ PROMPT_HEAD = (
     "- NEVER send any broker instruction (no buy, no sale, no test run of one). NEVER sell. At a cut level the standard answer is CUT; "
     "a HOLD needs a fact that is new since entry.\n"
     "- GME is Mauricio's: give your view only; he places his own GME trades.\n"
-    "- Send ONE message with your own call (cut, hold, trim or add; the reason; the new cut level on a hold).\n"
+    "- Record your own call (cut, hold, trim or add; the reason; the new cut level on a hold) with the verdict step.\n"
+    "- A message to Mauricio goes out ONLY when it changes what we do. \"Hold, nothing changed\" is never a message.\n"
+    "\nALERT STEP (this replaces section 6 of position_manager_prompt.md; run it every time):\n"
+    "1. Write {spec} as JSON:\n"
+    '   {{"changes": [...], "company": "...", "symbol": "{symbol}", "headline": "what happened, under 8 words",\n'
+    '    "line": "one plain sentence: what happened and what it means for us", "bullets": ["2 to 4 short facts"],\n'
+    '    "action": "the one thing to do, or null"}}\n'
+    "   changes = why he must hear it now. Use only: \"call\" (a new buy, add, trim, cut or buy trigger), \"level\" "
+    "(a cut or add level was hit), \"news\" (material news on a held or watchlist name). None of these = [] "
+    "(the code then sends nothing).\n"
+    "   For the whole market use \"symbol\": null and \"company\": \"Market\".\n"
+    "   Plain words he knows. Every price has $ and % today. Name companies as Company (TICKER). Times CT. "
+    "No codes or system words from this event, no field labels, no arrows.\n"
+    "2. Run: {python} -I -m woden_data.wake alert --spec {spec} --out {out}\n"
+    "3. Run: {python} -I {sender} --file {out} --live-fix --label pm-{symbol} -- {hermes} -p woden send --to telegram --file -\n"
+    "   \"[SILENT]: nothing sent\" is a correct end. Exit 1: fix the {spec} fields named in the failure lines, run 2 and "
+    "3 once more with --attempt 2. Never write or send the message text another way.\n"
 )
+
+PROFILE_HOME = "C:/Users/you/AppData/Local/hermes/profiles/woden"
+VENV_PY = "C:/Users/you/Documents/dev/code/woden-tools/.venv/Scripts/python.exe"
+SENDER = PROFILE_HOME + "/scripts/send_checked.py"
+HERMES_SEND_EXE = "C:/Users/you/AppData/Local/hermes/hermes-agent/.hermes/bin/hermes.exe"
+
+
+# ---------------------------------------------------------------- alert (v2 message standard)
+
+SILENT = "[SILENT]"
+ALERT_CHANGES = ("call", "level", "news")  # the only reasons an alert may go out (meaningful-only rule)
+NO_ACTION = "No action needed"
+MIN_BULLETS, MAX_BULLETS = 2, 4
+
+
+def _one_line(spec: dict, key: str) -> str:
+    text = " ".join(str(spec.get(key) or "").split())
+    if not text:
+        raise ValueError(f"alert field {key!r} is required")
+    return text
+
+
+def render_alert(spec: dict, *, now: datetime | None = None) -> str:
+    """The one builder of a position alert. Returns the message text, or "[SILENT]" when nothing changes.
+
+    Shape: bold title + CT time; Company (TICKER); one plain line (what happened, what it means for us);
+    2 to 4 bullets; one action or "No action needed". `spec["changes"]` decides whether it is sent at all.
+    """
+    changes = spec.get("changes")
+    if not isinstance(changes, list):
+        raise ValueError('alert field "changes" is required: a list ([] = nothing changed, send nothing)')
+    unknown = [c for c in changes if c not in ALERT_CHANGES]
+    if unknown:
+        raise ValueError(f"unknown change {unknown}; use only {list(ALERT_CHANGES)}")
+    if not changes:
+        return SILENT
+    headline, line, company = (_one_line(spec, k).strip("* ") for k in ("headline", "line", "company"))
+    symbol = str(spec.get("symbol") or "").strip().upper()
+    raw = spec.get("bullets")
+    bullets = [" ".join(str(b).split()).lstrip("•- ") for b in raw] if isinstance(raw, list) else []
+    if not (MIN_BULLETS <= len(bullets) <= MAX_BULLETS) or not all(bullets):
+        raise ValueError(f"alert needs {MIN_BULLETS} to {MAX_BULLETS} short bullets")
+    action = " ".join(str(spec.get("action") or "").split()) or NO_ACTION
+    at = spec.get("time")
+    stamp = _as_ct(datetime.fromisoformat(str(at)) if at else now)
+    clock = f"{stamp.hour % 12 or 12}:{stamp:%M %p} CT"
+    name = f"{company} ({symbol})" if symbol else company
+    return "\n".join(
+        [f"**🚨 {headline} · {clock}**", "", f"**{name}**", line, *(f"• {b}" for b in bullets), "", f"**👉 Action:** {action}"]
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`python -m woden_data.wake alert --spec F [--out F]`: build the message (or [SILENT]). Sends nothing."""
+    ap = argparse.ArgumentParser(prog="woden_data.wake")
+    sub = ap.add_subparsers(dest="command", required=True)
+    alert = sub.add_parser("alert", help="build a position alert from a JSON spec; prints [SILENT] when nothing changed")
+    alert.add_argument("--spec", required=True)
+    alert.add_argument("--out", help="also write the text to this file (give it to send_checked.py)")
+    args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    out = Path(args.out) if args.out else None
+    if out:
+        out.unlink(missing_ok=True)  # a failed build must not leave an older message to send
+    try:
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
+        if not isinstance(spec, dict):
+            raise ValueError("the spec is not a JSON object")
+        text = render_alert(spec)
+    except (OSError, ValueError) as error:
+        print(f"alert not built: {error}", file=sys.stderr)
+        return 1
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8", newline="\n")
+    print(text)
+    return 0
 
 
 TEST_NOTE = (
@@ -187,6 +287,11 @@ def build_prompt(event: dict) -> str:
         ts=event.get("ts"),
         summary=event.get("summary"),
         data=json.dumps(event.get("data"), ensure_ascii=False, indent=1, default=str),
+        spec=f"{PROFILE_HOME}/workspace/outbox/pm-{event.get('symbol') or 'MARKET'}.json",
+        out=f"{PROFILE_HOME}/workspace/outbox/pm-{event.get('symbol') or 'MARKET'}.txt",
+        python=VENV_PY,
+        sender=SENDER,
+        hermes=HERMES_SEND_EXE,
     )
     if isinstance(event.get("data"), dict) and event["data"].get("test"):
         text += TEST_NOTE
@@ -309,3 +414,7 @@ def launch_pending(
             unclaim(claimed)
             out.append({"file": claimed.name, "error": f"{type(error).__name__}: {error}"})
     return out
+
+
+if __name__ == "__main__":
+    sys.exit(main())
