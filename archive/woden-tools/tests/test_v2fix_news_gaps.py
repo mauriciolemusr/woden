@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import news_doc_helpers as docs
 from woden_data.news import engine as eng, replay, watchsets
 from woden_data.news.store import Store
 
@@ -36,7 +37,9 @@ def item(key, source, family, title, symbol=None, code=None, **kw):
 
 
 def make(price=PRICE):
-    return eng.Engine(Store(":memory:"), watch(), price_fn=lambda s: price)
+    e = eng.Engine(Store(":memory:"), watch(), price_fn=lambda s: price)
+    docs.attach(e, {"f": docs.NVDA_RESIGNED, "c": docs.NVDA_RESIGNED})
+    return e
 
 
 def _fc():
@@ -70,10 +73,12 @@ def _kinds():
     e = make()
     out["halt"] = e.ingest(item("h", "halts_nasdaq", "halt", "GME trading halt T1 (GameStop Corp.)", "GME", "T1"), T0)[0]
     out["pause"] = e.ingest(item("l", "halts_nasdaq", "halt", "NVDA trading halt LUDP (NVIDIA Corp)", "NVDA", "LUDP"), T0)[0]
-    out["filing"] = e.ingest(item("f", "sec_8k", "filing", "8-K APPLE INC", form="8-K", items=["5.02", "9.01"], symbol="AAPL"), T0)[0]
+    out["filing"] = e.ingest(item("f", "sec_8k", "filing", "8-K APPLE INC", form="8-K", items=["5.02", "9.01"], symbol="AAPL",
+                                  url=docs.filing_url("f")), T0)[0]
     e2 = make()
     out["relay"] = e2.ingest(item("r", "fj", "relay", "BREAKING: Nvidia CEO resigns after $500 million probe"), T0)[0]
-    out["confirmed"] = e2.ingest(item("c", "sec_8k", "filing", "8-K NVIDIA", form="8-K", items=["5.02"], cik=1045810), T0 + 60)[0]
+    out["confirmed"] = e2.ingest(item("c", "sec_8k", "filing", "8-K NVIDIA", form="8-K", items=["5.02"], cik=1045810,
+                                      url=docs.filing_url("c")), T0 + 60)[0]
     e3 = make()
     e3.ingest(item("a", "newsroom:NVDA", "newsroom", "Nvidia CEO resigns", symbol="NVDA"), T0)
     out["reversed"] = e3.ingest(item("b", "newsroom:NVDA", "newsroom", "NVIDIA Board reinstates Jensen Huang as CEO", symbol="NVDA"), T0 + 60)[0]

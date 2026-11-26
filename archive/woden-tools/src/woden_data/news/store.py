@@ -39,6 +39,12 @@ CREATE INDEX IF NOT EXISTS alerts_name ON alerts(name, event, sent_at);
 CREATE TABLE IF NOT EXISTS polls(
   source TEXT PRIMARY KEY, last_poll REAL, last_ok REAL, last_count INTEGER, last_new REAL, error TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+-- one row per filing of a watched name, by accession. outcome: pending | event | routine | held (held = not sent, review it)
+CREATE TABLE IF NOT EXISTS filing_reads(
+  key TEXT PRIMARY KEY, symbol TEXT NOT NULL, form TEXT, cik INTEGER, url TEXT, title TEXT, source TEXT NOT NULL,
+  published_at REAL NOT NULL, outcome TEXT NOT NULL DEFAULT 'pending', reason TEXT, event TEXT, sub TEXT, fact TEXT,
+  doc_url TEXT, read_at REAL);
+CREATE TABLE IF NOT EXISTS form4_docs(accn TEXT PRIMARY KEY, body TEXT NOT NULL, read_at REAL NOT NULL);
 """
 
 
@@ -135,6 +141,38 @@ class Store:
         rows = self.db.execute("SELECT * FROM items WHERE first_seen_at>=?", (since,)).fetchall()
         return sorted(rows, key=lambda r: -r["first_seen_at"])[:limit]
 
+    def tag_filing_item(self, key: str, event: str, sub, cluster_id: int) -> None:
+        self.db.execute("UPDATE items SET tags=?, sub=?, cluster_id=? WHERE key=?", (json.dumps([event]), sub, cluster_id, key))
+
+    # ---- filings (read by accession) ------------------------------------------------------------------------
+    def add_filing(self, item: dict, symbol: str) -> None:
+        self.db.execute(
+            "INSERT OR IGNORE INTO filing_reads(key,symbol,form,cik,url,title,source,published_at) VALUES(?,?,?,?,?,?,?,?)",
+            (item["key"], symbol, item.get("form"), item.get("cik"), item.get("url"), item["title"], item["source"],
+             item["published"].timestamp()))
+
+    def filing(self, key: str):
+        return self.db.execute("SELECT * FROM filing_reads WHERE key=?", (key,)).fetchone()
+
+    def set_filing(self, key: str, **fields) -> None:
+        cols = ",".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE filing_reads SET {cols} WHERE key=?", (*fields.values(), key))
+
+    def pending_filings(self):
+        rows = self.db.execute("SELECT * FROM filing_reads WHERE outcome='pending'").fetchall()
+        return sorted(rows, key=lambda r: r["published_at"])
+
+    def filings_since(self, since: float):
+        rows = self.db.execute("SELECT * FROM filing_reads WHERE published_at>=?", (since,)).fetchall()
+        return sorted(rows, key=lambda r: r["published_at"])
+
+    def form4_doc(self, accn: str) -> dict | None:
+        r = self.db.execute("SELECT body FROM form4_docs WHERE accn=?", (accn,)).fetchone()
+        return json.loads(r["body"]) if r else None
+
+    def put_form4_doc(self, accn: str, doc: dict, now: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO form4_docs(accn,body,read_at) VALUES(?,?,?)", (accn, json.dumps(doc), now))
+
     # ---- clusters -------------------------------------------------------------------------------------------
     def open_cluster(self, key: str, since: float):
         rows = self.clusters_in_window(key, since)
@@ -202,6 +240,8 @@ class Store:
     def prune(self, now: float, days: int = KEEP_DAYS) -> int:
         cutoff = now - days * 86400
         n = self.db.execute("DELETE FROM items WHERE first_seen_at<?", (cutoff,)).rowcount
+        self.db.execute("DELETE FROM filing_reads WHERE published_at<?", (cutoff,))
+        self.db.execute("DELETE FROM form4_docs WHERE read_at<?", (cutoff,))
         self.db.execute("DELETE FROM cluster_sources WHERE cluster_id IN (SELECT id FROM clusters WHERE last_seen<?)", (cutoff,))
         self.db.execute("DELETE FROM clusters WHERE last_seen<? AND id NOT IN (SELECT cluster_id FROM alerts)", (cutoff,))
         return n

@@ -99,7 +99,9 @@ class WatchSet:
     def tickers_in(self, item: dict) -> list[str]:
         """Watched symbols an item is about: halts and newsroom hints, SEC CIK, cashtags, (TICKER), exchange prefix, caps, names.
 
-        A halt maps ONLY to the halted symbol (the issuer name in a halt row is never matched). Fund names (ETF, ETN,
+        A halt maps ONLY to the halted symbol (the issuer name in a halt row is never matched). A filing with a CIK maps
+        ONLY by that CIK (when the CIK map is loaded).
+        Fund names (ETF, ETN,
         ETP, fund) are cut out of the text first: a fund named after a company is not news about that company."""
         found: list[str] = []
 
@@ -113,6 +115,8 @@ class WatchSet:
         add(item.get("symbol"))
         if item.get("cik"):
             add(self.cik.get(int(item["cik"])))
+        if item.get("family") == "filing" and item.get("cik") and self.cik:
+            return found  # a filing belongs to its filer: "Apple Hospitality" is not Apple
         text = strip_fund_names(f"{item.get('title') or ''} {item.get('text') or ''}"[:1500])
         for m in re.finditer(r"\$([A-Z]{1,5})\b|\(([A-Z]{1,5})\)|(?:NASDAQ|NYSE|AMEX|Nasdaq|NYSE American)[:\s]+([A-Z]{1,5})\b", text):
             add(m.group(1) or m.group(2) or m.group(3))

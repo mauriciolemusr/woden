@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import news_doc_helpers as docs
 from woden_data.news import dedupe, engine as eng, futures, market_data, newsletter, replay, tags, validate, wake_out, watchsets
 from woden_data.news.poll import run_once
 from woden_data.news.store import Store
@@ -115,7 +116,9 @@ def test_watchsets_load_and_match(tmp_path):
 
 def test_primary_source_alerts_once_and_followups_stay_quiet():
     s, e = make()
-    a = e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP", form="8-K", items=["5.02"], cik=1045810), T0)
+    docs.attach(e, {"s1": docs.NVDA_RESIGNED})
+    a = e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP", form="8-K", items=["5.02"], cik=1045810,
+                      url=docs.filing_url("s1")), T0)
     assert len(a) == 1 and a[0]["confirmed"] and a[0]["symbol"] == "NVDA" and a[0]["text"].startswith("**🚨 Nvidia (NVDA)")
     assert e.ingest(item("b1", "bsky:wsj.com", "outlet", "Nvidia CEO resigns", age=-30), T0 + 30) == []
     assert e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP"), T0 + 60) == []  # same key
@@ -127,7 +130,9 @@ def test_relay_on_held_name_tier1_alerts_unconfirmed_then_confirmed_update():
     s, e = make(w)
     a = e.ingest(item("f1", "fj", "relay", "BREAKING: Nvidia CEO resigns"), T0)
     assert len(a) == 1 and not a[0]["confirmed"] and "Not confirmed yet" in a[0]["text"] and "you hold 5 shares" in a[0]["text"]
-    up = e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP", form="8-K", items=["5.02"], cik=1045810, age=-60), T0 + 60)
+    docs.attach(e, {"s1": docs.NVDA_RESIGNED})
+    up = e.ingest(item("s1", "sec_8k", "filing", "8-K NVIDIA CORP", form="8-K", items=["5.02"], cik=1045810, age=-60,
+                       url=docs.filing_url("s1")), T0 + 60)
     assert [u["kind"] for u in up] == ["confirmed"]
     assert e.ingest(item("s2", "sec_8k", "filing", "8-K/A NVIDIA", form="8-K", items=["5.02"], cik=1045810), T0 + 70) == []
 
@@ -238,7 +243,9 @@ class FakeFetcher:
 def test_poll_run_once_alerts_and_respects_poll_gaps():
     now = datetime(2026, 11, 24, 14, 0, tzinfo=timezone.utc).timestamp()  # 08:00 CT
     sec = SEC_ATOM.replace("2026-11-23T08:57:54-05:00", datetime.fromtimestamp(now - 30, timezone.utc).isoformat())
-    f = FakeFetcher({"type=8-K": sec, "financialjuice.com/feed": FJ.replace("Tue, 24 Nov 2026 12:00:00 GMT", "Tue, 24 Nov 2026 13:59:00 GMT"),
+    url = "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000090/0001045810-26-000090-index.htm"
+    page = docs.index_page("0001045810-26-000090")
+    f = FakeFetcher({url: page, "-main.htm": docs.eight_k(docs.NVDA_RESIGNED), "type=8-K": sec, "financialjuice.com/feed": FJ.replace("Tue, 24 Nov 2026 12:00:00 GMT", "Tue, 24 Nov 2026 13:59:00 GMT"),
                      "company_tickers": json.dumps({"0": {"cik_str": 1045810, "ticker": "NVDA", "title": "NVIDIA CORP"}})})
     s = Store(":memory:")
     out = run_once(s, watch(), f, now, do_shock=False)
