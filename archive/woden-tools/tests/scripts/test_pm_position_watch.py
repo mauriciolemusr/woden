@@ -108,6 +108,55 @@ def test_verdict_on_change_close_and_sell(tmp_path):
     assert hist()[-1]["decision"] == "SELL" and len(hist()) == 5
 
 
+TEXT_HIST = ["2026-11-24 12:05 CT | same | HOLD | DEFEND, IGV LAGGING | with a bar in the reason",
+             "2026-11-25 11:47 CT | stronger | HOLD | DEFEND, beats sector"]
+
+
+def test_hist_entry_parses_text_and_dict(pw):
+    e = pw._hist_entry(TEXT_HIST[0])
+    assert e == {"at": "2026-11-24 12:05 CT", "verdict": "same", "decision": "HOLD",
+                 "reason": "DEFEND, IGV LAGGING | with a bar in the reason"}
+    d = {"at": "x", "verdict": "weaker", "decision": "SELL"}
+    assert pw._hist_entry(d) is d
+    for bad in ("", "no bars here", "a | b | HOLD | r", "a | same |  | r", 5, None, ["x"]):
+        assert pw._hist_entry(bad) is None
+
+
+def test_verdict_after_text_entry_same_is_not_written(tmp_path):
+    put(tmp_path, "ANT-SHARES.json", {**SHARES, "symbol": "ANT", "verdict_history": list(TEXT_HIST)})
+    rc, out = cli(tmp_path, "--verdict", "ANT", "stronger", "again", "--decision", "HOLD")
+    assert rc == 0 and "Traceback" not in out and "NOT written" in out and "last at 2026-11-25 11:47 CT" in out
+    assert json.loads((tmp_path / "ANT-SHARES.json").read_text())["verdict_history"] == TEXT_HIST
+
+
+def test_verdict_after_text_entry_change_appends_dict_and_keeps_text(tmp_path):
+    put(tmp_path, "ANT-SHARES.json", {**SHARES, "symbol": "ANT", "verdict_history": list(TEXT_HIST)})
+    rc, out = cli(tmp_path, "--verdict", "ANT", "weaker", "down", "--decision", "HOLD")
+    hist = json.loads((tmp_path / "ANT-SHARES.json").read_text())["verdict_history"]
+    assert rc == 0 and "written (changed)" in out
+    assert hist[:2] == TEXT_HIST and len(hist) == 3                 # old text entries are not rewritten
+    assert isinstance(hist[2], dict) and hist[2]["verdict"] == "weaker" and hist[2]["changed"] is True
+
+
+def test_verdict_unparsable_last_entry_warns_and_writes(tmp_path):
+    put(tmp_path, "ANT-SHARES.json", {**SHARES, "symbol": "ANT", "verdict_history": [TEXT_HIST[0], "garbage line"]})
+    rc, out = cli(tmp_path, "--verdict", "ANT", "same", "fresh")
+    hist = json.loads((tmp_path / "ANT-SHARES.json").read_text())["verdict_history"]
+    assert rc == 0 and "Traceback" not in out and out.count("warning:") == 1 and "written (changed)" in out
+    assert len(hist) == 3 and hist[2]["reason"] == "fresh"
+
+
+def test_gate_order_ignores_text_history_entries(tmp_path):
+    go = importlib.util.spec_from_file_location("gate_order_under_test", need("gate_order.py"))
+    g = importlib.util.module_from_spec(go)
+    go.loader.exec_module(g)
+    now = dt.datetime(2026, 11, 25, 11, 50).timestamp()                 # 3 min after the text entry "11:47 CT"
+    plan = tmp_path / "ANT-SHARES.json"
+    plan.write_text(json.dumps({"verdict_history": ["2026-11-25 11:47 CT | weaker | SELL | fresh text sell"]}))
+    got, why = g.fresh_verdict(str(plan), now)
+    assert got is None and "no timestamped entry" in why             # a text entry never counts as a fresh verdict
+
+
 def test_new_holding_refusals_and_write(tmp_path):
     (tmp_path / "ps.json").write_text(json.dumps(PORT))
     rc, out = cli(tmp_path, "--new-holding", "XYZ", "--vehicle", "SHARES", "--qty", "1", "--cost", "10")
