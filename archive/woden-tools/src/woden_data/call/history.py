@@ -9,6 +9,7 @@ import datetime as dt
 import math
 
 from .. import indicators as ind
+from ..pctfmt import pct_text
 
 BAND_ATR = 1.5
 WINDOW_DAYS = 730  # the cases start within the last 2 years; the bars before them only warm up the averages
@@ -65,6 +66,6 @@ def two_year_line(rows: list[dict], up: bool, horizon_days: int) -> dict:
             "span": f"{rows[0]['date']} to {rows[-1]['date']}"}
     line["text"] = (
         f"this name, last 2 years, same location and trend: {n} cases, {line['madeMoneyPct']}% made money, "
-        f"average {line['avgPct']:+.1f}% in {h} sessions (windows overlap; not a setup record)"
+        f"average {pct_text(line['avgPct'])} in {h} sessions (windows overlap; not a setup record)"
     )
     return line

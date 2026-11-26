@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from . import market_data
 from .engine import EVENT_WORDS, ct_hm, source_label
 from .tags import TIER1
+from ..pctfmt import pct_text
 
 CT = ZoneInfo("America/Chicago")
 OVERNIGHT = [
@@ -163,7 +164,7 @@ def build(store, watch, fetcher, now: float, include_calendar: bool = True, quot
 
 
 def _pct(v) -> str:
-    return "MISSING" if v in (None, "MISSING") else f"{v:+.2f}%"
+    return "MISSING" if v in (None, "MISSING") else pct_text(v, 2)
 
 
 def render(d: dict) -> str:
@@ -201,7 +202,7 @@ def render(d: dict) -> str:
     else:
         L.append("   - No stored news on his names in the window.")
     if n["gaps"]:
-        L.append("   Pre-market gaps of 2% or more: " + "; ".join(f"{g['symbol']} {g['pct']:+.1f}%" for g in n["gaps"][:6]) + " (E*TRADE).")
+        L.append("   Pre-market gaps of 2% or more: " + "; ".join(f"{g['symbol']} {pct_text(g['pct'])}" for g in n["gaps"][:6]) + " (E*TRADE).")
     L.append("6. Woden's read: [Woden writes]")
     if d["failures"]:
         L.append("Gaps: " + "; ".join(d["failures"][:5]))

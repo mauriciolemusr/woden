@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from .market import DRIVER_OF, Market
 from .series import Series
+from ..pctfmt import pct_text
 
 
 @dataclass
@@ -420,6 +421,10 @@ def evaluate(S: Series, i: int, m: Market, x: Extras, ids=None) -> list[dict]:
             atr=round(S.atr[i], 4), atrPct=round(S.atr[i] / S.c[i] * 100, 2), stretch=round(S.stretch[i], 2),
             rsi14=round(S.rsi[i], 1),
         )
+        # % today for the message line "Company (TICKER) $px · **x.x%**" (format_check: a price needs its %)
+        day = (S.c[i] / S.c[i - 1] - 1) * 100 if i and S.c[i - 1] else None
+        flag["dayMovePct"] = None if day is None else round(day, 2)
+        flag["dayMoveText"] = pct_text(day)
         if rule["id"] in LEADER_ROUTE:
             flag["leaderRoute"] = {
                 "side": "call", "bucket": "aggressive", "horizon": "10 to 30 sessions", "when": "the play is short-term",

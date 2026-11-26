@@ -23,6 +23,7 @@ from pathlib import Path
 from .. import bardata, market, output
 from ..core import Context, Result
 from ..errors import ConfigError, DataError, DeadlineExceeded, UsageError
+from ..pctfmt import pct_text
 from ..sources import finviz_breadth, putcall, treasury
 from ..sources._util import attempt
 from .. import drivers as drv
@@ -105,7 +106,7 @@ def _fmt_time(stamp: str | None) -> str:
 
 
 def _signed(value, places=2) -> str:
-    return "MISSING" if value is None else f"{value:+.{places}f}%"
+    return pct_text(value, places)
 
 
 def _weekday_before(day):
