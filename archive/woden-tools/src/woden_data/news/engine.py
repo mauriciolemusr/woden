@@ -9,6 +9,8 @@ Rules in short:
 3. Price shock with no news yet: see `futures.py`; `shock()` here applies the same 6-hour limit.
 4. One alert per name and event type per 6 hours. "confirmed" and "reversed" updates are allowed.
 5. An item older than MAX_AGE when first seen (the first poll reads 100 old filings) is stored and never alerts.
+6. An SEC filing never alerts from its form or item codes. The watcher reads the document first (`filing_read`). Only
+   a reading of `event` alerts; `routine` is stored; `held` is stored with a reason for review. No reader = no alert.
 """
 
 from __future__ import annotations
@@ -18,7 +20,8 @@ import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import dedupe
+from . import dedupe, filing_rules
+from .filing_read import Deferred
 from .store import Store
 from .tags import TIER1, halt_words, tag_item
 from .watchsets import WatchSet
@@ -39,21 +42,16 @@ EVENT_WORDS = {
     "restructuring": "restructuring or impairment", "fed": "Fed action", "tariff": "tariff, export rule or sanction",
     "war": "war or attack", "president_remark": "market remark by a top official", "futures_shock": "futures price shock",
     "crude_shock": "crude oil shock", "yield_shock": "10-year yield shock", "pause": "5-minute volatility pause",
+    "insider_buy": "insider buying", "insider_sell": "insider selling",
 }
-# one plain line: why the event matters to him (message standard v1)
+# one plain line: why the event matters to him (message standard v1). An event kind that a filing can build
+# (officer change, restatement, bankruptcy, delisting, deal, results, offering, restructuring) has NO such line:
+# the alert states the fact only.
 WHY_WORDS = {
-    "officer_change": "A top leadership change can move the stock and the thesis.",
-    "restatement": "Past results may be wrong; this often hits the stock hard.",
-    "bankruptcy": "Shareholders can lose most of the value.",
-    "delisting": "The stock may lose its exchange listing.",
     "halt": "It cannot trade until it reopens; expect a gap at the reopen.",
     "pause": "A sharp move tripped the exchange limit; check your stop.",
-    "mna": "A deal can reprice the stock fast.",
     "probe": "Legal risk can weigh on the stock.",
     "guidance": "The company changed its own forecast; the stock often follows.",
-    "results": "Results usually set the next big move.",
-    "offering": "New shares can dilute holders and push the price down.",
-    "restructuring": "Costs or write-downs can change the thesis.",
     "fed": "Rate moves hit the whole market.",
     "tariff": "Trade rules can hit exposed stocks fast.",
     "war": "Risk-off moves can hit the whole market.",
@@ -64,7 +62,7 @@ WHY_WORDS = {
 }
 SUB_WORDS = {"resign": "stepping down", "reinstate": "reinstated", "appoint": "newly appointed"}
 SOURCE_LABELS = {
-    "sec_8k": "SEC 8-K", "sec_6k": "SEC 6-K", "fj": "FinancialJuice", "halts_nasdaq": "Nasdaq halt feed",
+    "sec_8k": "SEC 8-K", "sec_6k": "SEC 6-K", "sec_4": "SEC Form 4", "fj": "FinancialJuice", "halts_nasdaq": "Nasdaq halt feed",
     "halts_nyse": "NYSE halt feed", "fed": "Federal Reserve", "prn": "PR Newswire", "gnews_wire": "Google News (wire sites)",
 }
 
@@ -139,6 +137,8 @@ class Engine:
         self.move_fn = move_fn  # symbol -> percent move over 5 minutes or None
         self.replay = replay
         self.max_age = max_age
+        self.reader = None  # FilingReader; the poll run and the replay set it
+        self.defer_reads = False  # True: ingest only queues a filing; the caller runs read_pending
         self.stats = {"items": 0, "duplicates": 0, "stale": 0, "alerts": 0, "updates": 0}
 
     # ---- ingest -----------------------------------------------------------------------------------------------
@@ -147,7 +147,8 @@ class Engine:
             self.stats["duplicates"] += 1
             return []
         self.stats["items"] += 1
-        tags, sub, market = tag_item(item)
+        filing = item.get("family") == "filing"
+        tags, sub, market = ([], None, []) if filing else tag_item(item)  # a filing's codes decide nothing
         tickers = self.watch.tickers_in(item)
         pub = item["published"].timestamp() if item.get("published") else None
         if pub is None:
@@ -156,6 +157,8 @@ class Engine:
         stale = (now - pub) > self.max_age
         if item.get("halt") and item["halt"].get("resumed"):
             stale = True  # a halt that already ended is not news now
+        if filing:
+            return self._queue_filing(item, now, tickers, stale)
         subjects: list[tuple[str, str]] = []
         if tags:
             subjects += [(t, tags[0]) for t in tickers]
@@ -170,6 +173,52 @@ class Engine:
                 continue
             alerts += self._evaluate(cid, item, sub, now)
         return alerts
+
+    # ---- filings: read first, then decide ------------------------------------------------------------------
+    def _queue_filing(self, item: dict, now: float, tickers: list[str], stale: bool) -> list[dict]:
+        self.store.add_item(item, now, tickers, [], [], None, None)
+        if not tickers:
+            return []
+        if stale:
+            self.stats["stale"] += 1
+            return []
+        self.store.add_filing(item, tickers[0])
+        return [] if self.defer_reads else self.read_pending(now)
+
+    def read_pending(self, now: float) -> list[dict]:
+        """Read the queued filings, oldest first. A run limit stops the loop: the rest waits for the next run."""
+        alerts: list[dict] = []
+        if self.reader is None:
+            return alerts
+        for row in self.store.pending_filings():
+            key, name = row["key"], row["symbol"]
+            if now - row["published_at"] > self.max_age:
+                self.store.set_filing(key, outcome=filing_rules.HELD, read_at=now,
+                                      reason=f"not read within {self.max_age / 60:.0f} minutes of filing")
+                continue
+            try:
+                got = self.reader.read(dict(row), self.watch.name_of(name))
+            except Deferred:
+                break
+            self.store.set_filing(key, outcome=got.outcome, reason=got.reason, event=got.event, sub=got.sub,
+                                  fact=got.fact, read_at=now)
+            if got.outcome != filing_rules.EVENT:
+                continue
+            item = {"key": key, "source": row["source"], "family": "filing", "title": row["title"], "form": row["form"],
+                    "url": row["url"], "published": datetime.fromtimestamp(row["published_at"], timezone.utc)}
+            cid = self._attach(item, name, got.event, got.sub, now, row["published_at"])
+            self.store.tag_filing_item(key, got.event, got.sub, cid)
+            alerts += self._evaluate(cid, item, got.sub, now)
+        return alerts
+
+    def _filing_line(self, key: str) -> tuple[str, str, str] | None:
+        """(fact, url, fact line with the filing link) of a filing that was read as an event."""
+        row = self.store.filing(key)
+        if row is None or not row["fact"]:
+            return None
+        fact = row["fact"]
+        end = "" if fact.endswith("…") else "."
+        return fact, row["url"], f"{fact}{end} [Read the filing]({row['url']})"
 
     def _attach(self, item, name, event, sub, now, pub) -> int:
         key = dedupe.cluster_key(name, event)
@@ -264,11 +313,13 @@ class Engine:
 
     def _update(self, c, kind: str, item: dict, now: float, sub: str | None = None) -> dict:
         label = self.watch.label(c["name"]) if c["name"] != "MARKET" else "Market"
-        who = re.sub(r"^SEC [68]-K$", "an SEC filing", source_label(item["source"], self.watch))  # no form codes in a message
+        who = re.sub(r"^SEC ([68]-K|Form 4)$", "an SEC filing", source_label(item["source"], self.watch))  # no form codes in a message
         ts = item["published"].timestamp() if item.get("published") else now
         ev = EVENT_WORDS.get(c["event"], c["event"])
         if kind == "confirmed":
-            text = title_line(label, f"{ev} confirmed", ts) + f"\nThe earlier alert is now confirmed by {who}."
+            line = self._filing_line(item["key"])
+            said = f"The earlier alert is now confirmed by {who}" + (f": {line[2]}" if line else ".")
+            text = title_line(label, f"{ev} confirmed", ts) + "\n" + said
         else:
             now_w, was_w = SUB_WORDS.get(sub, sub), SUB_WORDS.get(c["alert_sub"], c["alert_sub"])
             text = title_line(label, f"{ev} reversed", ts) + f"\nThe story flipped: now {now_w} ({who}). The earlier alert said {was_w}."
@@ -287,7 +338,7 @@ class Engine:
         label = w.label(c["name"]) if c["name"] != "MARKET" else "Market"
         event_w = EVENT_WORDS.get(c["event"], c["event"])
         head = next((i["title"] for i in items if i["family"] in PRIMARY and i["form"] is None), None) or (items[0]["title"] if items else c["title"])
-        sec = next((i for i in items if i["form"]), None)
+        filed = next((f for f in (self._filing_line(i["key"]) for i in items if i["form"]) if f), None)
         stop = next((i for i in items if i["family"] == "halt"), None)
         first_pub = c["first_public"] or c["first_seen"]
         names = [source_label(s["source"], w) for s in srcs]
@@ -298,13 +349,14 @@ class Engine:
                 what = f"{exch} paused trading for 5 minutes after a sharp price move"
             else:
                 what = f"{exch} stopped trading ({halt_words(m.group(1) if m else None)})"
-        elif sec is not None:
-            what = f"Filed an {sec['form']} with the SEC ({event_w})"
         else:
             what = f"{_clip(head)} ({names[0]})"
         if not confirmed:
             what = f"Not confirmed yet, only {', '.join(names[:3])} has it: {_clip(head)}"
-        lines = [title_line(label, event_w, first_pub), f"{what}. {WHY_WORDS.get(c['event'], '')}".strip()]
+        body = f"{what}. {WHY_WORDS.get(c['event'], '')}".strip()
+        if stop is None and filed is not None and confirmed:
+            head, body = filed[0], filed[2]  # the fact from the filing text and the link; nothing speculative
+        lines = [title_line(label, event_w, first_pub), body]
         if c["name"] != "MARKET":
             lines.append(price_line(price, w.held.get(c["name"])))
         symbol = None if c["name"] == "MARKET" else c["name"]
@@ -313,7 +365,8 @@ class Engine:
             "why": why, "text": "\n".join(lines), "cluster_id": c["id"], "alert_at": now, "first_public": first_pub,
             "delay_s": round(now - first_pub, 1), "sources": [s["source"] for s in srcs], "price": price,
             "dedupe_key": f"news:{c['name']}:{c['event']}",
-            "data": {"title": head, "first_public": ct_hm(first_pub), "sources": [s["source"] for s in srcs], "price": price},
+            "data": {"title": head, "first_public": ct_hm(first_pub), "sources": [s["source"] for s in srcs], "price": price,
+                     **({"filing": filed[1]} if filed else {})},
         }
 
     # ---- price shocks with no news (futures, crude, yield) ----------------------------------------------------------

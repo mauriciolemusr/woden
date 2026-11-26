@@ -15,6 +15,7 @@ from ..sources import news_watch_feeds as feeds
 from ..sources.news_http import FetchError, Fetcher
 from . import futures, watchsets
 from .engine import MAX_AGE, Engine
+from .filing_read import FilingReader
 
 CT = ZoneInfo("America/Chicago")
 CIK_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -110,8 +111,11 @@ def poll_sources(store, engine: Engine, fetcher: Fetcher, watch, now: float, onl
 def run_once(store, watch, fetcher: Fetcher, now: float, engine: Engine | None = None, only: set[str] | None = None,
              do_shock: bool = True) -> dict:
     engine = engine or Engine(store, watch)
+    engine.reader = engine.reader or FilingReader(fetcher.get_text, store)  # its run limit starts here
+    engine.defer_reads = True  # all feeds first, then the documents, oldest first
     cik_err = refresh_cik_map(store, fetcher, watch, now)
     out = poll_sources(store, engine, fetcher, watch, now, only)
+    out["alerts"] += engine.read_pending(now)
     if cik_err:
         out["failures"].append(cik_err)
     out["shocks"] = []

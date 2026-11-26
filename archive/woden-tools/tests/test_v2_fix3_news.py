@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import news_doc_helpers as docs
 from woden_data.news import engine as eng, tags, watchsets
 from woden_data.news.store import Store
 
@@ -40,6 +41,7 @@ def wset(held=None, watch=("NVDA", "GME")):
 def run(w, *raws, price=PRICE):
     s = Store(":memory:")
     e = eng.Engine(s, w, price_fn=lambda sym: price)
+    docs.attach(e, {"s1": docs.NVDA_RESIGNED})
     out = []
     for r in raws:
         out += e.ingest(item(r), T_SEEN)
@@ -107,9 +109,9 @@ def test_alert_text_follows_message_standard():
     _std_ok(p[0]["text"])
     assert "paused trading for 5 minutes" in p[0]["text"]
     f = run(wset(), {"key": "s1", "source": "sec_8k", "family": "filing", "title": "8-K NVIDIA CORP", "form": "8-K",
-                     "items": ["5.02"], "cik": 1045810})
+                     "items": ["5.02"], "cik": 1045810, "url": docs.filing_url("s1")})
     lines = _std_ok(f[0]["text"])
-    assert lines[1].startswith("Filed an 8-K with the SEC") and "on your watchlist" in lines[2]
+    assert lines[1].startswith("On November 24, 2026, Jensen Huang resigned") and "on your watchlist" in lines[2]
     nop = run(wset(), {**gme, "key": "halt:GME:5"}, price=None)
     assert "No live price yet" in nop[0]["text"]
 
