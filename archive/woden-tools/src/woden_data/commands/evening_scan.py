@@ -17,6 +17,7 @@ from pathlib import Path
 from .. import clock, etrade_bridge, output, quotecheck
 from ..core import Context, Result
 from ..errors import DataError, UsageError
+from ..pctfmt import pct_text
 from ..setups import earn, history, loader, rank, rules, store as sstore, universe as uni
 from ..setups.market import SECTOR_FUNDS, Market
 from ..setups.series import Series
@@ -90,6 +91,7 @@ def _name_row(sym, s: Series, i, m: Market, flags_here, cal_row, group, fund, so
     return {
         "symbol": sym, "group": group, "status": "scanned", "asOf": s.dates[i], "source": source_note,
         "close": _round(c), "dayMovePct": _round((c / s.c[i - 1] - 1) * 100, 2) if i else "MISSING",
+        "dayMoveText": pct_text((c / s.c[i - 1] - 1) * 100) if i else "MISSING",
         "rsi14": _round(s.rsi[i], 1) if s.rsi[i] is not None else "MISSING",
         "stretch": _round(s.stretch[i], 2) if s.stretch[i] is not None else "MISSING",
         "aboveSma50": (c > s.sma50[i]) if s.sma50[i] is not None else "MISSING",
@@ -394,7 +396,8 @@ def _run(args, ctx, t0, now, warnings, ws, asked, news, target, target_d, run_ct
         elif sym in all_series and types.get(sym, "EQUITY") != "EQUITY":
             s = all_series[sym]
             rows.append({"symbol": sym, "group": "watchlist", "status": "gauge (fund: no setup flag)", "asOf": s.dates[-1], "close": _round(s.c[-1]),
-                         "dayMovePct": _round((s.c[-1] / s.c[-2] - 1) * 100, 2), "setups": []})
+                         "dayMovePct": _round((s.c[-1] / s.c[-2] - 1) * 100, 2),
+                         "dayMoveText": pct_text((s.c[-1] / s.c[-2] - 1) * 100), "setups": []})
         else:
             why = rejected.get(sym) or next((n["reason"] for n in not_scanned if n["symbol"] == sym), "MISSING: no stored bars")
             rows.append({"symbol": sym, "group": "watchlist", "status": "MISSING", "reason": why, "setups": []})

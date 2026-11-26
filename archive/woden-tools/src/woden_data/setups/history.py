@@ -14,6 +14,7 @@ Method notes (kept in docs/v2/L8.md):
 from statistics import mean, median
 
 from .market import Market
+from ..pctfmt import pct_text
 from .rules import RULES, Extras, evaluate
 
 COOLDOWN = 5
@@ -99,7 +100,7 @@ def line_text(line: dict) -> str:
         return "this setup, last 2 years: 0 cases"
     text = (
         f"this setup, last 2 years: {line['cases']} cases, {line['winPct']:.0f}% made money, "
-        f"average {line['avgPct']:+.1f}% in {line['horizonSessions']} sessions (on {line.get('distinctDays', '?')} different days)"
+        f"average {pct_text(line['avgPct'])} in {line['horizonSessions']} sessions (on {line.get('distinctDays', '?')} different days)"
     )
     f = line.get("falling") or {}
     if f.get("cases"):

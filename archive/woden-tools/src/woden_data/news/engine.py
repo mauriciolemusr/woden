@@ -26,6 +26,7 @@ from .store import Store
 from .tags import TIER1, halt_words, tag_item
 from .watchsets import WatchSet
 from ..sources.news_watch_feeds import PRIMARY
+from ..pctfmt import pct_text
 
 CT = ZoneInfo("America/Chicago")
 SIX_H = 6 * 3600
@@ -120,8 +121,7 @@ def price_line(price: dict | None, held: str | None) -> str:
     pos = f" · you hold {held}" if held else " · on your watchlist"
     if not price or price.get("price") is None or price.get("pct") is None:
         return "No live price yet" + pos + "."  # a price with no percent fails format_check, and 0.0% would be a guess
-    pct = round(price["pct"], 1)
-    pct_s = f"**{pct:+.1f}%** today" if pct else "**0.0%** today"  # never "-0.0%"
+    pct_s = f"**{pct_text(price['pct'])}** today"  # never "-0.0%"
     when = ""
     try:
         when = " (" + ct_short(datetime.fromisoformat(price["asOf"]).timestamp()) + ")" if price.get("asOf") else ""
