@@ -9,15 +9,17 @@ Each run does three things:
    An idle token (IDLE_RISK) is renewed at once. After the midnight New York expiry (DEAD) or with no
    token, the first run at or after midnight runs `login --mode auto` at once. It does not log in in the
    last 5 minutes before midnight: that token would end at midnight. A failed login is tried again on the
-   next 2 runs, then every 30 minutes. The alert comes after 2 failed logins in a row. Exit 8 of `login`
+   next run, then every 3 hours, and at most 3 tries per New York day (owner 11/28: no spam to E*TRADE).
+   The alert comes after 2 failed logins in a row. Exit 8 of `login`
    is every browser failure: only the reasons in _RETRYABLE are tried again. An SMS code request, a
    refused password or an unknown reason gets one alert at once and no retry; it waits for a human.
    With a code file (WODEN_ETRADE_SMS_CODE_FILE), a failed login during which an SMS send was logged
    is the same as an SMS code request, whatever its exit code or reason says.
 2. Claude login probe. `claude auth status` (the check Hermes itself makes), plus a scan of the
    Hermes errors.log for a ClaudeCodeLoggedOut or HTTP 401 line in the last 10 minutes.
-3. One alert line per incident on stdout (E*TRADE login: after the second failed try). The line repeats
-   every 60 minutes while the failure lasts, and one line says when it ends. Nothing prints on success.
+3. One alert line per incident on stdout (E*TRADE login: after the second failed try), and one line when
+   it ends. The E*TRADE line names our login, never "E*TRADE is down", and it does not repeat. The Claude
+   line repeats every 60 minutes while the failure lasts. Nothing prints on success.
 
 It never prints a token, a key or an account number. It sends no write call. It uses no model.
 """
@@ -36,8 +38,9 @@ from pathlib import Path
 from . import clock, config, output, secrets, sms_code, tokens
 
 RENEW_AFTER_MIN = 30
-LOGIN_FAST_TRIES = 3  # this many failed logins in a row retry on the next run (5 min)
-LOGIN_RETRY_MIN = 30  # after those: one try every 30 minutes
+LOGIN_FAST_TRIES = 2  # a 1st failed login retries on the next run (5 min): a browser blip
+LOGIN_RETRY_MIN = 180  # after that: 3 hours between tries (owner 11/28: no spam to E*TRADE)
+LOGIN_DAILY_MAX = 3  # at most this many automatic login tries per New York day (the token day)
 # E*TRADE refused the authorize step after a good log on (login.AUTH_REFUSED_REASON). A retry soon
 # does not help and each try is a full web log on, so: no fast tries, one try every 3 hours.
 REFUSED_MARK = "e*trade refused the api approval step"
@@ -68,7 +71,15 @@ _PENDING = ("EXPIRING", "RETRY")  # no alert and no recovery line yet
 _LOGIN_KEYS = (
     "sms_needed", "blocked_why", "login_fails",
     "last_login_at", "last_login_clock", "last_login_code", "last_login_reason",
+    "tries_day", "tries_today",
 )
+# Alert text (owner 11/28: "E*trade is down. It isn't"). The web log on works when our login fails, so
+# the line names OUR login, never "E*TRADE is down". One line per incident, one line when it ends.
+ETRADE_DOWN_LINE = (
+    "E*TRADE API LOGIN FAILING (our automatic login, not an E*TRADE outage): {reason}. Since {{since}}. "
+    "Quotes, options and positions are blind until it works."
+)
+ETRADE_UP_LINE = "E*TRADE API login works again (token ACTIVE). It was failing since {since}."
 
 
 # ---- the probes (real ones; tests pass fakes) ------------------------------
@@ -228,6 +239,15 @@ def _login_wait(now: datetime, st: dict) -> bool:
     return waited is not None and waited < LOGIN_RETRY_MIN
 
 
+def _ny_day(now: datetime) -> str:
+    return now.astimezone(tokens.NY).date().isoformat()
+
+
+def _tries_used(now: datetime, st: dict) -> int:
+    """Automatic login tries in the current New York day (the token day). A new day starts at 0."""
+    return int(st.get("tries_today") or 0) if st.get("tries_day") == _ny_day(now) else 0
+
+
 def _sms_sends() -> list | str | None:
     """The SMS send log, to compare before and after a login. None without a code file: the log is
     then not read."""
@@ -264,6 +284,12 @@ def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RE
         return "EXPIRING", "the token ends at midnight New York; the login runs on the first run after it"
     if _login_wait(now, st):
         return "DOWN", f"{reason}; last login try at {st.get('last_login_clock')} failed: {st.get('last_login_reason')}"
+    if _tries_used(now, st) >= LOGIN_DAILY_MAX:
+        return "DOWN", (
+            f"{reason}; {LOGIN_DAILY_MAX} login tries used today (last at {st.get('last_login_clock')}: "
+            f"{st.get('last_login_reason')}); next try after midnight New York"
+        )
+    st.update(tries_day=_ny_day(now), tries_today=_tries_used(now, st) + 1)
     sends_before = _sms_sends()
     code, why = probes.etrade_login()
     sms_sent = _sms_sends() != sends_before
@@ -285,8 +311,9 @@ def _watch_etrade(now: datetime, st: dict, probes: Probes, renew_after: int = RE
     return word, f"login failed {fails} time(s) in a row: {why}"
 
 
-def _alert(now: datetime, st: dict, ok: bool, down_line: str, up_line: str) -> str | None:
-    """One line when a failure starts, again every 60 minutes while it lasts, and one line when it ends."""
+def _alert(now: datetime, st: dict, ok: bool, down_line: str, up_line: str, repeat: bool = True) -> str | None:
+    """One line when a failure starts, one line when it ends. With `repeat`, again every 60 minutes
+    while it lasts (Claude login only; the E*TRADE login alert is one line per incident)."""
     if ok:
         if st.get("down_since"):
             line = up_line.format(since=st["down_since_clock"])
@@ -296,6 +323,8 @@ def _alert(now: datetime, st: dict, ok: bool, down_line: str, up_line: str) -> s
     if not st.get("down_since"):
         st.update(down_since=now.isoformat(), down_since_clock=_ct(now), last_alert=now.isoformat())
         return down_line.format(since=_ct(now))
+    if not repeat:
+        return None
     waited = _minutes(st.get("last_alert"), now)
     if waited is None or waited >= REPEAT_ALERT_MIN:
         st["last_alert"] = now.isoformat()
@@ -315,9 +344,7 @@ def run(
     word, reason = _watch_etrade(now, et, probes, renew_after)
     if word not in _PENDING:
         note = _alert(
-            now, et, word != "DOWN",
-            f"E*TRADE DOWN: {reason}. Since {{since}}. Quotes, options and positions are blind until fixed.",
-            "E*TRADE is back (ACTIVE). It was down since {since}.",
+            now, et, word != "DOWN", ETRADE_DOWN_LINE.format(reason=reason), ETRADE_UP_LINE, repeat=False,
         )
         if note:
             lines.append(note)
@@ -392,6 +419,8 @@ def plan(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER
             action = "nothing: automatic login is stopped until a human logs in"
         elif _before_midnight(now):
             action = "wait for midnight New York"
+        elif _tries_used(now, st) >= LOGIN_DAILY_MAX:
+            action = f"wait: {LOGIN_DAILY_MAX} login tries used today; next try after midnight New York"
         elif _login_wait(now, st):
             gap = REFUSED_RETRY_MIN if str(st.get("last_login_reason") or "").lower().startswith(REFUSED_MARK) else LOGIN_RETRY_MIN
             action = f"wait: the next login try is {gap} minutes after the last one"
@@ -409,8 +438,9 @@ def plan(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER
         f"this run would: {action}",
         f"next expiry {expiry:%Y-%m-%d %H:%M} CT; the first run at or after it does: "
         f"login --mode {LOGIN_MODE} --timeout {LOGIN_TIMEOUT}",
-        f"failed login: {LOGIN_FAST_TRIES} tries 5 min apart, then every {LOGIN_RETRY_MIN} min; "
-        f"alert after {ALERT_AFTER_FAILS} failed logins; E*TRADE approval refused: every {REFUSED_RETRY_MIN} min; "
+        f"failed login: {LOGIN_FAST_TRIES} tries 5 min apart, then every {LOGIN_RETRY_MIN} min, at most "
+        f"{LOGIN_DAILY_MAX} tries per New York day; one alert per incident after {ALERT_AFTER_FAILS} failed logins; "
+        f"E*TRADE approval refused: every {REFUSED_RETRY_MIN} min; "
         "SMS code or refused password: alert at once, no retry",
     ])
 

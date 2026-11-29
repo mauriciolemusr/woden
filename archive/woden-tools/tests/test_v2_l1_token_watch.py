@@ -42,12 +42,12 @@ def test_dead_token_one_login_one_down_line_then_repeat_and_recovery():
     first = tw.run(T0, st, probe)
     assert first["lines"] == [] and probe.logins == 1  # one failure: no line yet
     again = tw.run(T0 + timedelta(minutes=5), st, probe)
-    assert again["lines"][0].startswith("E*TRADE DOWN:") and probe.logins == 2
+    assert again["lines"][0].startswith("E*TRADE API LOGIN FAILING (our automatic login") and probe.logins == 2
     later = tw.run(T0 + timedelta(minutes=70), st, probe)
-    assert later["lines"][0].startswith("E*TRADE STILL DOWN:") and probe.logins == 3
+    assert later["lines"] == [] and probe.logins == 2  # one alert per incident; next try 3 h later
     probe.state, probe.login_result = ("ACTIVE", 1), (0, "")
     back = tw.run(T0 + timedelta(minutes=75), st, probe)
-    assert back["lines"][0].startswith("E*TRADE is back") and st["etrade"] == {}
+    assert back["lines"][0].startswith("E*TRADE API login works again") and st["etrade"] == {}
 
 
 def test_sms_demand_stops_retries():
@@ -84,7 +84,7 @@ def test_main_writes_state_log_and_prints_alert(tmp_path, capsys, monkeypatch):
     args = ["--state", str(tmp_path / "s.json"), "--log", str(tmp_path / "l.log"), "--no-claude"]
     assert tw.main(args, probe) == 0 and capsys.readouterr().out == ""  # first failed login
     assert tw.main(args, probe) == 0
-    assert capsys.readouterr().out.startswith("E*TRADE DOWN:")
+    assert capsys.readouterr().out.startswith("E*TRADE API LOGIN FAILING")
     assert json.loads((tmp_path / "s.json").read_text())["etrade"]["down_since"]
     assert "etrade=DOWN" in (tmp_path / "l.log").read_text()
     assert tw.main(args, probe) == 0 and capsys.readouterr().out == ""  # same incident: silent
