@@ -42,12 +42,12 @@ def test_no_login_before_midnight_then_login_at_once():
 
 def test_fail_fail_gives_one_alert_then_one_recovery_line():
     st, probe = {}, Fake((5, "x"), (5, "x"), (0, ""))
-    lines = [tw.run(at(m), st, probe)["lines"] for m in (0, 5, 10)]
-    assert probe.logins == 3  # every run tries; no 30 minute wait
+    lines = [tw.run(at(m), st, probe)["lines"] for m in (0, 5, 185)]
+    assert probe.logins == 3  # 23:00, 23:05, then 3 h after the 2nd try
     assert lines[0] == []
-    assert lines[1][0].startswith("E*TRADE DOWN: login failed 2 time(s)")
-    assert lines[2] == ["E*TRADE is back (ACTIVE). It was down since 23:05 CT."]
-    assert tw.run(at(15), st, probe)["lines"] == [] and st["etrade"] == {}
+    assert lines[1][0].startswith("E*TRADE API LOGIN FAILING (our automatic login, not an E*TRADE outage): login failed 2 time(s)")
+    assert lines[2] == ["E*TRADE API login works again (token ACTIVE). It was failing since 23:05 CT."]
+    assert tw.run(at(190), st, probe)["lines"] == [] and st["etrade"] == {}
 
 
 def test_fail_then_ok_gives_no_alert_and_resets_the_count():
@@ -57,11 +57,25 @@ def test_fail_then_ok_gives_no_alert_and_resets_the_count():
     assert st["etrade"] == {}
 
 
-def test_fast_tries_then_every_30_minutes():
+def test_one_fast_retry_then_every_3_hours():
     st, probe = {}, Fake(*[(8, "browser error (TimeoutError)")] * 5)
-    for minutes in range(0, 45, 5):
+    for minutes in range(0, 190, 5):
         tw.run(at(minutes), st, probe)
-    assert probe.logins == 4  # 23:00, 23:05, 23:10, then 23:40
+    assert probe.logins == 3  # 23:00, 23:05, then 02:05 (3 h later)
+
+
+def test_at_most_3_tries_per_new_york_day_and_one_alert_per_incident():
+    """Owner 11/28: "stop spamming me" + no E*TRADE login hammering. A whole failing day: 3 tries, 1 line,
+    and the line never says E*TRADE is down. The next New York day gets 3 new tries."""
+    st, probe = {}, Fake(*[(8, "browser error (TimeoutError)")] * 10)
+    lines = []
+    for minutes in range(0, 24 * 60, 5):  # 23:00 CT 11/24 to 22:55 CT 11/25 = one New York day
+        lines += tw.run(at(minutes), st, probe)["lines"]
+    assert probe.logins == 3
+    assert len(lines) == 1 and "not an E*TRADE outage" in lines[0]
+    assert "E*TRADE DOWN" not in lines[0] and "STILL" not in lines[0]
+    tw.run(at(24 * 60), st, probe)  # 23:00 CT 11/25 = midnight New York: a new day
+    assert probe.logins == 4
 
 
 def test_authorize_refusal_retries_every_3_hours_with_no_fast_tries():

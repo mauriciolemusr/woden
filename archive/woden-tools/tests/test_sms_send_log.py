@@ -154,7 +154,7 @@ def test_token_watch_stops_after_a_failed_run_that_logged_a_send(code_file):
         sms_code.send_log_path().unlink(missing_ok=True)
         state, probe = {}, Sending(state=("DEAD", None), login=result)
         out = tw.run(T0, state, probe, claude=False)
-        assert out["etrade"] == "DOWN" and out["lines"][0].startswith("E*TRADE DOWN: login needs an SMS code"), result
+        assert out["etrade"] == "DOWN" and out["lines"][0].startswith("E*TRADE API LOGIN FAILING (our automatic login, not an E*TRADE outage): login needs an SMS code"), result
         for minutes in (5, 45, 700):
             tw.run(T0 + timedelta(minutes=minutes), state, probe, claude=False)
         assert probe.logins == 1, result
