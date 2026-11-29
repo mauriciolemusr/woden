@@ -20,6 +20,7 @@ from . import clock, procs, winwin
 from .errors import LoginFailed
 from .login import (
     ACCEPT,
+    AUTH_REFUSED,
     AUTHORIZE_PATH,
     BAD_LOGIN,
     LOGIN,
@@ -336,6 +337,8 @@ class PlaywrightDriver:
             return BAD_LOGIN if self._visible("login_error") else LOGIN
         if self._visible("accept"):
             return ACCEPT
+        if self._visible("auth_refused"):
+            return AUTH_REFUSED  # before the authorize-path fallback: it shows on that URL
         if self.accept_clicked:
             # After Accept the verifier page can match the 2FA text, so the verifier wins. Only a
             # code field makes it a 2FA page. Anything else is a page we wait on.
