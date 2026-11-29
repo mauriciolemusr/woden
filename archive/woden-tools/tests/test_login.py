@@ -14,7 +14,7 @@ import pytest
 from woden_etrade import browser, cli, clock, login
 from woden_etrade.deadline import Watchdog
 from woden_etrade.errors import LoginFailed
-from woden_etrade.login import ACCEPT, BAD_LOGIN, LOGIN, TWOFA, UNKNOWN, VERIFIER
+from woden_etrade.login import ACCEPT, AUTH_REFUSED, BAD_LOGIN, LOGIN, TWOFA, UNKNOWN, VERIFIER
 
 from conftest import ALL_FAKE_SECRETS, FAKE_CONSUMER_KEY, R, put_token, stored_token_json, text
 
@@ -380,6 +380,27 @@ def test_accept_not_found_is_exit_8(login_run, use):
     use(FakeDriver([LOGIN, ACCEPT], accept=False))
     code, _, lines = login_run()
     assert code == 8 and last_error(lines)["reason"] == "Accept button not found"
+
+
+def test_authorize_refusal_page_has_its_own_reason(login_run, use):
+    # 11/27-11/28: good log on, then E*TRADE's "logon delay or other issue" page on the authorize URL
+    driver = FakeDriver([LOGIN, AUTH_REFUSED], accept=False)
+    use(driver)
+    code, _, lines = login_run()
+    error = last_error(lines)
+    assert code == 8 and error["reason"] == login.AUTH_REFUSED_REASON
+    assert "auth_refused_seen" in error["steps"] and "Accept" not in error["reason"]
+    assert driver.events.count("submit") == 1  # never a second log on in the same run
+    # a short blip of the page that then goes away is not a refusal
+    use(FakeDriver([LOGIN, AUTH_REFUSED, ACCEPT, VERIFIER]))
+    code, _, _ = login_run()
+    assert code == 0
+
+
+def test_refusal_text_matches_the_live_page():
+    live = "Due to a logon delay or other issue, your authentication could not be completed at this time. Please try again."
+    assert re.search(login.AUTH_REFUSED_TEXT, live, re.IGNORECASE)
+    assert not re.search(login.AUTH_REFUSED_TEXT, "Log on | User ID | Password", re.IGNORECASE)
 
 
 def test_unknown_page_names_the_step_that_failed(login_run, use):

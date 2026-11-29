@@ -38,6 +38,10 @@ from . import clock, config, output, secrets, sms_code, tokens
 RENEW_AFTER_MIN = 30
 LOGIN_FAST_TRIES = 3  # this many failed logins in a row retry on the next run (5 min)
 LOGIN_RETRY_MIN = 30  # after those: one try every 30 minutes
+# E*TRADE refused the authorize step after a good log on (login.AUTH_REFUSED_REASON). A retry soon
+# does not help and each try is a full web log on, so: no fast tries, one try every 3 hours.
+REFUSED_MARK = "e*trade refused the api approval step"
+REFUSED_RETRY_MIN = 180
 ALERT_AFTER_FAILS = 2
 LOGIN_MODE = "auto"  # the CLI default: headless; one hidden try only if the first page does not load
 REPEAT_ALERT_MIN = 60
@@ -58,6 +62,7 @@ _CLAUDE_MARKS = ("ClaudeCodeLoggedOut", "HTTP 401")
 _RETRYABLE = (
     "timeout after", "browser error", "browser could not start", "login form not found",
     "login still processing", "accept button not found", "verifier not found", "token exchange failed",
+    REFUSED_MARK,
 )
 _PENDING = ("EXPIRING", "RETRY")  # no alert and no recovery line yet
 _LOGIN_KEYS = (
@@ -213,10 +218,13 @@ def _before_midnight(now: datetime) -> bool:
 
 
 def _login_wait(now: datetime, st: dict) -> bool:
-    """True when the fast tries are used up and the last try is less than 30 minutes old."""
+    """True when the fast tries are used up and the last try is less than 30 minutes old. After an
+    authorize refusal by E*TRADE: no fast tries, and 3 hours between tries."""
+    waited = _minutes(st.get("last_login_at"), now)
+    if str(st.get("last_login_reason") or "").lower().startswith(REFUSED_MARK):
+        return waited is not None and waited < REFUSED_RETRY_MIN
     if st.get("login_fails", 0) < LOGIN_FAST_TRIES:
         return False
-    waited = _minutes(st.get("last_login_at"), now)
     return waited is not None and waited < LOGIN_RETRY_MIN
 
 

@@ -64,6 +64,16 @@ def test_fast_tries_then_every_30_minutes():
     assert probe.logins == 4  # 23:00, 23:05, 23:10, then 23:40
 
 
+def test_authorize_refusal_retries_every_3_hours_with_no_fast_tries():
+    from woden_etrade import login
+    st, probe = {}, Fake(*[(8, login.AUTH_REFUSED_REASON)] * 5)
+    for minutes in range(0, 250, 5):
+        tw.run(at(minutes), st, probe)
+    assert probe.logins == 2  # 23:00, then 02:00
+    assert "sms_needed" not in st["etrade"]  # it keeps trying: a refusal is not an SMS or password stop
+    assert st["etrade"]["last_login_reason"].lower().startswith(tw.REFUSED_MARK)
+
+
 @pytest.mark.parametrize("why", [
     "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window",
     "E*TRADE rejected the username or password",

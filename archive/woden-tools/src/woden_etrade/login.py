@@ -45,6 +45,7 @@ from .errors import (
 # Regular expressions are case-insensitive.
 NOT_CODE_FIELD = ":not([name*='otp' i]):not([name*='securityCode' i]):not([name*='passcode' i])"
 ERROR_TEXT = r"(invalid|incorrect).{0,40}(user|password|id)|does not match|unable to log"
+AUTH_REFUSED_TEXT = r"logon delay or other issue|authentication could not be completed"
 SELECTORS: dict[str, list[tuple[str, str]]] = {
     "username": [
         ("css", "input[name='USER']"),
@@ -125,6 +126,11 @@ SELECTORS: dict[str, list[tuple[str, str]]] = {
         ("css", "[class*='loading' i]"),
         ("css", "[class*='loader' i]"),
     ],
+    # E*TRADE's refusal page on the authorize URL after a good log on (seen 11/27-11/28: web log
+    # on fine, accounts open, every request token refused, Edge 158 and Chromium 151 alike).
+    "auth_refused": [
+        ("text", AUTH_REFUSED_TEXT),
+    ],
     "logout": [
         ("role:link", r"log ?(off|out)"),
         ("css", "a[href*='logoff' i], a[href*='logout' i]"),
@@ -157,6 +163,11 @@ POLL_SECONDS = 0.5
 MAX_UNKNOWN_POLLS = 20  # a page we do not know: wait 10 s, then fail
 MAX_RELOGIN_POLLS = 30  # the log on form is still there after submit: wait 15 s, then fail
 MAX_ACCEPT_POLLS = 20  # no Accept button on the Accept page: wait 10 s, then fail
+MAX_REFUSED_POLLS = 4  # the refusal page on this many polls in a row (2 s): fail with its own reason
+AUTH_REFUSED_REASON = (
+    "E*TRADE refused the API approval step after a good log on (its page: 'logon delay or other "
+    "issue'); the web log on works; a retry later is the only fix"
+)
 MAX_VERIFIER_POLLS = 60  # after the Accept click: wait 30 s for the verifier, then fail
 MAX_BUSY_SECONDS = 90.0  # busy after the submit (disabled button or spinner): wait this long
 BUSY_TOO_LONG = (
@@ -236,6 +247,7 @@ TWOFA = "twofa"  # a second factor is asked
 ACCEPT = "accept"  # the authorize page, Accept is the next step
 VERIFIER = "verifier"  # the verifier is shown
 UNKNOWN = "unknown"  # a page the driver does not know (or still loading)
+AUTH_REFUSED = "auth_refused"  # E*TRADE's "logon delay or other issue" page on the authorize URL
 
 
 class PageDriver(Protocol):
@@ -612,7 +624,7 @@ def run_flow(
     trace = trace if trace is not None else Trace()
     timeout = deadline.seconds
     submitted = accepted = hinted = error_before = False
-    relogin = bad_polls = unknown = accept_polls = accept_missing = shots = 0
+    relogin = bad_polls = unknown = accept_polls = accept_missing = shots = refused = 0
     waiting_2fa = was_busy = send_clicked = False
     twofa_polls = 0
     submit_at = last_poll = 0.0
@@ -638,6 +650,7 @@ def run_flow(
             state = UNKNOWN  # a text field on an earlier page can look like a verifier
         if state != BAD_LOGIN:
             bad_polls = 0
+        refused = refused + 1 if state == AUTH_REFUSED else 0
         if state == VERIFIER:
             return valid_verifier(driver.read_verifier())
         due = SHOT_EVERY_SECONDS * (shots + 1)
@@ -694,6 +707,11 @@ def run_flow(
                 sys.stderr.write((TWOFA_HINT_SENT if send_clicked else TWOFA_HINT_MANUAL) + "\n")
                 sys.stderr.flush()
                 hinted = True
+        elif state == AUTH_REFUSED:
+            if refused == 1:
+                trace.step("auth_refused_seen")
+            if refused >= MAX_REFUSED_POLLS:
+                raise LoginFailed(AUTH_REFUSED_REASON)
         elif state == ACCEPT:
             if not accepted:
                 if driver.click_accept():
