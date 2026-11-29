@@ -393,7 +393,8 @@ def plan(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER
         elif _before_midnight(now):
             action = "wait for midnight New York"
         elif _login_wait(now, st):
-            action = "wait: the next login try is 30 minutes after the last one"
+            gap = REFUSED_RETRY_MIN if str(st.get("last_login_reason") or "").lower().startswith(REFUSED_MARK) else LOGIN_RETRY_MIN
+            action = f"wait: the next login try is {gap} minutes after the last one"
         else:
             action = f"login --mode {LOGIN_MODE}"
     elif state == tokens.IDLE_RISK or since is None or since >= renew_after:
@@ -409,7 +410,8 @@ def plan(now: datetime, st: dict, probes: Probes, renew_after: int = RENEW_AFTER
         f"next expiry {expiry:%Y-%m-%d %H:%M} CT; the first run at or after it does: "
         f"login --mode {LOGIN_MODE} --timeout {LOGIN_TIMEOUT}",
         f"failed login: {LOGIN_FAST_TRIES} tries 5 min apart, then every {LOGIN_RETRY_MIN} min; "
-        f"alert after {ALERT_AFTER_FAILS} failed logins; SMS code or refused password: alert at once, no retry",
+        f"alert after {ALERT_AFTER_FAILS} failed logins; E*TRADE approval refused: every {REFUSED_RETRY_MIN} min; "
+        "SMS code or refused password: alert at once, no retry",
     ])
 
 
