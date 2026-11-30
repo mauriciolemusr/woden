@@ -88,6 +88,21 @@ def test_authorize_refusal_retries_every_3_hours_with_no_fast_tries():
     assert st["etrade"]["last_login_reason"].lower().startswith(tw.REFUSED_MARK)
 
 
+def test_a_proven_key_service_fault_keeps_the_3_hour_gap_and_says_what_was_measured():
+    from woden_etrade import login
+    why = login.auth_refused_reason(502)
+    st, probe = {}, Fake(*[(8, why)] * 5)
+    lines = [line for minutes in range(0, 250, 5) for line in tw.run(at(minutes), st, probe)["lines"]]
+    assert probe.logins == 2  # 23:00, then 02:00: the same gap as any refusal
+    assert len(lines) == 1  # one alert per incident
+    assert lines[0].startswith("E*TRADE API LOGIN FAILING (our web log on works; E*TRADE's own API key service gives errors): ")
+    assert "HTTP 502" in lines[0] and "not an E*TRADE outage" not in lines[0]
+    # without that proof the line is the owner's 11/28 wording
+    st, probe = {}, Fake(*[(8, login.AUTH_REFUSED_REASON)] * 5)
+    lines = [line for minutes in range(0, 250, 5) for line in tw.run(at(minutes), st, probe)["lines"]]
+    assert len(lines) == 1 and "(our automatic login, not an E*TRADE outage)" in lines[0]
+
+
 @pytest.mark.parametrize("why", [
     "2FA needed (SMS code): run `woden-etrade login --headed` one time and type the code in the window",
     "E*TRADE rejected the username or password",

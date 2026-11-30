@@ -168,6 +168,29 @@ AUTH_REFUSED_REASON = (
     "E*TRADE refused the API approval step after a good log on (its page: 'logon delay or other "
     "issue'); the web log on works; a retry later is the only fix"
 )
+# After a refusal the tool asks E*TRADE's own API key service one read (see `key_service_status`).
+# 11/30 live: every call of that service gave HTTP 502 (also with a wrong validator header and from
+# a plain HTTP client with 4 cookies) while the approval page refused every key, also a made-up one.
+# token_watch reads the start of the reason (REFUSED_MARK): every refusal reason starts the same.
+KEY_SERVICE_DOWN_MARK = "E*TRADE's own API key service is failing"
+KEY_SERVICE_UP_MARK = "E*TRADE's API key service answers"
+
+
+def auth_refused_reason(status: int | None) -> str:
+    """The reason of a refusal on the approval page. `status` is the HTTP status of E*TRADE's own
+    API key service in the same web session, or None when it could not be read."""
+    start = "E*TRADE refused the API approval step after a good log on"
+    if status is not None and 500 <= status <= 599:
+        return (
+            f"{start}: {KEY_SERVICE_DOWN_MARK} (HTTP {status} behind its API key and agreement "
+            "pages); the web log on works; only E*TRADE can fix it; a retry later is the only fix"
+        )
+    if status == 200:
+        return (
+            f"{start}; {KEY_SERVICE_UP_MARK} (HTTP 200), so this is not its outage: the key, the API "
+            "agreement or the yearly attestation may need the owner on the E*TRADE site"
+        )
+    return AUTH_REFUSED_REASON
 MAX_VERIFIER_POLLS = 60  # after the Accept click: wait 30 s for the verifier, then fail
 MAX_BUSY_SECONDS = 90.0  # busy after the submit (disabled button or spinner): wait this long
 BUSY_TOO_LONG = (
@@ -297,6 +320,10 @@ class PageDriver(Protocol):
 
     def click_accept(self) -> bool:
         """Click Accept. False if there is no Accept button."""
+
+    def key_service_status(self) -> int | None:
+        """Only after a refusal on the approval page: the HTTP status of E*TRADE's own API key
+        service for this web session. One read; the page does not change. None if not known."""
 
     def read_verifier(self) -> str | None:
         """The text of the verifier, or None."""
@@ -711,7 +738,7 @@ def run_flow(
             if refused == 1:
                 trace.step("auth_refused_seen")
             if refused >= MAX_REFUSED_POLLS:
-                raise LoginFailed(AUTH_REFUSED_REASON)
+                raise LoginFailed(auth_refused_reason(_key_service_status(driver, trace)))
         elif state == ACCEPT:
             if not accepted:
                 if driver.click_accept():
@@ -738,6 +765,18 @@ def run_flow(
             deadline.sleep(POLL_SECONDS)
         except DeadlineExceeded:
             raise _fail_on_deadline(timeout, waiting_2fa) from None
+
+
+def _key_service_status(driver: PageDriver, trace: Trace) -> int | None:
+    """Ask the driver one time why the approval page refused. A failed read is "not known": it
+    never changes the result of the run. The step name holds the status, for the failure report."""
+    try:
+        status = driver.key_service_status()
+    except Exception:
+        status = None
+    status = status if isinstance(status, int) and not isinstance(status, bool) else None
+    trace.step(f"key_service_{status if status is not None else 'unknown'}")
+    return status
 
 
 def _assist_look(driver: AssistDriver, trace: Trace) -> tuple[str, str]:

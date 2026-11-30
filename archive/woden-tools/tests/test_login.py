@@ -48,6 +48,7 @@ class FakeDriver:
         send_code=True,
         code_field=False,
         open_error=None,
+        key_service=None,
     ):
         self.states = list(states)
         self.verifiers = list(verifiers) if verifiers is not None else None
@@ -65,6 +66,7 @@ class FakeDriver:
         self.logout_error, self.state_error = logout_error, state_error
         self.type_error = type_error
         self.open_error = open_error  # the first navigation raises this
+        self.key_service = key_service  # the status of E*TRADE's API key service, or an error to raise
         self.events: list[str] = []
         self.signed_in: tuple[str, str] | None = None
         self.opened_url: str | None = None
@@ -133,6 +135,12 @@ class FakeDriver:
     def click_accept(self):
         self.events.append("accept")
         return self.accept
+
+    def key_service_status(self):
+        self.events.append("key_service")
+        if isinstance(self.key_service, Exception):
+            raise self.key_service
+        return self.key_service
 
     def read_verifier(self):
         if self.verifiers is not None:
@@ -395,6 +403,73 @@ def test_authorize_refusal_page_has_its_own_reason(login_run, use):
     use(FakeDriver([LOGIN, AUTH_REFUSED, ACCEPT, VERIFIER]))
     code, _, _ = login_run()
     assert code == 0
+
+
+def test_refusal_names_a_failing_key_service_at_etrade(login_run, use):
+    # 11/30 live: the approval page refused every key (also a made-up one) while every call of
+    # E*TRADE's own API key service gave HTTP 502. The reason says which side fails.
+    from woden_etrade import token_watch
+
+    driver = FakeDriver([LOGIN, AUTH_REFUSED], accept=False, key_service=502)
+    use(driver)
+    code, _, lines = login_run()
+    error = last_error(lines)
+    assert code == 8 and error["reason"] == login.auth_refused_reason(502)
+    assert login.KEY_SERVICE_DOWN_MARK in error["reason"] and "HTTP 502" in error["reason"]
+    assert "the web log on works" in error["reason"] and "only E*TRADE can fix it" in error["reason"]
+    assert error["steps"][-2:] == ["auth_refused_seen", "key_service_502"]
+    assert driver.events.count("key_service") == 1 and driver.events.count("submit") == 1
+    assert driver.events.index("key_service") > driver.events.index("submit")  # only after the refusal
+    # the service answers: not its outage, so the reason points at the key, agreement or attestation
+    use(FakeDriver([LOGIN, AUTH_REFUSED], accept=False, key_service=200))
+    error = last_error(login_run()[2])
+    assert login.KEY_SERVICE_UP_MARK in error["reason"] and login.KEY_SERVICE_DOWN_MARK not in error["reason"]
+    assert "attestation" in error["reason"] and error["steps"][-1] == "key_service_200"
+    # no proof either way (no status, a status that proves nothing, or a failed read): the plain reason
+    for unknown in (None, 401, 404, RuntimeError("https://us.etrade.com/x?stk1=SECRET"), True):
+        use(FakeDriver([LOGIN, AUTH_REFUSED], accept=False, key_service=unknown))
+        code, _, lines = login_run()
+        error = last_error(lines)
+        assert code == 8 and error["reason"] == login.AUTH_REFUSED_REASON, unknown
+        assert "SECRET" not in json.dumps(error)
+    assert last_error(lines)["steps"][-1] == "key_service_unknown"
+    # every refusal reason starts the same: token_watch keeps its 3 hour gap for all of them
+    for status in (None, 200, 401, 500, 502, 503):
+        assert login.auth_refused_reason(status).lower().startswith(token_watch.REFUSED_MARK), status
+    assert token_watch.KEY_SERVICE_DOWN_MARK == login.KEY_SERVICE_DOWN_MARK.lower()
+    # a run that logs in never asks the key service
+    happy = FakeDriver()
+    use(happy)
+    assert login_run()[0] == 0 and "key_service" not in happy.events
+
+
+def test_driver_reads_the_key_service_with_the_validator_of_the_session():
+    calls = []
+
+    def make(userinfo_status, userinfo_json, service_status):
+        def get(url, **options):
+            calls.append((url, options))
+            if url == browser.USERINFO_URL:
+                return SimpleNamespace(status=userinfo_status, json=lambda: userinfo_json)
+            return SimpleNamespace(status=service_status)
+
+        driver = browser.PlaywrightDriver.__new__(browser.PlaywrightDriver)
+        driver._context = SimpleNamespace(request=SimpleNamespace(get=get))
+        return driver
+
+    good = {"data": {"uaa_validator_token": "VALIDATOR_FAKE_01"}, "success": True}
+    assert make(200, good, 502).key_service_status() == 502
+    (first, first_options), (second, second_options) = calls
+    assert first == browser.USERINFO_URL and second == browser.KEY_SERVICE_URL
+    assert second_options["headers"]["stk1"] == "VALIDATOR_FAKE_01"
+    assert first_options["max_redirects"] == 0 and second_options["max_redirects"] == 0  # reads; no page moves
+    assert make(200, good, 200).key_service_status() == 200
+    # no web session or no validator value: a status would prove nothing, so no second call
+    calls.clear()
+    assert make(401, {}, 502).key_service_status() is None
+    assert make(200, {"data": {}}, 502).key_service_status() is None
+    assert make(200, {"data": None}, 502).key_service_status() is None
+    assert [url for url, _ in calls] == [browser.USERINFO_URL] * 3
 
 
 def test_refusal_text_matches_the_live_page():
