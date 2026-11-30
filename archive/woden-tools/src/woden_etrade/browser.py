@@ -42,6 +42,12 @@ from .login import (
 )
 
 ACTION_TIMEOUT_MS = 10_000  # one click, type or navigation
+# After a refusal on the approval page (see `key_service_status`): two reads E*TRADE's own API key
+# and agreement pages make for the logged-on user. The first gives the validator value those pages
+# send; the second is the key service itself.
+USERINFO_URL = "https://us.etrade.com/etx/hw/userinfo.json"
+KEY_SERVICE_URL = "https://us.etrade.com/phx/apiAuditProfile/survey"
+KEY_SERVICE_TIMEOUT_MS = 8_000
 LOGOUT_TIMEOUT_MS = 8_000
 LOAD_WAIT_MS = 6_000
 # Human-like typing: a random delay per key and a short pause between steps (seconds).
@@ -476,6 +482,26 @@ class PlaywrightDriver:
 
     def read_verifier(self) -> str | None:
         return getattr(self, "_found", None) or self._find_verifier()
+
+    def key_service_status(self) -> int | None:
+        """The HTTP status of E*TRADE's own API key service for this web session: 200 when it
+        works, 502 on 11/28-11/30 while the approval page refused. Two GET requests with the
+        cookies of the context; no page moves and nothing is written. None when the web session
+        gives no validator value (then a status would prove nothing)."""
+        request = self._context.request
+        reply = request.get(USERINFO_URL, max_redirects=0, timeout=KEY_SERVICE_TIMEOUT_MS)
+        if reply.status != 200:
+            return None
+        token = ((reply.json() or {}).get("data") or {}).get("uaa_validator_token")
+        if not token:
+            return None
+        reply = request.get(
+            KEY_SERVICE_URL,
+            headers={"stk1": str(token), "content-type": "application/json"},
+            max_redirects=0,
+            timeout=KEY_SERVICE_TIMEOUT_MS,
+        )
+        return int(reply.status)
 
     # ---- assist mode (the human types; none of these types or submits) -------
 

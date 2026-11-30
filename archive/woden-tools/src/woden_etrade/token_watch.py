@@ -79,7 +79,21 @@ ETRADE_DOWN_LINE = (
     "E*TRADE API LOGIN FAILING (our automatic login, not an E*TRADE outage): {reason}. Since {{since}}. "
     "Quotes, options and positions are blind until it works."
 )
+# The one case with proof of a fault at E*TRADE: after a refusal the login asked E*TRADE's own API
+# key service and got HTTP 5xx (login.auth_refused_reason). The line still names the login, and it
+# says what was measured. The mark is the text of login.KEY_SERVICE_DOWN_MARK.
+KEY_SERVICE_DOWN_MARK = "e*trade's own api key service is failing"
+ETRADE_DOWN_LINE_KEY_SERVICE = (
+    "E*TRADE API LOGIN FAILING (our web log on works; E*TRADE's own API key service gives errors): "
+    "{reason}. Since {{since}}. Quotes, options and positions are blind until it works."
+)
 ETRADE_UP_LINE = "E*TRADE API login works again (token ACTIVE). It was failing since {since}."
+
+
+def _down_line(reason: str | None) -> str:
+    """The alert line of a failing login. `{since}` stays for `_alert` to fill."""
+    proven = KEY_SERVICE_DOWN_MARK in str(reason or "").lower()
+    return (ETRADE_DOWN_LINE_KEY_SERVICE if proven else ETRADE_DOWN_LINE).format(reason=reason)
 
 
 # ---- the probes (real ones; tests pass fakes) ------------------------------
@@ -344,7 +358,7 @@ def run(
     word, reason = _watch_etrade(now, et, probes, renew_after)
     if word not in _PENDING:
         note = _alert(
-            now, et, word != "DOWN", ETRADE_DOWN_LINE.format(reason=reason), ETRADE_UP_LINE, repeat=False,
+            now, et, word != "DOWN", _down_line(reason), ETRADE_UP_LINE, repeat=False,
         )
         if note:
             lines.append(note)
