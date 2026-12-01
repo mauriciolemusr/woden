@@ -54,11 +54,29 @@ def default_path() -> Path:
     return Path(env) if env else config.DEFAULT_DB.with_name("earnings.sqlite")
 
 
+def connect_readonly(path: str | os.PathLike | None = None) -> sqlite3.Connection:
+    """For `--dry-run`: the real file opened read only; an empty in-memory store when the file is not there yet."""
+    target = Path(path) if path else default_path()
+    if not target.exists():
+        return connect(":memory:")
+    con = sqlite3.connect(f"file:{target.as_posix()}?mode=ro", uri=True, timeout=config.DB_BUSY_TIMEOUT)
+    con.row_factory = sqlite3.Row
+    return con
+
+
 def connect(path: str | os.PathLike | None = None) -> sqlite3.Connection:
+    if path == ":memory:":
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        return _init(con)
     target = Path(path) if path else default_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(target, timeout=config.DB_BUSY_TIMEOUT)
     con.row_factory = sqlite3.Row
+    return _init(con)
+
+
+def _init(con: sqlite3.Connection) -> sqlite3.Connection:
     con.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     if con.execute("SELECT COUNT(*) FROM schema_version").fetchone()[0] == 0:
         con.execute("INSERT INTO schema_version VALUES (?)", (VERSION,))
