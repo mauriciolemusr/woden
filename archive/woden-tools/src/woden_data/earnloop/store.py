@@ -14,7 +14,7 @@ from .. import config
 VERSION = 1
 ENV_DB = "WODEN_EARNINGS_DB"
 
-# number and text columns of earnings_snap, in table order (key columns and times come before them)
+# number and text columns of earnings_snap, in table sequence (key columns and times come before them)
 FIELDS: tuple[tuple[str, str], ...] = (
     ("report_time", "TEXT"), ("report_time_source", "TEXT"), ("snap_date", "TEXT"),
     ("close", "REAL"), ("close_date", "TEXT"), ("sma20", "REAL"), ("sma50", "REAL"), ("sma200", "REAL"),
@@ -106,8 +106,8 @@ def get_snap(con: sqlite3.Connection, symbol: str, report_date: str, phase: str)
 def latest_snap(con: sqlite3.Connection, symbol: str, phase: str, on_or_before: str | None = None) -> dict | None:
     """The row of `phase` with the newest report date (not after `on_or_before` when given)."""
     sql = "SELECT * FROM earnings_snap WHERE symbol=? AND phase=?" + (" AND report_date<=?" if on_or_before else "")
-    row = con.execute(sql + " ORDER BY report_date DESC LIMIT 1", (symbol, phase, *([on_or_before] if on_or_before else []))).fetchone()
-    return _plain(row)
+    rows = con.execute(sql, (symbol, phase, *([on_or_before] if on_or_before else []))).fetchall()
+    return _plain(max(rows, key=lambda r: r["report_date"]) if rows else None)
 
 
 def _plain(row) -> dict | None:
@@ -129,10 +129,11 @@ def replace_week(con: sqlite3.Connection, week: str, rows: list[dict], fetched_a
 
 
 def week_rows(con: sqlite3.Connection, week: str) -> list[dict]:
-    return [dict(r) for r in con.execute("SELECT * FROM earnings_week WHERE week=? ORDER BY COALESCE(rank, 999), report_date, session_rank", (week,))]
+    rows = [dict(r) for r in con.execute("SELECT * FROM earnings_week WHERE week=?", (week,))]
+    return sorted(rows, key=lambda r: (r["rank"] is None, r["rank"] or 0, r["report_date"] or "9", r["session_rank"] or 99))
 
 
 def week_entry(con: sqlite3.Connection, symbol: str, since: str) -> dict | None:
     """The newest week-list row of `symbol` with a report date on or after `since`."""
-    row = con.execute("SELECT * FROM earnings_week WHERE symbol=? AND report_date>=? ORDER BY report_date LIMIT 1", (symbol, since)).fetchone()
-    return dict(row) if row else None
+    rows = con.execute("SELECT * FROM earnings_week WHERE symbol=? AND report_date>=?", (symbol, since)).fetchall()
+    return dict(min(rows, key=lambda r: r["report_date"])) if rows else None

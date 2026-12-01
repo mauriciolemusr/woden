@@ -30,6 +30,7 @@ HOSTS = [
     "www.nasdaqtrader.com", "openinsider.com", "finviz.com", "fc.yahoo.com",
     "www.bls.gov", "www.federalreserve.gov", "www.bea.gov", "nfs.faireconomy.media", "efts.sec.gov",  # T8 calendar hosts
     "news.google.com", "www.prnewswire.com",  # lane news: company-news, market-headlines
+    "www.earningswhispers.com",  # lane earnloop: earnings-week
     "cdn.finra.org",  # lane scF: short volume and short interest files
 ]
 
