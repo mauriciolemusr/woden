@@ -58,6 +58,10 @@ def bar_fields(loaded: Loaded, day: str) -> tuple[dict, list[str]]:
     return out, notes
 
 
+def round4(value):
+    return None if value is None else round(value, 4)
+
+
 def move_pct(base: float | None, price: float | None) -> float | None:
     return round((price / base - 1) * 100, 2) if base and price else None
 
@@ -71,8 +75,8 @@ def moves(rows: list[dict], before_day: str, reaction: str) -> tuple[dict, list[
     by_date = {r["date"]: r["close"] for r in rows}
     notes = []
     base = by_date.get(before_day)
-    out = {"before_close": base, "before_close_date": before_day if base else None,
-           "after_close": by_date.get(reaction), "after_close_date": reaction if reaction in by_date else None}
+    out = {"before_close": round4(base), "before_close_date": before_day if base else None,
+           "after_close": round4(by_date.get(reaction)), "after_close_date": reaction if reaction in by_date else None}
     if base is None:
         notes.append(f"{NOT_CHECKED}no bar for the before day {before_day}")
     if out["after_close"] is None:

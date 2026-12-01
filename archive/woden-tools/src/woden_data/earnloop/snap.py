@@ -4,7 +4,7 @@ becomes a "not checked: <why>" note and the row is still written."""
 import html
 from datetime import date, timedelta
 
-from .. import bardata, etrade_bridge, output
+from .. import bardata, etrade_bridge, market, output
 from ..commands import company_news, short_interest
 from ..core import Context
 from ..errors import ConfigError, DataError, DeadlineExceeded
@@ -61,6 +61,26 @@ def find_ahead(ctx: Context, symbol: str, since: date) -> dict | None:
     return None
 
 
+def time_from_filing(ctx: Context, symbol: str, report: date) -> str:
+    """BMO, AMC or DURING from the acceptance time of the 8-K item 2.02 filed on the report day or the day after.
+    A HEURISTIC for past reports: the Nasdaq calendar drops the time label once the day is past."""
+    ticker_map, _i = sec.load_ticker_map(ctx)
+    cik = ticker_map.get(symbol.replace(".", "-"))
+    if cik is None:
+        raise DataError("symbol is not in the SEC ticker file")
+    rows = sec_filings.load(ctx, cik)["rows"]
+    lo, hi = report.isoformat(), (report + timedelta(days=1)).isoformat()
+    hits = sorted((r for r in rows if r["form"] in sec_filings.EIGHT_K and "2.02" in r["items"] and lo <= r["filed"] <= hi),
+                  key=lambda r: r.get("accepted_at") or r["filed"])
+    stamp = sec_filings._utc(hits[0].get("accepted_at")) if hits else None
+    if stamp is None:
+        raise DataError(f"no 8-K item 2.02 with an acceptance time on {lo}")
+    local = stamp.astimezone(output.NY)
+    if local.date() > report:
+        return "AMC"
+    return "BMO" if local.time() < market.OPEN else "AMC" if local.time() >= market.CLOSE else "DURING"
+
+
 def surprise_rows(ctx: Context, symbol: str) -> list[dict]:
     rows, _info = nasdaq_surprise.load(ctx, symbol)
     return [r for r in rows if r["dateReported"]]
@@ -95,6 +115,11 @@ def resolve(ctx: Context, con, symbol: str, phase: str, report_date: date | None
     cal = notes.guard("report time", calendar_row, ctx, symbol, report_date)
     if time is None and cal and cal["time"] in ("BMO", "AMC"):
         time, source = cal["time"], nasdaq.SOURCE
+    if time is None:
+        got = notes.guard("report time", time_from_filing, ctx, symbol, report_date)
+        if got:
+            time, source = got, "sec_8k_accepted_time"
+            notes.pop("report time", None)
     if time is None:
         time, source = "unknown", None
         notes["report time"] = f"{NC}report time (BMO/AMC) not found for {report_date}"
@@ -210,6 +235,23 @@ def filing_group(ctx: Context, symbol: str, report: date) -> dict:
             "filing_url": exhibit}
 
 
+REVENUE_VS_CAP = (0.0005, 3.0)  # one quarter of revenue / market cap lies far inside this band for any listed company
+
+
+def check_revenue(vals: dict, market_cap, notes: Notes) -> None:
+    """The release parser can mis-read the table unit. A revenue far out of line with the market cap is dropped."""
+    revenue = vals.get("revenue_actual")
+    if revenue is None:
+        return
+    if not market_cap:
+        notes["revenue check"] = f"{NC}revenue sanity check: no market cap in the Nasdaq calendar row"
+        return
+    ratio = revenue / market_cap
+    if not REVENUE_VS_CAP[0] <= ratio <= REVENUE_VS_CAP[1]:
+        notes["revenue check"] = f"{NC}revenue dropped: {revenue:,.0f} is {ratio:.5f} of market cap {market_cap:,.0f} (unit read looks wrong)"
+        vals["revenue_actual"] = None
+
+
 def surprise_group(ctx: Context, symbol: str, report: date) -> dict:
     rows = surprise_rows(ctx, symbol)
     near = [r for r in rows if abs((date.fromisoformat(r["dateReported"]) - report).days) <= 1]
@@ -239,6 +281,7 @@ def after_values(ctx: Context, con, symbol: str, rep: dict, loaded, replay: bool
         vals["move_vs_atr"] = round(abs(mv["move_1d_pct"]) / prior["atr_pct"], 2)
     vals.update(notes.guard("surprise", surprise_group, ctx, symbol, rep["date"]) or {})
     vals.update(notes.guard("filing", filing_group, ctx, symbol, rep["date"]) or {})
+    check_revenue(vals, (rep.get("cal") or {}).get("marketCap"), notes)
     notes["revenue consensus"] = f"{NC}revenue vs consensus: no revenue consensus source (Earnings Whispers needs a browser)"
     prev = store.latest_snap(con, symbol, "before", rep["date"].isoformat())
     prev = prev if prev and prev["report_date"] == rep["date"].isoformat() else None
