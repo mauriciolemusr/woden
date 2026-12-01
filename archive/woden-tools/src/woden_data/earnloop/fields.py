@@ -43,7 +43,7 @@ def bar_fields(loaded: Loaded, day: str) -> tuple[dict, list[str]]:
     last = tech["asOf"]
     notes = []
     if last != day:
-        notes.append(f"close_date is {last}, not {day}: no bar for {day}")
+        notes.append(f"close_date is {last}, not {day}: no bar for {day} yet")
     for w in warnings:
         if "is null" in w:
             notes.append(f"{NOT_CHECKED}{w}")
