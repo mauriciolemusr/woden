@@ -82,6 +82,8 @@ HOSTS: dict[str, HostPolicy] = {
     "efts.sec.gov": HostPolicy("sec", JSON_ACCEPT, 0.25),  # EDGAR full-text search; at most 4 requests per second
     # lane scF (2026-11-09): FINRA Reg SHO daily short volume + bi-monthly short interest files (public CDN, browser UA)
     "cdn.finra.org": HostPolicy("browser", "text/plain, text/csv, */*", 0.5),
+    # lane earnloop (2026-12-01): Earnings Whispers week page (plain GET, browser UA; the API and stock pages need a browser)
+    "www.earningswhispers.com": HostPolicy("browser", "text/html, */*", 1.0),
 }
 
 _REDIRECTS = (301, 302, 303, 307, 308)
