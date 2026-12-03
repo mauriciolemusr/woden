@@ -54,6 +54,12 @@ def strip_fund_names(text: str) -> str:
     return _FUND_SHARES.sub(lambda m: _is_fund_run(m, shares=True), text)
 
 
+# company names that are plain English words: the name alone in a headline is not the company (12-03 alert 35:
+# "Fullcast ... Unveils AI-Native Revenue Platform Strategy" mapped to MSTR). The ticker still maps.
+GENERIC_NAMES = {"strategy", "target", "block", "match", "shell", "snap", "gap", "unity", "progressive",
+                 "general", "public", "global", "energy", "united", "american", "first"}
+
+
 def workspace() -> Path:
     return Path(os.environ.get("WODEN_WORKSPACE") or DEFAULT_WORKSPACE)
 
@@ -93,7 +99,12 @@ class WatchSet:
         for sym in sorted(self.symbols):
             name = self.names.get(sym)
             if name and len(name) >= 4:
-                self._rx.append((sym, re.compile(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", re.I)))
+                if name.lower() in GENERIC_NAMES:
+                    # a plain word ("Strategy"): only "Strategy Inc" / "Strategy's" / "Strategy (MSTR)" is the company
+                    rx = r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?:\s+(?:Inc|Corp|Incorporated)\b|['’]s\b)"
+                else:
+                    rx = r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])"
+                self._rx.append((sym, re.compile(rx, re.I)))
         return self
 
     def tickers_in(self, item: dict) -> list[str]:

@@ -34,6 +34,11 @@ CONFIRM_WINDOW = 600  # seconds a relay waits for a second source
 MAX_AGE = 1800  # seconds: an item published longer ago than this never alerts
 MOVE_CONFIRM_PCT = 2.0
 REVERSALS = {("resign", "reinstate"), ("reinstate", "resign")}  # a flip inside one cluster is a "reversed" update
+# a "reversed" update needs the company's own word: an SEC filing (8-K item 5.02), its newsroom, or its release on a
+# wire. A relay or an outlet line (FinancialJuice, Bluesky) never flips a story (12-03 alerts 36-38).
+REVERSAL_FAMILIES = {"filing", "newsroom", "wire"}
+STORY_DAYS = 3 * 86400  # a relay-only story already alerted in the last 3 days is not alerted again
+SAME_STORY = 0.6  # word match (Jaccard) for "the same story"; "notes proposed" then "notes priced" is new
 SIMILAR = 0.5  # market stories: shared words over the shorter title
 
 EVENT_WORDS = {
@@ -102,9 +107,13 @@ def plain_headline(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-def _clip(text: str, n: int = 110) -> str:
+def _clip(text: str, n: int = 400) -> str:
+    """The full headline. Never cut mid-word (12-03: 'senators se….'). A very long text is cut at a sentence end."""
     t = plain_headline(text).rstrip(".")
-    return t if len(t) <= n else t[: n - 1].rstrip() + "…"
+    if len(t) <= n:
+        return t
+    cut = max(t.rfind(". ", 0, n), t.rfind("; ", 0, n), t.rfind(" — ", 0, n))
+    return t[:cut].rstrip(" .;—") if cut > 40 else t
 
 
 def ct_short(ts: float | None) -> str:
@@ -257,28 +266,57 @@ class Engine:
             return []
         if not self.watch.is_watched(name):
             return []
+        if event == "halt" and not any(s["family"] == "halt" for s in srcs):
+            self.store.set_cluster(cid, state="ignored")  # a trading stop comes only from an exchange list
+            return []
         held = name in self.watch.held
         if event == "pause" and not held:  # a 5-minute LULD pause is not material for a name he does not hold
             self.store.set_cluster(cid, state="ignored")
             return []
         if primary:
             return self._fire(c, now, confirmed=True, why="a primary source")
-        if event in TIER1 and held:
-            return self._fire(c, now, confirmed=False, why="relay only; held name, top-tier tag")
+        if self._seen_story(c, now):
+            self.store.set_cluster(cid, state="suppressed")  # the same story was alerted before; nothing new
+            return []
         if len(srcs) >= 2:
             return self._fire(c, now, confirmed=True, why="a second source")
+        if event in TIER1 and held:
+            return self._fire(c, now, confirmed=False, why="relay only; held name, top-tier tag")
         self.store.set_cluster(cid, state="pending")
         return []
 
     def _followup(self, c, item, sub, now) -> list[dict]:
         out = []
-        if not c["confirmed"] and item["family"] in PRIMARY and c["state"] == "alerted":
+        flip = c["event"] == "officer_change" and (c["alert_sub"], sub) in REVERSALS
+        if flip:  # the company says the opposite of the alert: a reversal (never a "confirmed")
+            if item["family"] in REVERSAL_FAMILIES and not self._reversed_before(c["id"]):
+                self.store.set_cluster(c["id"], alert_sub=sub, confirmed=1)  # one story = one reversal at most
+                out.append(self._update(c, "reversed", item, now, sub))
+        elif not c["confirmed"] and item["family"] in PRIMARY and c["state"] == "alerted":
             self.store.set_cluster(c["id"], confirmed=1)
             out.append(self._update(c, "confirmed", item, now))
-        elif c["event"] == "officer_change" and (c["alert_sub"], sub) in REVERSALS:
-            self.store.set_cluster(c["id"], alert_sub=sub)
-            out.append(self._update(c, "reversed", item, now, sub))
         return out
+
+    def _reversed_before(self, cid: int) -> bool:
+        return self.store.db.execute("SELECT 1 FROM alerts WHERE cluster_id=? AND kind='reversed'", (cid,)).fetchone() is not None
+
+    def _seen_story(self, c, now: float) -> bool:
+        """True when a relay-only story was already alerted for this name and event in the last 3 days (same words)."""
+        rows = self.store.db.execute(
+            "SELECT c.title FROM alerts a JOIN clusters c ON c.id=a.cluster_id WHERE a.name=? AND a.event=? "
+            "AND a.kind='alert' AND a.sent_at>=? AND a.cluster_id<>?",
+            (c["name"], c["event"], now - STORY_DAYS, c["id"])).fetchall()
+        return any(dedupe.token_set_ratio(c["title"] or "", r["title"] or "") >= SAME_STORY for r in rows)
+
+    def _carriers(self, c, head: str, now: float) -> list[str]:
+        """Every source we hold that carries this story: the cluster sources + other items on the name with the same words."""
+        names = [s["source"] for s in self.store.cluster_sources(c["id"])]
+        rows = self.store.db.execute("SELECT source, title FROM items WHERE first_seen_at>=? AND tickers LIKE ?",
+                                     (now - SIX_H, f'%"{c["name"]}"%')).fetchall()
+        for r in rows:
+            if r["source"] not in names and dedupe.overlap(head, r["title"] or "") >= SIMILAR:
+                names.append(r["source"])
+        return names
 
     def sweep(self, now: float) -> list[dict]:
         """Pending clusters: after 10 minutes, a 2% move in 5 minutes confirms; else the item expires."""
@@ -352,7 +390,12 @@ class Engine:
         else:
             what = f"{_clip(head)} ({names[0]})"
         if not confirmed:
-            what = f"Not confirmed yet, only {', '.join(names[:3])} has it: {_clip(head)}"
+            carriers = [source_label(s, w) for s in self._carriers(c, head, now)]
+            if len(carriers) >= 2:  # count every source we hold before saying "not confirmed"
+                more = f" and {len(carriers) - 3} more" if len(carriers) > 3 else ""
+                what = f"{_clip(head)} ({', '.join(carriers[:3])}{more}; no company filing yet)"
+            else:
+                what = f"Not confirmed yet, only {carriers[0] if carriers else names[0]} has it: {_clip(head)}"
         body = f"{what}. {WHY_WORDS.get(c['event'], '')}".strip()
         if stop is None and filed is not None and confirmed:
             head, body = filed[0], filed[2]  # the fact from the filing text and the link; nothing speculative
