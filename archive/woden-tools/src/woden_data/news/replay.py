@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import watchsets
 from ..sources.news_http import FetchError
+from . import details
 from .engine import Engine
 from .filing_read import FilingReader
 from .store import Store
@@ -56,18 +57,27 @@ def run_case(spec: dict, case: dict, docs: dict | None = None) -> dict:
     store = Store(":memory:")
     engine = Engine(store, _watch(spec), replay=True)
     get = _docs_get(docs or {})
+    cal = spec.get("calendar") or {}
+    engine.calendar_fn = lambda sym, _today: cal.get(sym)
     events = sorted(case["events"], key=lambda e: e["seen"])
     first_public = min(datetime.fromisoformat(e["item"]["published"]).timestamp() for e in events)
     alerts, updates = [], []
     for ev in events:
         now = datetime.fromisoformat(ev["seen"]).timestamp()
         engine.reader = FilingReader(get, store)  # one reader per run, like the live watcher
+        engine.doc_reader = details.DocReader(get)  # release pages come from `docs` too
         for a in engine.ingest(_item(ev["item"]), now) + engine.sweep(now):
             (alerts if a["kind"] == "alert" else updates).append(a)
     expect = case.get("expect") or {}
     delay = round(alerts[0]["alert_at"] - first_public, 1) if alerts else None
     ok = (len(alerts) == expect.get("alerts", 1)) and (delay is not None and delay <= expect.get("max_delay_s", 180)
                                                        if alerts else expect.get("alerts", 1) == 0)
+    if "updates" in expect:
+        ok = ok and len(updates) == expect["updates"]
+    for want in expect.get("text_has") or []:  # words the alert must carry (owner 12-04: the release date)
+        ok = ok and bool(alerts) and want in alerts[0]["text"]
+    for bad in expect.get("text_lacks") or []:
+        ok = ok and not any(bad in a["text"] for a in alerts)
     filings = [{"symbol": r["symbol"], "form": r["form"], "outcome": r["outcome"], "event": r["event"], "reason": r["reason"]}
                for r in store.filings_since(0)]
     store.close()

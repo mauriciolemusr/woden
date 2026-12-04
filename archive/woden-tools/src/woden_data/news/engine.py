@@ -20,11 +20,12 @@ import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from . import dedupe, filing_rules
+from . import dedupe, details, filing_rules
 from .filing_read import Deferred
 from .store import Store
 from .tags import TIER1, halt_words, tag_item
 from .watchsets import WatchSet
+from ..sources.news_http import ALLOWED_HOSTS
 from ..sources.news_watch_feeds import PRIMARY
 from ..pctfmt import pct_text
 
@@ -94,7 +95,7 @@ STOP_CODE = re.compile(r"trading halt (.*?)\s*\(")
 EXCHANGE = {"halts_nasdaq": "Nasdaq", "halts_nyse": "NYSE"}
 
 
-_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:trillion|billion|million|thousand|bn|mm|[BMK])\b)?")
+_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:trillion|billion|million|thousand|bn|mm|[BMK])\b)?", re.I)
 _LINK = re.compile(r"https?://\S+|\b[\w-]+\.[a-z]{2,3}/\S+")
 
 
@@ -119,6 +120,10 @@ def _clip(text: str, n: int = 400) -> str:
 def ct_short(ts: float | None) -> str:
     """HH:MM CT (message standard v1 title time)."""
     return datetime.fromtimestamp(ts, timezone.utc).astimezone(CT).strftime("%H:%M") + " CT" if ts else "time unknown"
+
+
+def _web(url) -> bool:
+    return bool(url) and str(url).startswith("https://") and "news.google.com" not in str(url)
 
 
 def title_line(label: str, what: str, ts: float | None) -> str:
@@ -148,6 +153,8 @@ class Engine:
         self.max_age = max_age
         self.reader = None  # FilingReader; the poll run and the replay set it
         self.defer_reads = False  # True: ingest only queues a filing; the caller runs read_pending
+        self.doc_reader = None  # details.DocReader: reads the linked release body for the key facts (owner 12-04)
+        self.calendar_fn = None  # (symbol, today) -> words of the next calendar report date, or None
         self.stats = {"items": 0, "duplicates": 0, "stale": 0, "alerts": 0, "updates": 0}
 
     # ---- ingest -----------------------------------------------------------------------------------------------
@@ -388,7 +395,9 @@ class Engine:
             else:
                 what = f"{exch} stopped trading ({halt_words(m.group(1) if m else None)})"
         else:
-            what = f"{_clip(head)} ({names[0]})"
+            head_item = next((i for i in items if i["title"] == head), None)
+            when = ct_short(head_item["published_at"] if head_item is not None and head_item["published_at"] else first_pub)
+            what = f"{_clip(head)} ({names[0]}, {when})"
         if not confirmed:
             carriers = [source_label(s, w) for s in self._carriers(c, head, now)]
             if len(carriers) >= 2:  # count every source we hold before saying "not confirmed"
@@ -396,12 +405,28 @@ class Engine:
                 what = f"{_clip(head)} ({', '.join(carriers[:3])}{more}; no company filing yet)"
             else:
                 what = f"Not confirmed yet, only {carriers[0] if carriers else names[0]} has it: {_clip(head)}"
-        body = f"{what}. {WHY_WORDS.get(c['event'], '')}".strip()
+        link = next((i["url"] for i in items if i["title"] == head and _web(i["url"])), None)
+        body = f"{what}. {WHY_WORDS.get(c['event'], '')}".strip() + (f" [Open]({link})" if link and stop is None else "")
+        facts, doc_url, fact_text = [], None, None
         if stop is None and filed is not None and confirmed:
             head, body = filed[0], filed[2]  # the fact from the filing text and the link; nothing speculative
-        lines = [title_line(label, event_w, first_pub), body]
+            facts = [filed[0]]
+        elif stop is None and c["name"] != "MARKET":
+            facts, doc_url = self._release_facts(c, items)
+            if facts:
+                fact_text = details.fact_line(facts, self._who(c, items, doc_url))
+        rest = [body] + ([fact_text] if fact_text else [])
         if c["name"] != "MARKET":
-            lines.append(price_line(price, w.held.get(c["name"])))
+            pos = price_line(price, w.held.get(c["name"]))
+            nxt = self._next_event(c, facts, now)
+            if nxt:
+                pos = f"{pos.rstrip('.')} · {nxt}"
+            context = self._context(c, head, now)
+            rest += ([context] if context else []) + [pos]
+        if len(rest) > 2:  # a paragraph has 2 lines at most (format check): a blank line after the news part
+            cut = 2 if fact_text else 1
+            rest = rest[:cut] + [""] + rest[cut:]
+        lines = [title_line(label, event_w, first_pub)] + rest
         symbol = None if c["name"] == "MARKET" else c["name"]
         return {
             "kind": kind, "name": c["name"], "symbol": symbol, "event": c["event"], "sub": c["sub"], "confirmed": confirmed,
@@ -409,8 +434,70 @@ class Engine:
             "delay_s": round(now - first_pub, 1), "sources": [s["source"] for s in srcs], "price": price,
             "dedupe_key": f"news:{c['name']}:{c['event']}",
             "data": {"title": head, "first_public": ct_hm(first_pub), "sources": [s["source"] for s in srcs], "price": price,
-                     **({"filing": filed[1]} if filed else {})},
+                     **({"filing": filed[1]} if filed else {}), **({"release": doc_url, "facts": facts} if doc_url else {})},
         }
+
+    # ---- details: release facts, context, next dated event (owner 12-04) -----------------------------------------
+    def _release_facts(self, c, items) -> tuple[list[str], str | None]:
+        """Quoted key facts from the first company or wire release in the cluster. No reader or no text = none."""
+        if self.doc_reader is None:
+            return [], None
+        for i in sorted(items, key=lambda r: 0 if r["family"] == "newsroom" else 1):
+            if not details.readable(dict(i), ALLOWED_HOSTS):
+                continue
+            body, _why = self.doc_reader.read(i["url"])
+            if body:
+                facts = details.key_facts(body, c["event"])
+                if facts:
+                    return facts, i["url"]
+        return [], None
+
+    def _who(self, c, items, doc_url) -> str:
+        src = next((i["source"] for i in items if i["url"] == doc_url), "")
+        if src.startswith("newsroom:"):
+            return f"{self.watch.name_of(c['name'])}'s release"
+        return f"The release ({source_label(src, self.watch)})"
+
+    def _context(self, c, head: str, now: float) -> str | None:
+        """One line of what led to it: the most relevant other stored story on the name in the last 3 days (a tagged
+        story with the same event first, then a primary source, then the newest; an untagged line never). Nothing found =
+        no line; never made up."""
+        start = (c["first_public"] or c["first_seen"]) - STORY_DAYS
+        rows = self.store.db.execute(
+            "SELECT title, source, family, tags, published_at, first_seen_at FROM items WHERE tickers LIKE ? "
+            "AND first_seen_at>=? AND first_seen_at<=? AND (cluster_id IS NULL OR cluster_id<>?) AND form IS NULL",
+            (f'%"{c["name"]}"%', start, now, c["id"])).fetchall()
+        best = None
+        for r in rows:
+            t = r["title"] or ""
+            if not t or dedupe.overlap(head, t) >= SIMILAR:
+                continue  # the same story is not context
+            tags = json.loads(r["tags"] or "[]")
+            if not tags:
+                continue  # an untagged line is not "what led to it" (12-04 replay: an eBay story, a union protest)
+            rank = (c["event"] in tags, r["family"] in PRIMARY, r["published_at"] or r["first_seen_at"])
+            if best is None or rank > best[0]:
+                best = (rank, r)
+        if best is None:
+            return None
+        r = best[1]
+        ts = r["published_at"] or r["first_seen_at"]
+        day = datetime.fromtimestamp(ts, timezone.utc).astimezone(CT).strftime("%b %d").replace(" 0", " ")
+        return f"Before this: {_clip(r['title'], 220)} ({source_label(r['source'], self.watch)}, {day} {ct_short(ts)})."
+
+    def _next_event(self, c, facts: list[str], now: float) -> str | None:
+        """The next dated event after today: a date in the release (company word), else the earnings calendar (said so)."""
+        today = details.ct_day(now)
+        got = details.first_date(facts, today)
+        if got is not None:
+            return f"next date: {got[1]} (company release)"
+        if self.calendar_fn is None:
+            return None
+        try:
+            cal = self.calendar_fn(c["name"], today)
+        except Exception:  # noqa: BLE001 - a calendar problem never stops an alert
+            return None
+        return f"next earnings: {cal} (calendar only, not confirmed by the company)" if cal else None
 
     # ---- price shocks with no news (futures, crude, yield) ----------------------------------------------------------
     def shock(self, s: dict, now: float) -> list[dict]:

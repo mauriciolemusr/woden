@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from ..errors import SourceError
 from ..sources import news_watch_feeds as feeds
 from ..sources.news_http import FetchError, Fetcher
-from . import futures, watchsets
+from . import details, futures, watchsets
 from .engine import MAX_AGE, Engine
 from .filing_read import FilingReader
 
@@ -112,6 +112,9 @@ def run_once(store, watch, fetcher: Fetcher, now: float, engine: Engine | None =
              do_shock: bool = True) -> dict:
     engine = engine or Engine(store, watch)
     engine.reader = engine.reader or FilingReader(fetcher.get_text, store)  # its run limit starts here
+    engine.doc_reader = engine.doc_reader or details.DocReader(fetcher.get_text)  # release bodies (owner 12-04)
+    if engine.calendar_fn is None:
+        engine.calendar_fn = calendar_date
     engine.defer_reads = True  # all feeds first, then the documents, oldest first
     cik_err = refresh_cik_map(store, fetcher, watch, now)
     out = poll_sources(store, engine, fetcher, watch, now, only)
@@ -135,6 +138,30 @@ def run_once(store, watch, fetcher: Fetcher, now: float, engine: Engine | None =
     out["stats"] = dict(engine.stats)
     out["health"] = health(store, watch, now)
     return out
+
+
+def calendar_date(symbol: str, today) -> str | None:
+    """The next report date of a symbol from the earnings calendar (earnings.sqlite earnings_week), read only.
+    Words like "Tue Dec 8 after the close". None when the calendar has no row on or after today."""
+    import sqlite3
+    from ..earnloop import store as earn_store
+    path = earn_store.default_path()
+    if not path.exists():
+        return None
+    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2)
+    try:
+        rows = con.execute("SELECT report_date, report_time FROM earnings_week WHERE symbol=? AND report_date>=?",
+                           (symbol, today.isoformat())).fetchall()
+        row = min(rows, key=lambda r: r[0] or "9999") if rows else None
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    if not row or not row[0]:
+        return None
+    d = datetime.fromisoformat(row[0])
+    when = {"BMO": " before the open", "AMC": " after the close"}.get((row[1] or "").upper(), "")
+    return d.strftime("%a %b ") + str(d.day) + when
 
 
 def health(store, watch, now: float) -> list[str]:
