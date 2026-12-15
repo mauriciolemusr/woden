@@ -33,7 +33,7 @@ You run it on your own server, with your own models, broker and data.
   <img alt="Woden architecture" src="docs/architecture-light.svg" width="100%">
 </picture>
 
-- **One core service** owns the data, the numbers, the records, the scheduler, the agent queue and the order path.
+- **One core service**, a single Rust binary, owns the data, the numbers, the records, the scheduler, the agent queue and the order path.
 - **Everything else is a client** of its local API: the Telegram bot, the agents (through the `woden` CLI) and the web app.
 - **Plug-ins at the edges:** brokers, data sources, model providers and notifiers.
 

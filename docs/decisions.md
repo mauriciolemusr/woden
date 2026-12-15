@@ -9,7 +9,7 @@ Newest last.
 | 2026-12-13 | AI reads and researches; code does all math |
 | 2026-12-13 | Preferences guide decisions; they are not hard rules that block trades |
 | 2026-12-13 | One core service with a local API. The Telegram bot, the agents and the web app are clients |
-| 2026-12-13 | Stack: Python + FastAPI, Postgres, SvelteKit |
+| 2026-12-13 | Stack: Python + FastAPI, Postgres, SvelteKit (core changed to Rust on 2026-12-14) |
 | 2026-12-13 | Web app modeled on Robinhood, but agentic and customizable. It opens in the browser |
 | 2026-12-13 | One installer, or as close to one as possible |
 | 2026-12-14 | The core has 11 parts (see [architecture](architecture.md)); research logic stays outside |
@@ -22,3 +22,4 @@ Newest last.
 | 2026-12-14 | No extra network or login layer; the server stays on the home network |
 | 2026-12-14 | Each client has its own API key |
 | 2026-12-14 | Price history: yfinance is the recommended source, with a warning about Yahoo's terms |
+| 2026-12-14 | Core in **Rust** instead of Python: fast, tiny memory, ships as one binary. Svelte stays for the UI |

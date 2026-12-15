@@ -44,9 +44,10 @@ Kept out of the core for now: research logic and prompts, message content and ti
 
 ## Stack
 
-- Core: Python + FastAPI, one process to start.
+- Core: **Rust** (tokio, axum, sqlx), one binary: `woden serve` runs the service, the same binary is the `woden` CLI.
+- Heavy Python libraries, if ever needed, run as separate worker processes the core starts.
 - Database: Postgres + TimescaleDB.
-- Web app: SvelteKit, served by the core.
+- Web app: SvelteKit, built to static files and embedded in the binary. A desktop app (Tauri) can wrap the same UI later.
 - Install: native (no Docker), lean memory budget, one installer.
 
 ## Build order
