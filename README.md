@@ -11,7 +11,7 @@
 </div>
 
 > **Status:** Woden is being rebuilt from scratch. The design of the core service is under way.
-> There is nothing to install yet. The earlier generations are in [`archive/`](archive/) with their full history.
+> There is nothing to install yet.
 
 ## What it is
 
@@ -27,20 +27,10 @@ You run it on your own server, with your own models, broker and data.
 
 ## How it fits together
 
-```mermaid
-flowchart LR
-  subgraph Server
-    CORE["Core service<br/>Python + FastAPI"]
-    DB[("Postgres + TimescaleDB")]
-    AG["Agents<br/>Claude Code, Antigravity"]
-    CORE --- DB
-    AG -- "woden CLI" --> CORE
-  end
-  TG["Telegram bot (Hermes)"] -- API --> CORE
-  UI["Web app<br/>SvelteKit, in your browser"] -- API --> CORE
-  CORE -- adapters --> BR["Broker: E*TRADE first"]
-  CORE -- adapters --> DATA["Data sources"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <img alt="Woden architecture" src="docs/architecture-light.svg" width="100%">
+</picture>
 
 - **One core service** owns the data, the numbers, the records, the scheduler, the agent queue and the order path.
 - **Everything else is a client** of its local API: the Telegram bot, the agents (through the `woden` CLI) and the web app.
@@ -61,15 +51,6 @@ For price history we recommend [yfinance](https://github.com/ranaroussi/yfinance
 
 > **Warning:** yfinance reads Yahoo Finance, whose terms do not allow automated use, and it can break or be blocked
 > without notice. We have used it for months without trouble, but you use it at your own risk.
-
-## Repository layout
-
-| Path | What |
-|---|---|
-| `archive/woden-v2.7/` | Woden v2 (Feb 2026): FastAPI + Next.js trading assistant |
-| `archive/woden-tools/` | woden-tools (Oct to Dec 2026): E*TRADE and market-data tools used by the Woden bot |
-
-The new core lands at the top level as it is built.
 
 ## Disclaimer
 

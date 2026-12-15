@@ -1,1 +1,0 @@
-"""Woden Trading Assistant - Tests"""
