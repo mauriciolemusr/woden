@@ -1,0 +1,32 @@
+[project]
+name = "woden-etrade"
+version = "0.1.0"
+description = "Read-only command-line tools for the Woden bot: E*TRADE (woden-etrade) and free market data (woden-data)"
+requires-python = ">=3.12"
+dependencies = [
+    "requests",
+    "requests-oauthlib",
+    "keyring",
+    "tzdata",
+    "playwright>=1.63.0",
+    "matplotlib>=3.11.2",
+]
+
+[project.scripts]
+woden-etrade = "woden_etrade.cli:main"
+woden-data = "woden_data.cli:main"
+woden-mcp = "woden_mcp.server:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv.build-backend]
+module-name = ["woden_etrade", "woden_data", "woden_mcp"]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

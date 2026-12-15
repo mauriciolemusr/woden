@@ -1,0 +1,11 @@
+var/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.log
+ewin*.json
+screen*.json
+screen*_status.txt
+workspace/
