@@ -6,8 +6,9 @@
 *.key
 *.p12
 *token*.json
-*secret*
-!**/*secret*.py
+secrets/
+secrets.*
+*.secret
 credentials*.json
 
 # Local data and state
