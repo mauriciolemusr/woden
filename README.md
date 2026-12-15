@@ -5,7 +5,8 @@
   <img alt="Woden" src="docs/logo-light.png" width="220">
 </picture>
 
-**Open-source agentic trading research. Agents find the opportunities. Code does the math. You make the call.**
+**Your own open-source, multi-agent hedge fund.**<br>
+Automate research, trading, investing and your portfolio.
 
 ![Status](https://img.shields.io/badge/status-rebuild%20in%20design-orange)
 [![Secret scan](https://github.com/mauriciolemusr/woden/actions/workflows/secret-scan.yml/badge.svg)](https://github.com/mauriciolemusr/woden/actions/workflows/secret-scan.yml)
