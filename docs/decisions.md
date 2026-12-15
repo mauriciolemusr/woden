@@ -23,3 +23,4 @@ Newest last.
 | 2026-12-14 | Each client has its own API key |
 | 2026-12-14 | Price history: yfinance is the recommended source, with a warning about Yahoo's terms |
 | 2026-12-14 | Core in **Rust** instead of Python: fast, tiny memory, ships as one binary. Svelte stays for the UI |
+| 2026-12-14 | Breaking news: the X API (owner has a paid plan). Sentiment from X may come later |
