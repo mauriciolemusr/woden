@@ -1,0 +1,12 @@
+# Known false positives in the archive. Everything else is scanned.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Published E*TRADE OAuth signing test vector and fake test keys"
+regexes = [
+  "c5bb4dcb7bd6826c7c4340df3f791188",
+  "7d30246211192cda43ede3abd9b393b9",
+  "VbiNYl63EejjlKdQM6FeENzcnrLACrZ2JYD6NQROfVI=",
+  "XCF9RzyQr4UEPloA\\+WlC06BnTfYC1P0Fwr3GUw/B0Es=",
+]
