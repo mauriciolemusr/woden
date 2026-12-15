@@ -37,6 +37,8 @@ You run it on your own server, with your own models, broker and data.
 - **Everything else is a client** of its local API: the Telegram bot, the agents (through the `woden` CLI) and the web app.
 - **Plug-ins at the edges:** brokers, data sources, model providers and notifiers.
 
+Details: [architecture](docs/architecture.md) · [decisions](docs/decisions.md)
+
 ## Build order
 
 1. **Data engine:** every source behind one interface, stored with source and time, checked for freshness. No AI.
