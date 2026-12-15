@@ -1,6 +1,9 @@
 <div align="center">
 
-# Woden
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+  <img alt="Woden" src="docs/logo-light.png" width="220">
+</picture>
 
 **Open-source agentic trading research. Agents find the opportunities. Code does the math. You make the call.**
 
