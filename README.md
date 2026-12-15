@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
-  <img alt="Woden" src="docs/logo-light.png" width="220">
-</picture>
+<img alt="Woden" src="docs/logo-blue.png" width="220">
 
 **Your own open-source, multi-agent hedge fund.**<br>
 Automate research, trading, investing and your portfolio.
